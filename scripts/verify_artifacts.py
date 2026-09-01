@@ -8,6 +8,8 @@ import hashlib
 import json
 import re
 import sys
+import xml.etree.ElementTree as ElementTree
+import zlib
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -40,13 +42,35 @@ REQUIRED_FILES = (
     "docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md",
     "docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md",
     "docs/aws-serverless/diagrams/README.md",
+    "scripts/verify_svg_change_policy.py",
 )
 
 TEXT_NAMES = {".editorconfig", ".gitignore", "CODEOWNERS"}
-TEXT_SUFFIXES = {".md", ".puml", ".py", ".sh", ".json", ".yml", ".yaml"}
+TEXT_SUFFIXES = {".md", ".puml", ".py", ".sh", ".svg", ".json", ".yml", ".yaml"}
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 USES_RE = re.compile(r"^\s*uses:\s*[^\s@]+@([^\s#]+)", re.MULTILINE)
 PLANTUML_NAME_RE = re.compile(r"(?m)^@startuml\s+([A-Za-z][A-Za-z0-9_-]*)\s*$")
+PLANTUML_SOURCE_MARKER_RE = re.compile(r"<\?plantuml-src ([A-Za-z0-9_-]+)\?>")
+PLANTUML_VERSION_MARKER_RE = re.compile(r"<\?plantuml ([^?]+)\?>")
+UNSAFE_SVG_ELEMENTS = {
+    "a",
+    "animate",
+    "animatemotion",
+    "animatetransform",
+    "audio",
+    "discard",
+    "embed",
+    "foreignobject",
+    "iframe",
+    "link",
+    "mpath",
+    "object",
+    "script",
+    "set",
+    "style",
+    "video",
+}
+UNSAFE_STYLE_RE = re.compile(r"(?i)(?:url\s*\(|@import|expression\s*\(|javascript:|data:)")
 
 SECRET_PATTERNS = (
     ("private key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
@@ -208,7 +232,7 @@ def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
     if len(renders) != 10:
         errors.append(f"expected 10 rendered SVG files, found {len(renders)}")
 
-    expected_renders: set[str] = set()
+    expected_renders: dict[str, str] = {}
     for source in sources:
         text = decoded.get(source)
         if text is None:
@@ -219,17 +243,106 @@ def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
             continue
         if text.count("@enduml") != 1:
             errors.append(f"expected one @enduml block: {relative(source)}")
-        expected_renders.add(f"{names[0]}.svg")
+        source_lines = text.splitlines()
+        expected_renders[f"{names[0]}.svg"] = "\n".join(source_lines[1:-1]).strip()
 
     actual_renders = {path.name for path in renders}
-    for name in sorted(expected_renders - actual_renders):
+    for name in sorted(set(expected_renders) - actual_renders):
         errors.append(f"missing rendered diagram: {name}")
-    for name in sorted(actual_renders - expected_renders):
+    for name in sorted(actual_renders - set(expected_renders)):
         errors.append(f"render has no named PlantUML source: {name}")
+
+    try:
+        plantuml_version = str(
+            json.loads((ROOT / "tools.lock.json").read_text(encoding="utf-8"))["tools"][
+                "plantuml"
+            ]["version"]
+        )
+    except (KeyError, json.JSONDecodeError):
+        plantuml_version = ""
+
     for render in renders:
         text = render.read_text(encoding="utf-8")
-        if "<?plantuml " not in text or "<?plantuml-src " not in text:
-            errors.append(f"SVG lacks PlantUML provenance: {relative(render)}")
+        validate_svg_safety(render, text, errors)
+        version_markers = PLANTUML_VERSION_MARKER_RE.findall(text)
+        source_markers = PLANTUML_SOURCE_MARKER_RE.findall(text)
+        if len(version_markers) != 1 or len(source_markers) != 1:
+            errors.append(f"SVG lacks unique PlantUML provenance: {relative(render)}")
+            continue
+        if plantuml_version and version_markers[0] != plantuml_version:
+            errors.append(
+                f"SVG PlantUML version mismatch in {relative(render)}: "
+                f"{version_markers[0]}"
+            )
+        try:
+            embedded_source = decode_plantuml_source(source_markers[0])
+        except (KeyError, UnicodeDecodeError, zlib.error, ValueError) as exc:
+            errors.append(f"invalid PlantUML source provenance in {relative(render)}: {exc}")
+            continue
+        expected_source = expected_renders.get(render.name)
+        if expected_source is not None and embedded_source != expected_source:
+            errors.append(f"stale rendered diagram source provenance: {relative(render)}")
+
+
+def validate_svg_safety(render: Path, text: str, errors: list[str]) -> None:
+    """Reject active or externally loaded content in a generated SVG."""
+
+    lowered = text.lower()
+    if "<!doctype" in lowered or "<!entity" in lowered:
+        errors.append(f"DOCTYPE or entity is forbidden in {relative(render)}")
+        return
+    if "<?xml-stylesheet" in lowered:
+        errors.append(f"external XML stylesheet is forbidden in {relative(render)}")
+        return
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as exc:
+        errors.append(f"invalid SVG XML in {relative(render)}: {exc}")
+        return
+
+    if root.tag.rsplit("}", 1)[-1].lower() != "svg":
+        errors.append(f"SVG root element is invalid in {relative(render)}")
+        return
+
+    for element in root.iter():
+        element_name = element.tag.rsplit("}", 1)[-1].lower()
+        if element_name in UNSAFE_SVG_ELEMENTS:
+            errors.append(
+                f"active SVG element <{element_name}> is forbidden in {relative(render)}"
+            )
+        for attribute, value in element.attrib.items():
+            attribute_name = attribute.rsplit("}", 1)[-1].lower()
+            normalized_value = value.strip()
+            if attribute_name.startswith("on"):
+                errors.append(
+                    f"SVG event attribute {attribute_name} is forbidden in {relative(render)}"
+                )
+            if attribute_name == "href" and not normalized_value.startswith("#"):
+                errors.append(f"external SVG href is forbidden in {relative(render)}")
+            if UNSAFE_STYLE_RE.search(normalized_value):
+                errors.append(
+                    f"active SVG attribute {attribute_name} is forbidden in "
+                    f"{relative(render)}"
+                )
+
+
+def decode_plantuml_source(encoded: str) -> str:
+    """Decode PlantUML's custom base64 plus raw-DEFLATE SVG source marker."""
+
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+    values = {character: index for index, character in enumerate(alphabet)}
+    compressed = bytearray()
+    for offset in range(0, len(encoded), 4):
+        chunk = (encoded[offset : offset + 4] + "0000")[:4]
+        first, second, third, fourth = (values[character] for character in chunk)
+        compressed.extend(
+            (
+                (first << 2) | (second >> 4),
+                ((second & 0x0F) << 4) | (third >> 2),
+                ((third & 0x03) << 6) | fourth,
+            )
+        )
+    return zlib.decompress(bytes(compressed), wbits=-15).decode("utf-8")
 
 
 def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
@@ -325,7 +438,8 @@ def main() -> int:
 
     print(
         "artifact verification passed: "
-        f"{len(files)} files, 10 PlantUML/SVG pairs, links and manifest valid"
+        f"{len(files)} files, 10 source-bound PlantUML/SVG pairs, "
+        "links and manifest valid"
     )
     return 0
 

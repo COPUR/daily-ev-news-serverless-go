@@ -9,6 +9,43 @@ rendered_dir="$source_dir/rendered"
 plantuml_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["version"])' "$lock_file")
 plantuml_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["url"])' "$lock_file")
 plantuml_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["sha256"])' "$lock_file")
+graphviz_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["graphviz"])' "$lock_file")
+java_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["java"])' "$lock_file")
+expected_os=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["os"])' "$lock_file")
+expected_architecture=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["architecture"])' "$lock_file")
+
+if ! command -v java >/dev/null 2>&1 || ! command -v dot >/dev/null 2>&1; then
+  echo "the recorded Java and Graphviz renderer tools are required" >&2
+  exit 1
+fi
+
+java_output=$(java -version 2>&1)
+graphviz_output=$(dot -V 2>&1)
+case "$java_output" in
+  *"$java_version"*) ;;
+  *)
+    echo "Java version differs from the recorded renderer environment" >&2
+    exit 1
+    ;;
+esac
+case "$graphviz_output" in
+  *"graphviz version $graphviz_version"*) ;;
+  *)
+    echo "Graphviz version differs from the recorded renderer environment" >&2
+    exit 1
+    ;;
+esac
+
+current_architecture=$(uname -m)
+if [ "$(uname -s)" = "Darwin" ]; then
+  current_os="macOS $(sw_vers -productVersion)"
+else
+  current_os=$(uname -s)
+fi
+if [ "$current_os" != "$expected_os" ] || [ "$current_architecture" != "$expected_architecture" ]; then
+  echo "OS or architecture differs from the recorded renderer environment" >&2
+  exit 1
+fi
 
 temporary_dir=$(mktemp -d "${TMPDIR:-/tmp}/daily-ev-news-plantuml.XXXXXX")
 trap 'rm -rf "$temporary_dir"' EXIT HUP INT TERM

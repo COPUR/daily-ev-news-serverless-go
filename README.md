@@ -50,7 +50,13 @@ python3 scripts/verify_artifacts.py
 ```
 
 The CI workflow uses read-only GitHub permissions, an exact commit pin for every
-action, and no AWS credentials or deployment permissions.
+action, and no AWS credentials or deployment permissions. Its portable diagram
+gate decodes each SVG's embedded PlantUML source and requires an exact match with
+the authoritative `.puml` file, XML-parses it, and rejects active or external SVG
+content. Pull requests cannot change rendered SVGs before Gate G0 pins the full
+renderer container. The byte-for-byte re-render command is an additional
+controlled-environment check and requires the renderer prerequisites described
+in the diagram catalogue.
 
 ## Repository boundary
 

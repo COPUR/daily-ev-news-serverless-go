@@ -23,10 +23,16 @@ jobs:
       - name: Check out immutable revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Validate documentation and manifest
-        run: python3 scripts/verify_artifacts.py
+        run: |
+          python3 scripts/verify_artifacts.py
+          sh -n scripts/verify_rendered_diagrams.sh
 
-      - name: Re-render canonical diagrams
-        run: scripts/verify_rendered_diagrams.sh
+      - name: Enforce pre-G0 rendered-output freeze
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/verify_svg_change_policy.py "$BASE_SHA"

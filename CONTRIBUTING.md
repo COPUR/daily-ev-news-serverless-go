@@ -19,5 +19,9 @@ Architecture decisions that change runtime, Region, accounts, edge type,
 identity, data authority, event delivery, AI authority, recovery targets, or
 migration strategy require an ADR and the appropriate gate approval.
 
+Before Gate G0, rendered SVG changes are blocked. A diagram-source change that
+requires a new render must wait for the accepted renderer-container ADR and its
+immutable JRE/Graphviz/font image digest; hand-edited output is never accepted.
+
 Do not include credentials, tokens, private keys, certificate material, copied
 APK identity, production records, or unredacted model/provider payloads.

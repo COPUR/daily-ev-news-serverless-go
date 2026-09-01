@@ -13,6 +13,11 @@ Export date: 2026-09-01
   this export.
 - Integrity authority: the exact standalone content is identified by
   `ARTIFACT_MANIFEST.sha256` and the commit in this repository.
+- Initial SVG renderer: PlantUML `1.2026.7`, Graphviz `15.1.1`, Java
+  `26.0.2.1`, macOS `26.6.2`, and `arm64`. This records provenance but is not a
+  portable renderer image. SVG declares the logical `sans-serif` family, but the
+  resolved font package and hash were not captured. Gate G0 must pin the full
+  JRE/font/Graphviz container before any rendered output changes.
 
 ## Included set
 

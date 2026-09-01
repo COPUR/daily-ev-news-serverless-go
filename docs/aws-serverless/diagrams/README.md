@@ -31,9 +31,22 @@ python3 scripts/verify_artifacts.py
 scripts/verify_rendered_diagrams.sh
 ```
 
-This repository pins the PlantUML JAR and SHA-256 in `tools.lock.json`, renders
-into a clean temporary directory, and compares every SVG byte-for-byte with the
-tracked output. CI runs both checks without AWS or deployment credentials.
+This repository pins the PlantUML JAR and SHA-256 in `tools.lock.json`. The
+portable CI gate decodes the `plantuml-src` provenance embedded in every SVG and
+requires it to match the normalized authoritative `.puml` source exactly. It
+also XML-parses every SVG, rejects active elements/event handlers/external loads,
+and checks the embedded PlantUML version, source/render file set, local links,
+and manifest without AWS or deployment credentials. This is source-provenance
+and SVG-safety validation, not visual or byte-render equivalence.
+
+`scripts/verify_rendered_diagrams.sh` additionally renders into a clean temporary
+directory and compares every SVG byte-for-byte. PlantUML delegates graph layout
+and font metrics to Graphviz/JRE/OS dependencies, so that stronger command must
+run in the recorded renderer environment. Gate G0 must pin the complete
+JRE/font/Graphviz container before portable byte equality becomes a release
+requirement; installing an unpinned CI package is not an acceptable workaround.
+Until that container lands through an accepted Gate G0 ADR, CI freezes every
+rendered SVG path; diagram output cannot change in a pull request.
 
 ## Change rule
 
