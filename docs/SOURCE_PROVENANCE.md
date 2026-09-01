@@ -1,6 +1,7 @@
 # Source Provenance
 
-Status: Export evidence for the initial architecture baseline
+Status: Export evidence for the initial architecture baseline and target-native
+refactors
 
 Export date: 2026-09-01
 
@@ -16,14 +17,17 @@ Export date: 2026-09-01
 - Initial SVG renderer: PlantUML `1.2026.7`, Graphviz `15.1.1`, Java
   `26.0.2.1`, macOS `26.6.2`, and `arm64`. This records provenance but is not a
   portable renderer image. SVG declares the logical `sans-serif` family, but the
-  resolved font package and hash were not captured. Gate G0 must pin the full
-  JRE/font/Graphviz container before any rendered output changes.
+  resolved font package and hash were not captured. The architecture owner must
+  accept WP-0.4's full JRE/font/Graphviz container before G0 and before any
+  rendered output changes; those reviewed views then become G0 input.
 
 ## Included set
 
-- The complete 29-file `docs/aws-serverless/` architecture package: eight
-  architecture documents, one diagram catalogue, ten PlantUML sources, and ten
-  rendered SVG outputs.
+- The initial 29-file `docs/aws-serverless/` export: eight architecture
+  documents, one diagram catalogue, ten PlantUML sources, and ten rendered SVG
+  outputs. The target-native refactor below adds the ninth architecture document,
+  bringing the current package to 30 files without changing the frozen diagram
+  or current-platform evidence.
 - `docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md`.
 - Read-only current-platform evidence snapshots:
   `docs/current-platform/API_CATALOGUE.md` and
@@ -34,6 +38,16 @@ Export date: 2026-09-01
 The current-platform snapshots preserve source-path notation such as
 `$REPO_ROOT/nodejs/...`; those paths refer to the origin repository at the base
 commit and are evidence labels, not paths expected to exist here.
+
+## Subsequent target-native refactor
+
+On 2026-09-01 the standalone target package was refactored to make pooled SaaS
+tenancy a first-class proposed architecture. That work adds normative target
+analysis and updates target documents only; it is not evidence extracted from
+the origin application and does not claim the current platform is multi-tenant.
+The two files under `docs/current-platform/` remain byte-unchanged provenance
+snapshots. In particular, their legacy CPO “tenant” terminology denotes CPO
+execution partitioning and is translated only in target migration design.
 
 ## Deliberately excluded
 
