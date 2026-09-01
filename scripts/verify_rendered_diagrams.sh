@@ -17,8 +17,9 @@ if [ "${PLANTUML_JAR:-}" ]; then
   plantuml_jar=$PLANTUML_JAR
 else
   plantuml_jar="$temporary_dir/plantuml.jar"
-  curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
-    --retry 3 --output "$plantuml_jar" "$plantuml_url"
+  curl --proto '=https' --tlsv1.2 --http1.1 --fail --location --silent \
+    --show-error --retry 5 --retry-all-errors --output "$plantuml_jar" \
+    "$plantuml_url"
 fi
 
 if [ ! -f "$plantuml_jar" ]; then
