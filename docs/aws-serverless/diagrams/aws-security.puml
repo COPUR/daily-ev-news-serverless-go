@@ -1,0 +1,72 @@
+@startuml AwsServerlessSecurity
+title Security Trust Boundaries and Least-Privilege Paths
+left to right direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+
+actor "Browser / operator" as user
+cloud "Internet / untrusted content" as internet
+cloud "GitHub" as github
+
+package "Public edge trust boundary" #F4CCCC {
+  component "CloudFront + WAF (UI)" as cf
+  component "Regional REST API + WAF" as api
+  component "Cognito WebAuthn/JWT" as cognito
+}
+
+package "Application trust boundary" #D9EAF7 {
+  component "Context API roles" as apis
+  component "Context worker roles" as workers
+  component "Model worker role" as modelworker
+  component "Publication-only role" as pubworker
+}
+
+package "Data and key trust boundary" #FFF2CC {
+  database "Context tables\nconditional writes" as ddb
+  folder "Private KMS S3" as s3
+  component "KMS keys" as kms
+  component "Secrets Manager / SSM" as secrets
+}
+
+package "Delivery and audit boundary" #EADCF8 {
+  component "EventBridge / SQS / DLQ" as events
+  folder "CloudTrail / Config / audit archive" as audit
+}
+
+cloud "Bedrock / approved models" as bedrock
+cloud "EPDK / sources" as epdk
+cloud "X provider" as x
+component "GitHub OIDC + protected deploy role" as oidc
+
+user --> cf
+user --> cognito : passkey sign-in
+cognito --> api : scoped JWT
+api --> apis : validated route DTO
+apis --> ddb : own context only
+workers --> ddb : own context only
+workers --> s3 : generated prefix only
+workers --> events : named command/fact only
+internet --> epdk
+workers --> epdk : exact host/path/method ACL
+modelworker --> bedrock : named task + Guardrail
+modelworker --> secrets : exact model secret only
+pubworker --> x : approved create/reconcile only
+pubworker --> kms : decrypt publishing envelope
+ddb --> kms
+s3 --> kms
+github --> oidc : exact repo/ref/environment claims
+oidc --> audit : CloudFormation change evidence
+apis ..> audit
+workers ..> audit
+pubworker ..> audit
+
+note bottom of modelworker
+  Cannot assume publication,
+  deployment, or secret-admin roles.
+end note
+
+note bottom of api
+  Authentication at edge;
+  business authorization in application.
+end note
+@enduml

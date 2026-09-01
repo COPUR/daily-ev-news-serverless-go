@@ -1,0 +1,32 @@
+name: Artifact integrity
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: artifact-integrity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  artifact-integrity:
+    name: artifact-integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out immutable revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Validate documentation and manifest
+        run: python3 scripts/verify_artifacts.py
+
+      - name: Re-render canonical diagrams
+        run: scripts/verify_rendered_diagrams.sh

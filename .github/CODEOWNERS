@@ -1,0 +1,9 @@
+* @COPUR
+
+/docs/aws-serverless/ @COPUR
+/docs/NAMING_AND_GUARDRAILS.md @COPUR
+/docs/SOURCE_PROVENANCE.md @COPUR
+/.github/ @COPUR
+/scripts/ @COPUR
+/tools.lock.json @COPUR
+/ARTIFACT_MANIFEST.sha256 @COPUR

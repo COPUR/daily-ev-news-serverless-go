@@ -1,0 +1,91 @@
+@startuml AwsServerlessContainers
+title Proposed AWS Serverless Containers and Managed Services
+left to right direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam componentStyle rectangle
+
+actor "Browser / API client" as client
+
+package "Edge and identity" #E8F5E9 {
+  component "CloudFront + S3 UI" as ui
+  component "Regional REST API\n+ AWS WAF" as api
+  component "Cognito User Pool\nWebAuthn/JWT" as cognito
+  component "WebSocket API\n(conditional)" as ws
+  component "WebSocket connect/disconnect\nhandlers" as wshandlers
+}
+
+package "Context entry points" #D9EAF7 {
+  component "query-api\nread-only" as query
+  component "context command APIs\nsource/content/publishing/\nnewsletter/CPO/catalog" as commands
+  component "operations-api" as ops
+}
+
+package "Work and orchestration" #FCE5CD {
+  component "Step Functions Standard\ncoarse pipeline" as sfn
+  component "EventBridge Scheduler" as scheduler
+  component "Context workers\nfetch/content/dedup/AI/\nnewsletter/CPO/catalog" as workers
+  component "X delivery worker" as publish
+  component "Progress notifier" as progress
+}
+
+package "Reliable delivery" #EADCF8 {
+  component "DynamoDB Streams" as streams
+  component "Per-context outbox\ndispatchers + reconcilers" as relay
+  component "Custom EventBridge bus" as bus
+  queue "Per-consumer SQS\n+ DLQs" as queues
+  queue "Projection queues" as projectionqueues
+  queue "Progress queue" as progressqueue
+}
+
+package "Authority and projections" #FFF2CC {
+  database "Context-owned DynamoDB\naggregate + inbox + outbox" as ddb
+  folder "Versioned KMS S3\nraw/content/evidence" as s3
+  database "Read-model DynamoDB\nrebuildable" as readmodel
+  database "WebSocket connections\nTTL / non-authoritative" as connections
+}
+
+package "External and platform adapters" #F4CCCC {
+  component "Model gateway\nBedrock / approved provider" as llm
+  component "Source / EPDK ACL" as external
+  component "X / newsletter ACL" as outbound
+  component "CloudWatch / X-Ray /\nCloudTrail / Config" as telemetry
+}
+
+client --> ui
+client --> api
+cognito --> api
+api --> query
+api --> commands
+api --> ops
+query --> readmodel
+commands --> ddb
+ops --> ddb
+scheduler --> ops
+ops --> sfn
+sfn --> queues : named commands
+queues --> workers
+queues --> publish
+workers --> ddb
+workers --> s3
+workers --> llm
+workers --> external
+publish --> outbound
+ddb --> streams
+streams --> relay
+relay --> bus
+bus --> queues
+bus --> projectionqueues
+projectionqueues --> workers : projection instances
+workers --> readmodel : versioned reducers
+bus --> progressqueue
+progressqueue --> progress
+progress --> ws
+progress --> connections : read active IDs
+ws --> wshandlers
+wshandlers --> connections : connect/disconnect mutations
+query ..> telemetry
+commands ..> telemetry
+workers ..> telemetry
+publish ..> telemetry
+@enduml

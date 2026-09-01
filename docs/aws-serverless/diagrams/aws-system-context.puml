@@ -1,0 +1,46 @@
+@startuml AwsServerlessSystemContext
+title Proposed Go-Native AWS Serverless System Context
+left to right direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam componentStyle rectangle
+
+actor "Reader" as reader
+actor "Editor / CPO Analyst" as editor
+actor "Operator / SRE" as operator
+
+rectangle "Current authority\nNode.js + MongoDB" as legacy #FFF2CC
+cloud "AWS Serverless Platform\nGo / provided.al2023 / arm64\n(proposed; context-by-context authority)" as aws #D9EAF7
+
+cloud "News feeds and\napproved web sources" as sources
+cloud "EPDK / CPO APIs" as epdk
+cloud "X and newsletter\ndelivery providers" as publishers
+cloud "Bedrock / approved\nmodel providers" as models
+cloud "Cognito / passkeys" as identity
+cloud "GitHub Actions" as github
+
+reader --> aws : query approved projections
+editor --> aws : review and bounded commands
+operator --> aws : operate, approve, recover
+identity --> aws : JWT identity
+aws --> sources : policy-bounded reads
+aws --> epdk : read-only ACL
+aws --> publishers : approved side effects only
+aws --> models : governed task calls
+github --> aws : OIDC + immutable artifacts
+
+legacy -[dashed]-> aws : snapshot / delta / shadow evidence
+aws -[dashed]-> legacy : rollback delta during approved window
+
+note bottom of legacy
+  Sole authority before cutover.
+  Remains authority for every
+  context not explicitly switched.
+end note
+
+note bottom of aws
+  No model, queue, projection,
+  log, or workflow engine is
+  business authority.
+end note
+@enduml

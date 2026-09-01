@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Verify the standalone architecture artifact repository without dependencies."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "ARTIFACT_MANIFEST.sha256"
+CANONICAL_REPOSITORY = "COPUR/daily-ev-news-serverless-go"
+CANONICAL_SLUG = "daily-ev-news-serverless-go"
+OBSOLETE_SLUGS = ("daily-ev-news-" "aws-serverless",)
+
+REQUIRED_FILES = (
+    "README.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "tools.lock.json",
+    ".github/CODEOWNERS",
+    ".github/workflows/artifact-integrity.yml",
+    "docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md",
+    "docs/NAMING_AND_GUARDRAILS.md",
+    "docs/SOURCE_PROVENANCE.md",
+    "docs/current-platform/API_CATALOGUE.md",
+    "docs/current-platform/CURRENT_DOMAIN_DATA_OWNERSHIP.md",
+    "docs/aws-serverless/README.md",
+    "docs/aws-serverless/SOLUTION_ARCHITECTURE.md",
+    "docs/aws-serverless/BILL_OF_MATERIALS.md",
+    "docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md",
+    "docs/aws-serverless/CI_CD_ARCHITECTURE.md",
+    "docs/aws-serverless/SECURITY_RELIABILITY_OPERATIONS.md",
+    "docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md",
+    "docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md",
+    "docs/aws-serverless/diagrams/README.md",
+)
+
+TEXT_NAMES = {".editorconfig", ".gitignore", "CODEOWNERS"}
+TEXT_SUFFIXES = {".md", ".puml", ".py", ".sh", ".json", ".yml", ".yaml"}
+LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+USES_RE = re.compile(r"^\s*uses:\s*[^\s@]+@([^\s#]+)", re.MULTILINE)
+PLANTUML_NAME_RE = re.compile(r"(?m)^@startuml\s+([A-Za-z][A-Za-z0-9_-]*)\s*$")
+
+SECRET_PATTERNS = (
+    ("private key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("certificate material", re.compile(r"-----BEGIN " r"CERTIFICATE-----")),
+    ("AWS access key ID", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
+    ("OpenAI API key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{24,}\b")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b")),
+)
+
+
+def relative(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+
+def repository_files() -> list[Path]:
+    files: list[Path] = []
+    for path in ROOT.rglob("*"):
+        if ".git" in path.relative_to(ROOT).parts:
+            continue
+        if path.is_symlink():
+            raise ValueError(f"symlinks are not allowed: {relative(path)}")
+        if path.is_file() and path != MANIFEST:
+            files.append(path)
+    return sorted(files, key=relative)
+
+
+def text_files(files: list[Path]) -> list[Path]:
+    return [
+        path
+        for path in files
+        if path.name in TEXT_NAMES or path.suffix.lower() in TEXT_SUFFIXES
+    ]
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_manifest(files: list[Path]) -> None:
+    lines = [f"{sha256(path)}  {relative(path)}" for path in files]
+    MANIFEST.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"wrote {MANIFEST.name} with {len(lines)} entries")
+
+
+def validate_manifest(files: list[Path], errors: list[str]) -> None:
+    if not MANIFEST.is_file():
+        errors.append(f"missing {MANIFEST.name}; run with --write-manifest")
+        return
+
+    expected: dict[str, str] = {}
+    for line_number, line in enumerate(
+        MANIFEST.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line:
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            errors.append(f"invalid manifest line {line_number}")
+            continue
+        digest, name = parts
+        if name in expected:
+            errors.append(f"duplicate manifest entry: {name}")
+            continue
+        if name.startswith("/") or ".." in Path(name).parts:
+            errors.append(f"unsafe manifest path: {name}")
+            continue
+        expected[name] = digest
+
+    actual = {relative(path): path for path in files}
+    for name in sorted(set(expected) - set(actual)):
+        errors.append(f"manifest references missing file: {name}")
+    for name in sorted(set(actual) - set(expected)):
+        errors.append(f"file missing from manifest: {name}")
+    for name in sorted(set(actual) & set(expected)):
+        digest = sha256(actual[name])
+        if digest != expected[name]:
+            errors.append(f"manifest digest mismatch: {name}")
+
+
+def validate_required_files(errors: list[str]) -> None:
+    for name in REQUIRED_FILES:
+        if not (ROOT / name).is_file():
+            errors.append(f"required file missing: {name}")
+
+
+def decode_text(path: Path, errors: list[str]) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        errors.append(f"text file is not UTF-8: {relative(path)}")
+        return None
+
+
+def validate_text_hygiene(files: list[Path], errors: list[str]) -> dict[Path, str]:
+    decoded: dict[Path, str] = {}
+    for path in text_files(files):
+        text = decode_text(path, errors)
+        if text is None:
+            continue
+        decoded[path] = text
+        if "\x00" in text:
+            errors.append(f"NUL byte in text file: {relative(path)}")
+        if path.suffix.lower() != ".md":
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                if line.rstrip(" \t") != line:
+                    errors.append(
+                        f"trailing whitespace: {relative(path)}:{line_number}"
+                    )
+        for label, pattern in SECRET_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"possible {label} in {relative(path)}")
+    return decoded
+
+
+def validate_markdown_links(decoded: dict[Path, str], errors: list[str]) -> None:
+    for path, text in decoded.items():
+        if path.suffix.lower() != ".md":
+            continue
+        for match in LINK_RE.finditer(text):
+            target = match.group(1).strip()
+            if target.startswith("<") and target.endswith(">"):
+                target = target[1:-1]
+            else:
+                target = target.split(maxsplit=1)[0]
+            if (
+                not target
+                or target.startswith("#")
+                or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", target)
+            ):
+                continue
+            target = unquote(target.split("#", 1)[0].split("?", 1)[0])
+            if not target:
+                continue
+            if target.startswith("/"):
+                errors.append(f"absolute local link in {relative(path)}: {target}")
+                continue
+            resolved = (path.parent / target).resolve()
+            try:
+                resolved.relative_to(ROOT)
+            except ValueError:
+                errors.append(f"link escapes repository in {relative(path)}: {target}")
+                continue
+            if not resolved.exists():
+                errors.append(f"broken local link in {relative(path)}: {target}")
+
+
+def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
+    diagram_dir = ROOT / "docs/aws-serverless/diagrams"
+    rendered_dir = diagram_dir / "rendered"
+    sources = sorted(diagram_dir.glob("*.puml"))
+    renders = sorted(rendered_dir.glob("*.svg"))
+    if len(sources) != 10:
+        errors.append(f"expected 10 PlantUML sources, found {len(sources)}")
+    if len(renders) != 10:
+        errors.append(f"expected 10 rendered SVG files, found {len(renders)}")
+
+    expected_renders: set[str] = set()
+    for source in sources:
+        text = decoded.get(source)
+        if text is None:
+            continue
+        names = PLANTUML_NAME_RE.findall(text)
+        if len(names) != 1:
+            errors.append(f"expected one named @startuml block: {relative(source)}")
+            continue
+        if text.count("@enduml") != 1:
+            errors.append(f"expected one @enduml block: {relative(source)}")
+        expected_renders.add(f"{names[0]}.svg")
+
+    actual_renders = {path.name for path in renders}
+    for name in sorted(expected_renders - actual_renders):
+        errors.append(f"missing rendered diagram: {name}")
+    for name in sorted(actual_renders - expected_renders):
+        errors.append(f"render has no named PlantUML source: {name}")
+    for render in renders:
+        text = render.read_text(encoding="utf-8")
+        if "<?plantuml " not in text or "<?plantuml-src " not in text:
+            errors.append(f"SVG lacks PlantUML provenance: {relative(render)}")
+
+
+def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
+    joined = "\n".join(decoded.values())
+    root_readme = decoded.get(ROOT / "README.md", "")
+    package_readme = decoded.get(ROOT / "docs/aws-serverless/README.md", "")
+    plan = decoded.get(ROOT / "docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md", "")
+
+    if CANONICAL_REPOSITORY not in root_readme:
+        errors.append("root README lacks the canonical GitHub repository identity")
+    if CANONICAL_SLUG not in plan:
+        errors.append("implementation plan lacks the canonical repository slug")
+    for obsolete in OBSOLETE_SLUGS:
+        if obsolete in joined:
+            errors.append(f"obsolete repository slug present: {obsolete}")
+    for required in (
+        "provided.al2023",
+        "linux/arm64",
+        "bootstrap",
+        "Regional API Gateway REST API plus AWS WAF",
+        "Models are advisory",
+    ):
+        if required not in package_readme:
+            errors.append(f"canonical architecture decision missing: {required}")
+    if "no production cutover is authorized" not in package_readme:
+        errors.append("architecture package status boundary is missing")
+
+
+def validate_workflow(decoded: dict[Path, str], errors: list[str]) -> None:
+    workflow_path = ROOT / ".github/workflows/artifact-integrity.yml"
+    workflow = decoded.get(workflow_path, "")
+    if "pull_request_target" in workflow:
+        errors.append("pull_request_target is forbidden")
+    if "permissions:\n  contents: read" not in workflow:
+        errors.append("workflow must declare read-only contents permission")
+    if re.search(r"\bid-token:\s*write\b", workflow):
+        errors.append("pre-G0 workflow must not request AWS OIDC token authority")
+    refs = USES_RE.findall(workflow)
+    if not refs:
+        errors.append("workflow contains no pinned actions")
+    for ref in refs:
+        if not re.fullmatch(r"[0-9a-f]{40}", ref):
+            errors.append(f"GitHub Action is not pinned to a commit SHA: {ref}")
+
+    try:
+        lock = json.loads((ROOT / "tools.lock.json").read_text(encoding="utf-8"))
+        checkout_sha = lock["tools"]["githubActions"]["actions/checkout"]["commit"]
+        plantuml = lock["tools"]["plantuml"]
+    except (KeyError, json.JSONDecodeError) as exc:
+        errors.append(f"invalid tools.lock.json: {exc}")
+        return
+    if checkout_sha not in refs:
+        errors.append("checkout workflow pin differs from tools.lock.json")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(plantuml.get("sha256", ""))):
+        errors.append("PlantUML lock lacks a SHA-256 digest")
+    if not str(plantuml.get("url", "")).startswith("https://github.com/plantuml/"):
+        errors.append("PlantUML lock URL is not an official HTTPS GitHub release")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--write-manifest",
+        action="store_true",
+        help="replace the SHA-256 manifest after an intentional reviewed change",
+    )
+    args = parser.parse_args()
+
+    errors: list[str] = []
+    try:
+        files = repository_files()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if args.write_manifest:
+        write_manifest(files)
+        return 0
+
+    validate_required_files(errors)
+    decoded = validate_text_hygiene(files, errors)
+    validate_markdown_links(decoded, errors)
+    validate_diagrams(decoded, errors)
+    validate_nomenclature(decoded, errors)
+    validate_workflow(decoded, errors)
+    validate_manifest(files, errors)
+
+    if errors:
+        for error in errors:
+            print(f"ERROR: {error}", file=sys.stderr)
+        print(f"artifact verification failed with {len(errors)} error(s)", file=sys.stderr)
+        return 1
+
+    print(
+        "artifact verification passed: "
+        f"{len(files)} files, 10 PlantUML/SVG pairs, links and manifest valid"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

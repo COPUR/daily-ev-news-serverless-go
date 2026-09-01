@@ -1,0 +1,48 @@
+@startuml AwsServerlessEventFlow
+title Transactional Outbox, At-Least-Once Delivery, and Recovery
+left to right direction
+skinparam shadowing false
+
+actor "Caller / upstream fact" as caller
+component "Context application" as app
+database "Context DynamoDB" as table
+queue "DynamoDB Stream" as stream
+component "Context outbox dispatcher" as dispatcher
+component "Scheduled outbox reconciler" as reconciler
+cloud "EventBridge bus" as bus
+queue "Consumer SQS" as queue
+component "Consumer application" as consumer
+database "Consumer context DynamoDB" as target
+queue "DLQ" as dlq
+folder "Immutable event export" as archive
+
+caller --> app : command(idempotencyKey)
+app --> table : TransactWrite\naggregate + PENDING outbox
+table --> stream : committed stream record
+stream --> dispatcher : wake-up (bounded retry)
+dispatcher --> bus : PutEvents(stable eventId)
+dispatcher --> table : conditional DISPATCHED evidence
+bus --> queue : versioned fact / command route
+queue --> consumer : at-least-once batch
+consumer --> target : TransactWrite\ninbox claim + business effect + outbox
+consumer --> queue : partial batch success
+
+reconciler --> table : query pending/nextAttempt GSI
+reconciler --> bus : republish stable eventId
+queue --> dlq : exhausted retry
+table --> archive : retention export + manifest/hash
+
+note bottom of dispatcher
+  Crash after PutEvents but before status
+  update produces a duplicate by design.
+end note
+
+note bottom of target
+  Unique inbox claim committed with
+  the effect makes redelivery a no-op.
+end note
+
+note bottom of stream
+  Wake-up path only; not replay authority.
+end note
+@enduml

@@ -1,0 +1,37 @@
+@startuml AwsServerlessPublicationSequence
+title Hash-Bound Human Approval and Uncertain Publication Recovery
+autonumber
+skinparam shadowing false
+
+actor Editor
+participant "publishing-api" as API
+database "Publishing DynamoDB" as DB
+participant "Outbox dispatcher / router" as Relay
+queue "Publication FIFO SQS" as Queue
+participant "x-delivery-worker" as Worker
+participant "X API" as X
+participant "Reconciliation command" as Reconcile
+
+Editor -> API : prepare exact content revision
+API -> DB : draft + contentHash + validation evidence
+Editor -> API : approve(deliveryId, contentHash, expiry)
+API -> DB : TransactWrite approval + publication.approved outbox
+DB -> Relay : stream wake-up
+Relay -> Queue : publication.delivery.requested.v1
+Queue -> Worker : stable command identity
+Worker -> DB : conditional create/reserve attempt(posting)
+Worker -> X : one create call; SDK create retry disabled
+alt verified provider post ID
+  X --> Worker : post ID
+  Worker -> DB : posted(providerId)
+else deterministic rejection
+  X --> Worker : 4xx rejection
+  Worker -> DB : failed(code)
+else timeout / ambiguous outcome
+  X --> Worker : timeout or ambiguous 5xx
+  Worker -> DB : uncertain(no blind retry)
+  Editor -> Reconcile : authorized reason + attempt ID
+  Reconcile -> X : query provider evidence
+  Reconcile -> DB : reconciled_posted or reconciled_not_posted
+end
+@enduml

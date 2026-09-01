@@ -1,0 +1,83 @@
+@startuml AwsServerlessDomainMap
+title Proposed DDD Context Map
+left to right direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+
+cloud "Feeds / approved sources" as sources
+cloud "EPDK / CPO sources" as epdk
+cloud "X / delivery providers" as providers
+
+package "Core contexts" #D9EAF7 {
+  component "Acquisition" as acquisition
+  component "Content and Editorial" as content
+  component "Publishing" as publishing
+  component "CPO Intelligence" as cpo
+}
+
+package "Supporting contexts" #E8F5E9 {
+  component "Duplicate Resolution" as dedup
+  component "Newsletter" as newsletter
+  component "Product Catalog" as catalog
+}
+
+package "Generic / platform capabilities" #FCE5CD {
+  component "Workflow Operations\nprocess manager" as workflow
+  component "Identity / Administration" as identity
+  component "Event Delivery" as delivery
+  component "AI / Model Gateway" as ai
+  component "Read Model" as readmodel
+  component "Observability" as obs
+}
+
+sources --> acquisition : source ACL
+acquisition --> content : RawItemAccepted fact
+content --> dedup : named dedup command
+dedup --> content : cluster decision fact
+content --> publishing : approved revision fact
+content --> newsletter : approved revision fact
+epdk --> cpo : external ACL
+cpo --> readmodel : tariff/station facts
+cpo --> content : approved editorial facts
+publishing --> providers : approved delivery ACL
+workflow --> acquisition : named commands
+workflow --> content : named commands
+workflow --> publishing : named commands
+workflow --> newsletter : named commands
+workflow --> cpo : named commands
+workflow --> catalog : named commands
+content ..> ai : named advisory task
+newsletter ..> ai : named advisory task
+acquisition ..> delivery
+content ..> delivery
+dedup ..> delivery
+publishing ..> delivery
+newsletter ..> delivery
+cpo ..> delivery
+catalog ..> delivery
+delivery --> readmodel : versioned facts
+delivery --> workflow : completion/failure facts
+identity ..> workflow : authenticated subject/grants
+identity ..> acquisition : authenticated command identity
+identity ..> content : authenticated command identity
+identity ..> publishing : authenticated command identity
+identity ..> newsletter : authenticated command identity
+identity ..> cpo : authenticated command identity
+identity ..> catalog : authenticated command identity
+acquisition ..> obs : sanitized signals
+content ..> obs : sanitized signals
+publishing ..> obs : sanitized signals
+cpo ..> obs : sanitized signals
+workflow ..> obs : sanitized signals
+readmodel ..> obs : sanitized signals
+
+note bottom of workflow
+  Owns PipelineRun only.
+  Never reads other context repositories.
+end note
+
+note bottom of ai
+  No approval, publish, secret,
+  migration, or AWS authority.
+end note
+@enduml

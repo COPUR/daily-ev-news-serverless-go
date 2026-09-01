@@ -1,0 +1,44 @@
+@startuml AwsServerlessCutoverRecovery
+title Context Cutover, Authority Fence, and Controlled Rollback
+autonumber
+skinparam shadowing false
+
+actor "Domain / Data / SRE / Security approvers" as Approvers
+participant "Node context writer" as Node
+database "MongoDB authority" as Mongo
+participant "Versioned migration tool" as Migration
+database "AWS shadow DynamoDB/S3" as AWS
+participant "Shadow comparer" as Compare
+participant "Traffic / command router" as Router
+database "Authority epoch / fence record" as Fence
+
+Node -> Mongo : current authoritative writes
+Migration -> Mongo : consistent snapshot
+Migration -> AWS : transform/backfill + manifest
+Migration -> Mongo : read ordered deltas
+Migration -> AWS : idempotent delta replay
+Compare -> Mongo : source counts/hashes/references
+Compare -> AWS : target counts/hashes/references
+Compare --> Approvers : shadow evidence
+Approvers -> Node : freeze context writer
+Node -> Mongo : drain/record final sequence
+Migration -> AWS : replay final delta
+Compare --> Approvers : zero material discrepancy
+Approvers -> Fence : conditional authority epoch change
+Fence -> Node : deny old writes
+Fence -> Router : route commands to AWS context
+Router -> AWS : first authoritative command
+
+alt rollback inside compatibility window
+  Approvers -> Router : freeze AWS writer
+  Migration -> AWS : export Go-authoritative delta
+  Migration -> Mongo : translate/apply through Node inbox
+  Compare --> Approvers : rollback reconciliation
+  Approvers -> Fence : conditional epoch back to Node
+  Fence -> AWS : deny former writer
+  Fence -> Router : route commands to Node
+else accepted cutover
+  Approvers -> Router : continue AWS authority
+  Node -> Mongo : read-only retention
+end
+@enduml

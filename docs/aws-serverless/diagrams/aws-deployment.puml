@@ -1,0 +1,72 @@
+@startuml AwsServerlessDeployment
+title Proposed AWS Accounts, Region, and Deployment Topology
+top to bottom direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+
+cloud "GitHub Actions\nOIDC subject-bound" as github
+
+node "Management account" as mgmt {
+  component "Organizations / SCP / Billing" as org
+}
+
+node "Security and log-archive account" as security {
+  folder "Central audit bucket" as audit
+  component "CloudTrail / Config aggregator\nSecurity findings" as findings
+}
+
+node "Release/tooling boundary" as release {
+  folder "Immutable artifact bucket\nZIP + SBOM + provenance" as artifacts
+  component "AWS Signer" as signer
+}
+
+frame "Development account" as dev {
+  component "Preview/shared SAM stacks" as devstack
+}
+
+frame "Staging account" as stage {
+  component "Production-shaped SAM stack" as stagestack
+}
+
+frame "Production account / selected primary Region" as prod {
+  package "Managed edge" {
+    component "Route 53 / ACM / CloudFront" as edge
+    component "REST API + WAF / Cognito" as prodapi
+  }
+  package "Regional serverless data plane" {
+    component "Lambda versions + live aliases" as lambda
+    component "Step Functions / Scheduler\nEventBridge / SQS" as async
+    database "DynamoDB context tables" as prodddb
+    folder "S3 authorities / evidence" as prods3
+    component "CloudWatch / X-Ray" as obs
+  }
+  package "Connector VPC (conditional)" #FFF2CC {
+    component "Source/CPO/publisher Lambda only" as connector
+    node "Private subnets in >=2 AZ" as subnets
+    component "NAT + fixed EIP\nwhen provider requires it" as nat
+  }
+}
+
+cloud "Secondary Region / backup account\n(conditional restore target, not active writer)" as dr
+
+github --> release : build once / sign
+release --> dev : exact hashes
+release --> stage : exact hashes
+release --> prod : exact hashes + approval
+org ..> dev
+org ..> stage
+org ..> prod
+dev ..> audit : audit events
+stage ..> audit : audit events
+prod ..> audit : audit events
+edge --> prodapi
+prodapi --> lambda
+lambda --> async
+lambda --> prodddb
+lambda --> prods3
+lambda ..> obs
+connector --> subnets
+subnets --> nat
+prodddb -[dashed]-> dr : backup/copy by approved policy
+prods3 -[dashed]-> dr : version/replication by approved policy
+@enduml

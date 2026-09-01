@@ -1,0 +1,48 @@
+@startuml AwsServerlessPipelineSequence
+title Long-Running Pipeline Acceptance, Execution, and Progress
+autonumber
+skinparam shadowing false
+
+actor Client
+participant "REST API + WAF" as API
+participant "operations-api" as Ops
+database "Workflow DynamoDB" as DB
+participant "Outbox dispatcher" as Relay
+queue "EventBridge / command SQS" as Queue
+participant "pipeline-starter" as Starter
+participant "Step Functions Standard" as SFN
+participant "Context workers" as Workers
+database "Owning context DynamoDB" as ContextDB
+participant "Context outbox dispatcher" as ContextRelay
+participant "Workflow fact consumer" as WorkflowConsumer
+participant "Workflow outbox dispatcher" as WorkflowRelay
+queue "Progress SQS" as ProgressQueue
+participant "Progress notifier" as Progress
+database "Connection records" as Connections
+
+Client -> API : POST /v1/runs + idempotency key
+API -> Ops : authenticated command
+Ops -> DB : TransactWrite run(accepted) + outbox
+DB --> Ops : committed runId
+Ops --> Client : 202 + status URL
+DB -> Relay : stream wake-up
+Relay -> Queue : run.requested fact/command route
+Queue -> Starter : at-least-once command
+Starter -> SFN : start execution with stable runId
+SFN -> Queue : bounded stage command
+Queue -> Workers : process one idempotent unit
+Workers -> ContextDB : TransactWrite own effect + outbox
+ContextDB -> ContextRelay : stream wake-up
+ContextRelay -> Queue : stage.completed fact
+Queue -> WorkflowConsumer : at-least-once fact
+WorkflowConsumer -> DB : TransactWrite stage advance + progress outbox
+DB -> WorkflowRelay : stream wake-up
+WorkflowRelay -> ProgressQueue : safe progress DTO reference
+ProgressQueue -> Progress : at-least-once notification
+Progress -> Connections : read active connection IDs
+Progress --> Client : WebSocket management send when connected
+Client -> API : GET /v1/runs/{runId}
+API -> Ops : status query
+Ops -> DB : authoritative run state
+DB --> Client : completed / failed / review / current stage
+@enduml

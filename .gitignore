@@ -1,0 +1,13 @@
+.DS_Store
+.idea/
+.vscode/
+.cache/
+*.tmp
+*.log
+*.jar
+*.zip
+*.pem
+*.key
+.env
+.env.*
+bootstrap

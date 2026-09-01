@@ -1,0 +1,46 @@
+@startuml AwsServerlessCicd
+title Build Once, Promote Immutable Artifacts, Canary, and Roll Back
+left to right direction
+skinparam shadowing false
+
+actor "Developer" as developer
+actor "Production approver" as approver
+component "Pull request gates\nquality / DDD / contracts / security / IaC" as pr
+component "Exact merge-SHA release gates" as releasecheck
+component "Arm cross-build\nZIP / SBOM / provenance / Signer" as build
+folder "Immutable release bucket\ncontent-addressed hashes" as bucket
+component "Development deploy + cloud tests" as dev
+component "Staging deploy + load/fault/restore" as stage
+component "Production change set" as changeset
+component "CodeDeploy canary\nLambda version + live alias" as canary
+component "CloudWatch alarms\npre/post hooks" as alarms
+component "Recorded prior Lambda version" as previous
+folder "Deployment receipt" as receipt
+
+developer --> pr : pull request
+pr --> releasecheck : protected merge SHA
+releasecheck --> build : all gates green
+build --> bucket : write once
+bucket --> dev : exact hashes
+dev --> stage : evidence + same hashes
+stage --> approver : approval package
+approver --> changeset
+bucket --> changeset : same templates / ZIP hashes
+changeset --> canary
+canary --> alarms
+alarms --> canary : continue when healthy
+alarms --> previous : route alias back on failure
+canary --> receipt : versions / weights / evidence
+previous --> receipt : rollback outcome
+
+note bottom of releasecheck
+  PR evidence alone is insufficient:
+  rerun/verify against exact release SHA.
+end note
+
+note bottom of changeset
+  Infrastructure failure follows explicit
+  CloudFormation rollback/continue-forward policy;
+  data repair is never an automatic overwrite.
+end note
+@enduml
