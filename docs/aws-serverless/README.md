@@ -2,7 +2,7 @@
 
 Status: Proposed target architecture; no production cutover is authorized
 
-Last reviewed: 2026-09-01
+Last reviewed: 2026-09-02
 
 This package defines the decision-ready blueprint for a separate Go-native AWS
 serverless repository. It is not implementation-ready until Gate G0 resolves the
@@ -25,6 +25,7 @@ project plan.
 | [Implementation project plan](IMPLEMENTATION_PROJECT_PLAN.md) | Work breakdown, sequencing, dependencies, roles, risks, migration, acceptance, and exit gates |
 | [Requirements traceability](REQUIREMENTS_TRACEABILITY.md) | Objective-to-artifact and requirement-to-verification coverage |
 | [Diagram catalogue](diagrams/README.md) | Frozen pre-Pool PlantUML/SVG provenance baseline and explicit historical-view limitations; current narrative architecture controls |
+| [Pool use-case diagram proposals](diagrams/proposals/pool-use-cases/README.md) | Source-only sequence and domain/state UML for the 14 catalogued Pool use cases; non-evidentiary until renderer ADR review |
 
 The existing [Go repository decision plan](../GO_AWS_SERVERLESS_REPOSITORY_PLAN.md)
 remains the decision frame and feasibility gate. This repository records the

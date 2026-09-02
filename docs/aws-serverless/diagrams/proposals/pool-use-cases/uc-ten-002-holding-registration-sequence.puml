@@ -1,0 +1,71 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-002
+' View: Sequence
+@startuml PoolUcTen002HoldingRegistrationSequence
+title UC-TEN-002 - Register a tenant data holding before first copy
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Feature, placement, migration\nor restore controller" as Controller
+participant "Holding-registration\napplication port" as RegistrationPort
+database "DATA-11 ORCH\nregistration request" as Orch
+database "DATA-21\nHOLDING_REGISTRATION lane" as SafetyOutbox
+participant "FN-EVT-10/11\ndispatch / reconcile" as SafetyDispatch
+queue "Q-30\nregistration lane" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as EvidenceWriter
+database "S3-02 Object Lock\n+ DATA-20" as Evidence
+queue "Q-31\nregistration receipt lane" as Q31
+participant "FN-WRK-27\nregistration continuation" as Continuation
+participant "FN-WRK-29\nmutation broker" as Broker
+database "DATA-11 holding registry\n+ DATA-18 journal" as HoldingState
+database "Pre-registered DATA-23\nholding fact lane" as FactLane
+participant "FN-EVT-15/16\nfact dispatch / reconcile" as FactDispatch
+participant "Target participant\nor data lane" as Target
+
+Controller -> RegistrationPort : CMD-TEN-017 with TenantScope,\nparticipant, location, purpose and expected epochs
+RegistrationPort -> HoldingState : Strongly read lifecycle, tenant epoch,\nexisting holding and offboarding freeze
+
+alt Registration is not allowlisted, stale, or frozen
+  RegistrationPort --> Controller : Rejected or conflict; target remains disabled
+else Request is eligible
+  RegistrationPort -> Orch : Atomic idempotent pending registration
+  RegistrationPort -> SafetyOutbox : Same transaction: stable CMD-TEN-021\nHOLDING_REGISTRATION intent
+  RegistrationPort --> Controller : Durable accepted / pending receipt
+
+  SafetyOutbox -> SafetyDispatch : Stream wake or overdue query
+  SafetyDispatch -> Q30 : Send stable intent to one fixed lane
+  Q30 -> EvidenceWriter : At-least-once delivery
+  EvidenceWriter -> Evidence : Create deterministic WORM object,\nthen conditionally advance DATA-20
+  EvidenceWriter -> Q31 : Signed RES-TEN-002 after durable evidence
+  Q31 -> Continuation : Queue ARN fixes registration schema
+  Continuation -> Continuation : Verify signature, lane, tenant, lifecycle,\nepochs, holding ID and request version
+  Continuation -> Broker : Invoke immutable registration alias only
+  Broker -> Orch : Strong reload pending request and current protected state
+  Broker -> HoldingState : Atomic register immutable holding, complete ORCH,\nand append sequence-conditioned DATA-18 delta
+  Broker -> FactLane : Same transaction: stable EVT-TEN-017 with tenant/holding,\nparticipant/location/purpose and authority phase/disposition
+  FactLane -> FactDispatch : Stream wake or overdue fixed-fact query
+  FactDispatch --> Controller : tenant.data-holding.changed.v1
+  Controller -> Target : Enable first copy/write only after registration is durable
+end
+
+note over RegistrationPort,Target
+  No authoritative, derived, shadow, quarantine, staging,
+  restore, rollback or retained tenant copy may exist first.
+  Offboarding freeze rejects every new registration.
+end note
+
+note over HoldingState,FactLane
+  EVT-TEN-017 uses its own already registered physical fact lane.
+  A registration cannot bootstrap a DATA-23 lane by writing that
+  lane's first event; lane enablement follows the same invariant.
+end note
+
+note over Q31,Broker
+  Missing receipt means no registration. A retry reuses the same
+  intent and conditionally becomes a no-op after local commit.
+  Mismatch or orphan evidence fails closed and blocks serving.
+end note
+
+@enduml

@@ -1,9 +1,9 @@
 # AWS Serverless Diagram Catalogue
 
-Status: Frozen pre-tenancy proposed-target diagram baseline; pooled-tenancy
-detail is source-only pending the renderer-container ADR
+Status: Frozen pre-tenancy proposed-target diagram baseline plus isolated,
+source-only Pool use-case proposals pending the renderer-container ADR
 
-Last reviewed: 2026-09-01
+Last reviewed: 2026-09-02
 
 PlantUML source is authoritative only for its paired frozen SVG provenance; it
 is not the normative post-pool architecture text. SVG files under `rendered/`
@@ -51,12 +51,18 @@ run in the recorded renderer environment. During WP-0.4, the architecture owner
 must accept the complete JRE/font/Graphviz renderer-container ADR before current
 views are generated; those reviewed views become G0 input, and G0 ratifies the
 full baseline rather than first authorizing its renderer. Installing an unpinned
-CI package is not an acceptable workaround. Until that pre-G0 ADR lands, CI freezes every
-rendered SVG path; diagram output cannot change in a pull request.
+CI package is not an acceptable workaround. Until that pre-G0 ADR lands, CI
+freezes all ten root PlantUML/SVG pairs on pull requests and pushes to `main`;
+the baseline source or output cannot change through either trigger.
 
 The normative pooled-tenancy detail is currently the source-only Mermaid view in
 [Pool multi-tenant architecture](../POOL_MULTI_TENANT_ARCHITECTURE.md). DIA-001
 through DIA-010 predate that decision and are not evidence of tenant isolation.
+The separately validated
+[Pool use-case proposal catalogue](proposals/pool-use-cases/README.md) owns
+DIA-011 through DIA-038. Those 28 `.puml` files are syntax-checked source only:
+they have no SVG, do not alter the ten frozen pairs, and are not G0/render
+evidence. Their explicit addition does not accept WP-0.4 or authorize AWS work.
 After the renderer-container gate, their next coordinated source/render revision
 must show trusted tenant context, pooled scope-qualified resources, fair queues,
 Tenant Management/Placement, tenant-safe cutover/recovery, and Conditional Silo
@@ -73,3 +79,9 @@ A diagram change is complete only when:
 5. Covered requirement, BOM, ADR, or contract references are updated.
 6. The diagram still distinguishes current, shadow, cut-over, conditional, and
    deferred states accurately.
+
+Before renderer-container acceptance, proposal changes are complete only when
+the frozen pair diff is empty, the proposal catalogue has one sequence and one
+domain/state view for every declared use case, no proposal SVG/include/URI
+exists, and both `scripts/verify_proposed_plantuml.sh` and the artifact verifier
+pass. Promotion to a rendered baseline remains a separate WP-0.4/WP-0.7 review.

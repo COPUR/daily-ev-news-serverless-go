@@ -1,0 +1,193 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-009
+' View: Domain UML
+@startuml PoolUcTen009RecoveryRestoreDomain
+title UC-TEN-009 - Recovery and restore reconciliation domain
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+entity "RecoveryRun\nDATA-11 ORCH" as RecoveryRun {
+  recoveryRunId : RecoveryRunId
+  affectedScope : DataScope
+  sourceAuthorityEpoch : Epoch
+  targetAuthorityEpoch : Epoch
+  approvalReference : ApprovalId
+  state : RecoveryRunState
+}
+
+entity "RecoveryCheckpointSet" as Checkpoints {
+  data16Sequence : Long
+  data18Sequence : Long
+  data19Sequence : Long
+  data20Revision : Revision
+  snapshotHash : SHA256
+}
+
+entity "TenantErasureRecord" as ErasureRecord {
+  tenantId : TenantId
+  sequence : Long
+  tombstoned : Boolean
+  neverReuse : Boolean
+  manifestHash : SHA256
+}
+
+entity "TenantSecurityRecoveryRecord\nDATA-18" as SecurityRecord {
+  tenantId : TenantId
+  sequence : Long
+  transitionKind : SecurityTransition
+  transitionHash : SHA256
+}
+
+entity "TenantDataHolding" as Holding {
+  holdingId : HoldingId
+  participantId : ParticipantId
+  location : LocationId
+  purpose : HoldingPurpose
+  disposition : HoldingDisposition
+}
+
+entity "ExternalEffectCheckpoint" as EffectCheckpoint {
+  effectId : EffectId
+  sourceSequence : Long
+  state : accepted | attempted | settled | uncertain
+  providerEvidenceHash : SHA256
+}
+
+entity "SafetyRecoveryIntent" as SafetyIntent {
+  commandType : CMD-TEN-021
+  intentClass : SECURITY_NEGATIVE
+  safetyLaneId : SafetyLaneId
+  recoveryRunId : RecoveryRunId
+  expectedVersions : VersionTuple
+}
+
+entity "SafetyReceipt" as SafetyReceipt {
+  resultType : RES-TEN-002
+  evidenceObjectVersion : S3Version
+  data20Revision : Revision
+  attestation : SEC-32
+}
+
+entity "TenantRecoveryAuthorization" as RecoveryAuthorization {
+  tenantId : TenantId
+  recoveryAuthEpoch : Epoch
+}
+
+entity "IdentityRecoveryControl" as IdentityRecoveryControl {
+  environmentOrIssuer : IdentityPlaneId
+  identityRecoveryGeneration : Generation
+  identityProfileVersion : Version
+}
+
+entity "RecoveryReconciledFact\nDATA-23" as ReconciledFact {
+  eventType : EVT-TEN-019
+  recoveryRunId : RecoveryRunId
+  affectedScope : DataScope
+  data16Checkpoint : Long
+  data18Checkpoint : Long
+  data19Checkpoint : Long
+  recoveryAuthEpoch : Epoch
+  outcome : blocked | ready
+  holdingManifestHash : SHA256
+  effectManifestHash : SHA256
+}
+
+entity "AuthorityActivationDecision" as ActivationDecision {
+  changeSetId : ChangeSetId
+  expectedAuthorityEpoch : Epoch
+  identityEvidenceHash : SHA256
+  safetyEvidenceHash : SHA256
+  approved : Boolean
+}
+
+interface "RecoveryEpochBrokerAlias\nFN-WRK-29" as EpochBrokerAlias {
+  claimExactReceipt
+  advanceRecoveryAuthEpoch
+  appendData18
+  completeEpochOrchStep
+}
+
+interface "RecoveryOutcomeOrchPort\ntenant-recovery-outcome-transition role" as OutcomePort {
+  validateCompleteEvidence
+  conditionRecoveryOutcome
+  writeExactEvtTen019
+}
+
+interface "RecoveryFactPublishPort\nFN-EVT-15/16" as FactPublishPort {
+  readOneData23Lane
+  publishExactFact
+  conditionMarkDelivered
+}
+
+enum "RecoveryRunState" as RecoveryRunState {
+  approved
+  writers_fenced
+  quarantine_restored
+  safety_replayed
+  epoch_receipt_pending
+  epoch_advanced
+  reconciling
+  ready
+  blocked
+}
+
+RecoveryRun "1" *-- "1" Checkpoints : CMD-TEN-019 binds exact heads
+RecoveryRun "1" --> "many" ErasureRecord : replay before serving
+RecoveryRun "1" --> "many" SecurityRecord : gap-checked sequence
+RecoveryRun "1" --> "many" Holding : rebuild and reconcile
+RecoveryRun "1" --> "many" EffectCheckpoint : reconcile before replay
+RecoveryRun "1" --> "1" SafetyIntent : recovery epoch barrier
+SafetyIntent "1" --> "1" SafetyReceipt : off-account evidence
+SafetyReceipt "1" --> "1" RecoveryAuthorization : receipt-bound epoch advance
+RecoveryRun "1" --> "1" IdentityRecoveryControl : separate SEC-33 proof
+RecoveryRun "1" --> "1" ReconciledFact : blocked or ready evidence
+ReconciledFact "1" --> "0..1" ActivationDecision : separate serving decision
+RecoveryRun --> RecoveryRunState : current state
+EpochBrokerAlias ..> SafetyReceipt : exact recovery-epoch receipt only
+EpochBrokerAlias ..> RecoveryAuthorization : protected epoch transition
+EpochBrokerAlias ..> SecurityRecord : same-transaction DATA-18 append
+EpochBrokerAlias ..> RecoveryRun : same-transaction epoch ORCH completion
+OutcomePort ..> RecoveryRun : condition blocked or ready only
+OutcomePort ..> ReconciledFact : same transaction exact EVT-TEN-019 item
+FactPublishPort ..> ReconciledFact : one physical fact lane only
+
+note bottom of RecoveryAuthorization
+  RecoveryAuthEpoch invalidates pre-recovery business tokens.
+  It is tenant bound and advances only after the exact receipt. The
+  FN-WRK-29 recovery-epoch alias atomically claims that receipt, advances
+  the protected epoch, appends DATA-18, and completes its Recovery ORCH step.
+end note
+
+note bottom of IdentityRecoveryControl
+  IdentityRecoveryGeneration is environment/issuer scoped and applies
+  only to bootstrap tokens. It is proven through SEC-33 and cannot
+  substitute for a tenant-bound RecoveryAuthEpoch.
+end note
+
+note bottom of ReconciledFact
+  EVT-TEN-019 records checkpoints, manifests, RecoveryAuthEpoch, and a
+  blocked or ready outcome. The bounded Tenant Management outcome role
+  condition-updates RecoveryRun and writes this exact DATA-23 item in one
+  transaction. FN-EVT-15/16 alone publishes the fixed lane. Neither the
+  item nor its publisher is authority to enable traffic. Activation also
+  requires SEC-33 identity proof, exclusive fencing, canaries, and a
+  separately approved ordered change set.
+end note
+
+note bottom of OutcomePort
+  This role has only the RecoveryRun ORCH condition/update and exact
+  EVT-TEN-019 DATA-23 put needed for one bounded transaction. It cannot
+  read or write protected DATA-11/16/18, consume or mint a receipt, invoke
+  FN-WRK-29, send Q-30/Q-31, write another fact lane, publish, or enable traffic.
+end note
+
+note bottom of RecoveryRunState
+  The successful order is approved, writers fenced, quarantine restored,
+  safety replayed, epoch receipt pending, epoch advanced, reconciling,
+  then ready. A fence, sequence, scope, identity, holding, lane, effect,
+  or provider mismatch enters blocked and never activates serving.
+end note
+
+@enduml

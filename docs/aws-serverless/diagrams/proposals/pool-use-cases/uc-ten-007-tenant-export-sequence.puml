@@ -1,0 +1,70 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-007
+' View: Sequence
+@startuml PoolUcTen007TenantExportSequence
+title UC-TEN-007 - Non-destructive tenant export
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Platform operator" as Operator
+participant "tenant-api\nplatform operator adapter" as Api
+database "DATA-11 ORCH\nexport request" as Orch
+database "DATA-22\nexport-start and fan-out lanes" as CommandOutbox
+participant "FN-EVT-13/14\nfixed-lane dispatch / reconcile" as Dispatch
+queue "Q-23\nexport-start and result lanes" as Q23
+participant "FN-WRK-18A\nexport controller" as Controller
+database "DATA-11\nTenantExportRun + claims" as ExportRun
+participant "FN-WRK-30\nfrozen-manifest pager" as Pager
+queue "Q-22\nparticipant export lanes" as Q22
+participant "FN-EVT-06A\ntenant-data-export-worker" as ExportWorker
+database "Approved export destination\n+ immutable participant manifests" as ExportStore
+database "DATA-23\ntenant.export.completed lane" as FactLane
+participant "Lifecycle export status\nand audit consumers" as Consumers
+
+Operator -> Api : POST /v1/platform/tenants/{tenantId}/exports\nreason, idempotency, requested format
+Api -> Api : Verify ActorContext and platform grant;\nresolve exact TenantScope and lifecycle policy
+Api -> Orch : Atomic CMD-TEN-008 ORCH pending
+Api -> CommandOutbox : Same transaction: producer-bound export-start intent
+Api --> Operator : 202 Accepted + export status reference
+
+CommandOutbox -> Dispatch : Stream wake or bounded overdue query
+Dispatch -> Q23 : Fixed export-start queue and closed schema
+Q23 -> Controller : CMD-TEN-008 tenant export requested
+group One local ORCH and DATA-22 transaction
+  Controller -> ExportRun : Idempotently create export-only run;\nfreeze holding, participant, runtime and contract set
+  Controller -> CommandOutbox : Commit exactly one frozen-manifest fan-out control
+end
+CommandOutbox -> Pager : Claim control and page stable leaves
+
+loop Each registered participant in the frozen set
+  Pager -> CommandOutbox : Persist one stable CMD-TEN-011 leaf\nwith cursor and coverage hash
+  CommandOutbox -> Dispatch : Fixed participant export lane
+  Dispatch -> Q22 : CMD-TEN-011 exact participant/runtime
+  Q22 -> ExportWorker : At-least-once delivery to export-only role
+  ExportWorker -> ExportWorker : Load bounded tenant inventory;\nno delete, abort, erasure, or cleanup authority
+  ExportWorker -> ExportStore : Write export plus immutable manifest/hash/counts
+  ExportWorker -> Q23 : EVT-TEN-012 with tenant/export run/holding, participant kind,\nruntime/contract version and immutable manifest hash/counts
+  Q23 -> Controller : Producer-bound participant result
+  Controller -> ExportRun : Unique conditional claim of participant evidence
+end
+
+alt Count/hash/high-water coverage is complete and consistent
+  Controller -> ExportRun : Mark TenantExportRun complete\nand bind aggregate immutable manifest
+  Controller -> FactLane : Same transaction: EVT-TEN-008
+  FactLane -> Consumers : tenant.export.completed.v1
+else Missing, duplicate-conflicting, or invalid evidence
+  Controller -> ExportRun : Keep pending or mark rejected; retry safely
+end
+
+note over Api,Consumers
+  TenantExportRun is non-destructive. This flow cannot select an
+  erasure or cleanup worker, mutate DATA-16/DATA-18, change tenant
+  lifecycle, append a tombstone, or complete an offboarding run.
+
+  The frozen run and its accepted-work DATA-22 control are one
+  transaction: neither may exist without the other after a crash.
+end note
+
+@enduml

@@ -87,6 +87,8 @@ case "$version_output" in
     ;;
 esac
 
+PLANTUML_JAR="$plantuml_jar" sh "$repository_root/scripts/verify_proposed_plantuml.sh"
+
 mkdir -p "$temporary_dir/source"
 cp "$source_dir"/*.puml "$temporary_dir/source/"
 
@@ -113,4 +115,4 @@ while IFS= read -r name; do
   fi
 done <"$temporary_dir/tracked-names"
 
-echo "render verification passed: 10 diagrams, PlantUML $plantuml_version"
+echo "render verification passed: 10 frozen diagrams, PlantUML $plantuml_version"

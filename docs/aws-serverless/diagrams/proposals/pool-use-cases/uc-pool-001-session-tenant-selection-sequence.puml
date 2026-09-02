@@ -1,0 +1,48 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-001
+' View: Sequence
+' Operations: GET /v1/session/memberships; POST /v1/session/tenant-selections
+' Requirements: TEN-002, SEC-003, TEN-009
+@startuml PoolUcPool001SessionTenantSelectionSequence
+title Pool UC-001 - Exact-subject membership discovery and tenant selection
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor "Authenticated subject" as Subject
+boundary "session-api" as SessionApi
+database "DATA-15\nmembership-access projection" as MembershipProjection
+control "tenant-admission-api\nread-only authority check" as Admission
+database "DATA-11\ntenant-control authority" as TenantControl
+control "Identity token flow" as Identity
+boundary "Tenant business API" as BusinessApi
+
+Subject -> SessionApi : GET memberships with short-lived bootstrap token
+SessionApi -> SessionApi : verify token class, exact subject, client and\nidentity_recovery_generation
+SessionApi -> MembershipProjection : Get SUBJECT#ActorSubjectId only
+MembershipProjection --> SessionApi : candidate tenant IDs and membership versions
+SessionApi --> Subject : candidate memberships; no tenant business data
+
+Subject -> SessionApi : POST selected candidate tenant ID with bootstrap token
+SessionApi -> Identity : revalidate exact bootstrap class, subject, client and expiry;\ncondition-check current identity_recovery_generation
+Identity --> SessionApi : generation-bound ActorContext or fail closed
+SessionApi -> Admission : verify ActorContext, tenant, membership version,\nlifecycle, nonce and request binding
+Admission -> TenantControl : bounded authoritative membership/account read
+TenantControl --> Admission : current membership/grant and tenant versions, lifecycle,\nselected cell/placement and recovery epoch
+
+alt exact membership is active and current
+  Admission --> SessionApi : versioned TenantAccessDecision bound to selected tenant,\nrequest/nonce, actor and current identity generation
+  SessionApi -> Identity : issue tenant-bound business token only if\ndecision identity generation remains current
+  Identity --> Subject : business token with actor, tenant, grant set/reference and allowed operations,\nmembership/grant versions, tenant epoch, selected cell/placement and recovery_auth_epoch
+  Subject -> BusinessApi : call with tenant-bound business token
+else candidate/generation is forged or stale, tenant is suspended,\nor authority is unavailable
+  Admission --> SessionApi : deny fail closed
+  SessionApi --> Subject : selection rejected; no business token
+end
+
+note over MembershipProjection,TenantControl
+  DATA-15 is bootstrap-only and rebuildable.
+  It proposes candidates but never authorizes selection.
+end note
+@enduml

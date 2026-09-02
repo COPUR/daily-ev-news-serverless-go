@@ -1,0 +1,125 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-003
+' View: Domain UML
+@startuml PoolUcTen003PolicyChangeDomain
+title UC-TEN-003 - Policy change domain and state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+enum "PolicyChangeKind" as ChangeKind {
+  MEMBERSHIP_ADD
+  MEMBERSHIP_REVOKE
+  GRANT_INCREASE
+  GRANT_REDUCTION
+  ENTITLEMENT_INCREASE
+  ENTITLEMENT_REDUCTION
+}
+
+entity "TenantPolicyChange" as PolicyChange {
+  changeId : ChangeId
+  tenantId : TenantId
+  kind : PolicyChangeKind
+  expectedVersion : Version
+  requestHash : SHA256
+  actorSubjectId : ActorSubjectId
+}
+
+entity "TenantMembership" as Membership {
+  tenantId : TenantId
+  subjectId : ActorSubjectId
+  membershipVersion : Version
+  grants : GrantSet
+}
+
+entity "TenantEntitlement" as Entitlement {
+  tenantId : TenantId
+  policyVersion : Version
+  features : FeatureSet
+  quotas : QuotaSet
+}
+
+entity "SafetyRecoveryIntent" as SafetyIntent {
+  class : SECURITY_NEGATIVE
+  safetyLaneId : SafetyLaneId
+  targetAggregateKind : MEMBERSHIP | ENTITLEMENT
+  targetAggregateId : AggregateId
+  expectedAggregateVersion : Version
+  pendingDeltaHash : SHA256
+}
+
+entity "SafetyReceipt" as SafetyReceipt {
+  resultType : RES-TEN-002
+  safetyLaneId : SafetyLaneId
+  targetAggregateKind : MEMBERSHIP | ENTITLEMENT
+  expectedAggregateVersion : Version
+  attestation : SEC-32
+}
+
+entity "TenantSecurityRecoveryJournal" as Journal {
+  tenantId : TenantId
+  sequence : Long
+  policyDeltaHash : SHA256
+}
+
+entity "MembershipChangedFact" as MembershipFact {
+  eventId : EventId
+  type : EVT-TEN-001
+  tenantId : TenantId
+  subjectId : ActorSubjectId
+  membershipVersion : Version
+}
+
+entity "EntitlementChangedFact" as EntitlementFact {
+  eventId : EventId
+  type : EVT-TEN-006
+  tenantId : TenantId
+  policyVersion : Version
+}
+
+PolicyChange --> ChangeKind
+PolicyChange --> Membership : one target variant
+PolicyChange --> Entitlement : one target variant
+PolicyChange "1" --> "0..1" SafetyIntent : exactly one for reductions only
+SafetyIntent "1" --> "1" SafetyReceipt : exact reduction receipt
+Membership --> Journal : append with protected change
+Entitlement --> Journal : append with protected change
+Membership --> MembershipFact : exact tenant/subject change
+Entitlement --> EntitlementFact : exact tenant/policy change
+
+enum "PolicyChangeState" as PolicyState {
+  requested
+  applying_increase
+  receipt_pending
+  applying_reduction
+  changed
+  rejected
+}
+
+PolicyChange .. PolicyState
+
+note right of PolicyState
+  Increases move requested -> applying_increase -> changed after
+  current lifecycle/version checks. Reductions move requested ->
+  receipt_pending -> applying_reduction -> changed only with the
+  exact receipt. Stale, fenced, mismatched paths terminate rejected.
+end note
+
+note right of PolicyChange
+  Membership targets the authenticated current TenantContext.
+  Platform entitlement administration resolves and audits an
+  explicit target under a separate grant. Input alone grants nothing.
+end note
+
+note bottom of SafetyIntent
+  Access reductions are security-negative transitions. One atomic
+  transaction creates the expected-version pending delta and exactly
+  one stable DATA-21 intent; neither may exist alone. Protected state,
+  DATA-18 and the changed fact commit only after RES-TEN-002.
+  The discriminated target kind/ID binds membership reductions to the
+  exact membershipVersion and entitlement reductions to the exact
+  policyVersion; neither version can satisfy the other aggregate kind.
+end note
+
+@enduml
