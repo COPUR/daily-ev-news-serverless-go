@@ -7,7 +7,6 @@ source_dir="$repository_root/docs/aws-serverless/diagrams"
 rendered_dir="$source_dir/rendered"
 
 plantuml_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["version"])' "$lock_file")
-plantuml_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["url"])' "$lock_file")
 plantuml_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["sha256"])' "$lock_file")
 graphviz_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["graphviz"])' "$lock_file")
 java_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["java"])' "$lock_file")
@@ -54,9 +53,8 @@ if [ "${PLANTUML_JAR:-}" ]; then
   plantuml_jar=$PLANTUML_JAR
 else
   plantuml_jar="$temporary_dir/plantuml.jar"
-  curl --proto '=https' --tlsv1.2 --http1.1 --fail --location --silent \
-    --show-error --retry 5 --retry-all-errors --output "$plantuml_jar" \
-    "$plantuml_url"
+  python3 "$repository_root/scripts/download_pinned_plantuml.py" \
+    --lock "$lock_file" --output "$plantuml_jar"
 fi
 
 if [ ! -f "$plantuml_jar" ]; then

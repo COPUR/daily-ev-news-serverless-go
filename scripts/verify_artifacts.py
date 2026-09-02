@@ -55,6 +55,7 @@ REQUIRED_FILES = (
     "docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md",
     "docs/aws-serverless/diagrams/README.md",
     "docs/aws-serverless/diagrams/proposals/pool-use-cases/README.md",
+    "scripts/download_pinned_plantuml.py",
     "scripts/verify_rendered_diagrams.sh",
     "scripts/verify_proposed_plantuml.sh",
     "scripts/verify_svg_change_policy.py",
