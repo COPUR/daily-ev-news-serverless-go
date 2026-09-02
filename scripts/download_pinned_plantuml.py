@@ -117,9 +117,14 @@ def read_jar_manifest(jar_path: Path) -> dict[str, str]:
         if not line:
             break
         key, separator, value = line.partition(": ")
-        if not separator or not key or key in attributes:
+        normalized_key = key.casefold()
+        if (
+            not separator
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", key)
+            or normalized_key in attributes
+        ):
             raise ValueError("invalid PlantUML JAR manifest attribute")
-        attributes[key] = value
+        attributes[normalized_key] = value
     return attributes
 
 
@@ -144,9 +149,9 @@ def verify_jar(
         raise ValueError("PlantUML SHA-256 mismatch")
 
     manifest = read_jar_manifest(jar_path)
-    if manifest.get("Main-Class") != "net.sourceforge.plantuml.Run":
+    if manifest.get("main-class") != "net.sourceforge.plantuml.Run":
         raise ValueError("PlantUML JAR main class does not match")
-    if manifest.get("Implementation-Version") != expected_version:
+    if manifest.get("implementation-version") != expected_version:
         raise ValueError("PlantUML JAR version does not match the lock file")
     return total_bytes
 
