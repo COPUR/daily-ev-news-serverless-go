@@ -7,7 +7,6 @@ source_dir="$repository_root/docs/aws-serverless/diagrams"
 rendered_dir="$source_dir/rendered"
 
 plantuml_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["version"])' "$lock_file")
-plantuml_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["plantuml"]["sha256"])' "$lock_file")
 graphviz_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["graphviz"])' "$lock_file")
 java_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["java"])' "$lock_file")
 expected_os=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["initialRenderEnvironment"]["os"])' "$lock_file")
@@ -51,6 +50,8 @@ trap 'rm -rf "$temporary_dir"' EXIT HUP INT TERM
 
 if [ "${PLANTUML_JAR:-}" ]; then
   plantuml_jar=$PLANTUML_JAR
+  python3 "$repository_root/scripts/download_pinned_plantuml.py" \
+    --lock "$lock_file" --output "$plantuml_jar" --verify-only
 else
   plantuml_jar="$temporary_dir/plantuml.jar"
   python3 "$repository_root/scripts/download_pinned_plantuml.py" \
@@ -62,36 +63,13 @@ if [ ! -f "$plantuml_jar" ]; then
   exit 1
 fi
 
-if command -v sha256sum >/dev/null 2>&1; then
-  actual_sha256=$(sha256sum "$plantuml_jar" | awk '{print $1}')
-elif command -v shasum >/dev/null 2>&1; then
-  actual_sha256=$(shasum -a 256 "$plantuml_jar" | awk '{print $1}')
-else
-  echo "sha256sum or shasum is required" >&2
-  exit 1
-fi
-
-if [ "$actual_sha256" != "$plantuml_sha256" ]; then
-  echo "PlantUML SHA-256 mismatch" >&2
-  exit 1
-fi
-
-version_output=$(java -Djava.awt.headless=true -jar "$plantuml_jar" -version)
-case "$version_output" in
-  *"PlantUML version $plantuml_version"*) ;;
-  *)
-    echo "PlantUML version does not match tools.lock.json" >&2
-    exit 1
-    ;;
-esac
-
 PLANTUML_JAR="$plantuml_jar" sh "$repository_root/scripts/verify_proposed_plantuml.sh"
 
 mkdir -p "$temporary_dir/source"
 cp "$source_dir"/*.puml "$temporary_dir/source/"
 
 java -Djava.awt.headless=true -jar "$plantuml_jar" \
-  -checkonly "$temporary_dir/source"/*.puml
+  --check-syntax "$temporary_dir/source"/*.puml
 java -Djava.awt.headless=true -jar "$plantuml_jar" \
   -tsvg "$temporary_dir/source"/*.puml
 

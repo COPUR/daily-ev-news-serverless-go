@@ -67,11 +67,12 @@ python3 scripts/verify_artifacts.py
 The CI workflow uses read-only GitHub permissions, an exact commit pin for every
 action, and no AWS credentials or deployment permissions. The proposal gate
 downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects
-non-HTTPS redirects and oversized responses, and verifies SHA-256 before Java
-loads the JAR. Separately, its portable diagram gate decodes each SVG's embedded
-PlantUML source and requires an exact match with the authoritative `.puml` file,
-XML-parses it, and rejects active or external SVG content. Pull requests cannot
-change rendered SVGs until the architecture owner
+non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR
+main class and embedded version before Java loads it. Separately, its portable
+diagram gate decodes each SVG's embedded PlantUML source and requires an exact
+match with the authoritative `.puml` file, XML-parses it, and rejects active or
+external SVG content. Pull requests cannot change rendered SVGs until the
+architecture owner
 accepts WP-0.4's full renderer container; the resulting current views are G0
 input and G0 ratifies, rather than first authorizes, that ADR. The byte-for-byte re-render command is an additional
 controlled-environment check and requires the renderer prerequisites described
