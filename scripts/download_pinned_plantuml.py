@@ -88,7 +88,16 @@ def read_lock(lock_path: Path) -> tuple[str, str, str]:
 def read_jar_manifest(jar_path: Path) -> dict[str, str]:
     try:
         with zipfile.ZipFile(jar_path) as archive:
-            manifest_info = archive.getinfo("META-INF/MANIFEST.MF")
+            manifest_entries = [
+                entry
+                for entry in archive.infolist()
+                if entry.filename.casefold() == "meta-inf/manifest.mf"
+            ]
+            if len(manifest_entries) != 1:
+                raise ValueError(
+                    "PlantUML JAR must contain exactly one manifest entry"
+                )
+            manifest_info = manifest_entries[0]
             if manifest_info.file_size > MAX_MANIFEST_BYTES:
                 raise ValueError("PlantUML JAR manifest exceeds the size limit")
             with archive.open(manifest_info) as manifest_file:
