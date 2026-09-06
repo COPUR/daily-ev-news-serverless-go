@@ -1,25 +1,30 @@
 # AWS Serverless Diagram Catalogue
 
-Status: Canonical proposed-target diagram sources
+Status: Frozen pre-tenancy proposed-target diagram baseline; pooled-tenancy
+detail is source-only pending the renderer-container ADR
 
 Last reviewed: 2026-09-01
 
-PlantUML source is authoritative. SVG files under `rendered/` are generated
-artifacts and must never be edited directly. These diagrams describe the
-proposed Go/AWS target and migration path. Current Node/MongoDB diagrams remain
-in the private origin repository and are intentionally not copied here.
+PlantUML source is authoritative only for its paired frozen SVG provenance; it
+is not the normative post-pool architecture text. SVG files under `rendered/`
+are generated artifacts and must never be edited directly. The frozen set
+predates Pool recovery-safety refinements. `POOL_MULTI_TENANT_ARCHITECTURE.md`,
+`SOLUTION_ARCHITECTURE.md`, `DOMAIN_AND_INTEGRATION_ARCHITECTURE.md`, the BOM and
+CI/CD text control wherever a view omits ORG-11, Q-30/31, FN-WRK-26..28,
+DATA-20, SEC-32/33 or receipt-before-effect behavior. Current Node/MongoDB
+diagrams remain in the private origin repository and are intentionally absent.
 
 | ID | View | Source | Render | Requirements covered |
 | --- | --- | --- | --- | --- |
 | DIA-001 | System context and legacy authority | [aws-system-context.puml](aws-system-context.puml) | [AwsServerlessSystemContext.svg](rendered/AwsServerlessSystemContext.svg) | USR-ARC-001, MIG-001, AI-002, SEC-EPDK-001 |
 | DIA-002 | AWS containers/functions/data/eventing | [aws-containers.puml](aws-containers.puml) | [AwsServerlessContainers.svg](rendered/AwsServerlessContainers.svg) | USR-FN-001, DDD-002, DATA-001, UX-001 |
-| DIA-003 | Accounts, Region, edge, release, and backup | [aws-deployment.puml](aws-deployment.puml) | [AwsServerlessDeployment.svg](rendered/AwsServerlessDeployment.svg) | SEC-001, USR-CICD-001, DR-001 |
+| DIA-003 | Frozen pre-recovery-safety accounts/Region view; omits ORG-11 | [aws-deployment.puml](aws-deployment.puml) | [AwsServerlessDeployment.svg](rendered/AwsServerlessDeployment.svg) | Historical context only; account table/BOM controls SEC-001 and DR-001 |
 | DIA-004 | Transactional outbox/inbox and recovery | [aws-event-flow.puml](aws-event-flow.puml) | [AwsServerlessEventFlow.svg](rendered/AwsServerlessEventFlow.svg) | DATA-001, DATA-002, EVT-001, EVT-004 |
-| DIA-005 | DDD context map | [aws-domain-map.puml](aws-domain-map.puml) | [AwsServerlessDomainMap.svg](rendered/AwsServerlessDomainMap.svg) | USR-DDD-001, DDD-001..004 |
-| DIA-006 | Security trust boundaries | [aws-security.puml](aws-security.puml) | [AwsServerlessSecurity.svg](rendered/AwsServerlessSecurity.svg) | SEC-001..004, AI-004..006 |
-| DIA-007 | CI/CD immutable promotion and rollback | [aws-cicd.puml](aws-cicd.puml) | [AwsServerlessCicd.svg](rendered/AwsServerlessCicd.svg) | USR-CICD-001, CICD-001..004 |
+| DIA-005 | Frozen pre-tenancy DDD context map | [aws-domain-map.puml](aws-domain-map.puml) | [AwsServerlessDomainMap.svg](rendered/AwsServerlessDomainMap.svg) | Historical context only; not current evidence for USR-DDD-001, DDD-001..004 or TEN-* |
+| DIA-006 | Frozen pre-recovery-safety/object-sandbox security boundaries; omits ORG-11, Q-30/31, SEC-32/33 and the current hostile-parser trust split | [aws-security.puml](aws-security.puml) | [AwsServerlessSecurity.svg](rendered/AwsServerlessSecurity.svg) | Historical context only; Security/Solution/BOM text controls SEC-001..004, SEC-OBJ-001 and AI-004..006 |
+| DIA-007 | Frozen pre-cross-account safety rollout CI/CD view | [aws-cicd.puml](aws-cicd.puml) | [AwsServerlessCicd.svg](rendered/AwsServerlessCicd.svg) | Historical context only; CI/CD ordered ORG-11/source text controls CICD-001..004 |
 | DIA-008 | Long-running pipeline/progress sequence | [aws-pipeline-sequence.puml](aws-pipeline-sequence.puml) | [AwsServerlessPipelineSequence.svg](rendered/AwsServerlessPipelineSequence.svg) | UX-001, EVT-001, DDD-004 |
-| DIA-009 | Governed X publication sequence | [aws-publication-sequence.puml](aws-publication-sequence.puml) | [AwsServerlessPublicationSequence.svg](rendered/AwsServerlessPublicationSequence.svg) | SEC-PUB-001, AI-005 |
+| DIA-009 | Frozen pre-safety-receipt X sequence; omits Q-30→S3-02/DATA-20/SEC-32→Q-31 and DATA-19 pre-provider checkpoint | [aws-publication-sequence.puml](aws-publication-sequence.puml) | [AwsServerlessPublicationSequence.svg](rendered/AwsServerlessPublicationSequence.svg) | Historical context only; Solution/Pool/Domain/BOM text controls SEC-PUB-001 and AI-005 |
 | DIA-010 | Context cutover, fencing, and rollback | [aws-cutover-recovery.puml](aws-cutover-recovery.puml) | [AwsServerlessCutoverRecovery.svg](rendered/AwsServerlessCutoverRecovery.svg) | MIG-001..003, DR-001 |
 
 ## Render and validate
@@ -42,11 +47,20 @@ and SVG-safety validation, not visual or byte-render equivalence.
 `scripts/verify_rendered_diagrams.sh` additionally renders into a clean temporary
 directory and compares every SVG byte-for-byte. PlantUML delegates graph layout
 and font metrics to Graphviz/JRE/OS dependencies, so that stronger command must
-run in the recorded renderer environment. Gate G0 must pin the complete
-JRE/font/Graphviz container before portable byte equality becomes a release
-requirement; installing an unpinned CI package is not an acceptable workaround.
-Until that container lands through an accepted Gate G0 ADR, CI freezes every
+run in the recorded renderer environment. During WP-0.4, the architecture owner
+must accept the complete JRE/font/Graphviz renderer-container ADR before current
+views are generated; those reviewed views become G0 input, and G0 ratifies the
+full baseline rather than first authorizing its renderer. Installing an unpinned
+CI package is not an acceptable workaround. Until that pre-G0 ADR lands, CI freezes every
 rendered SVG path; diagram output cannot change in a pull request.
+
+The normative pooled-tenancy detail is currently the source-only Mermaid view in
+[Pool multi-tenant architecture](../POOL_MULTI_TENANT_ARCHITECTURE.md). DIA-001
+through DIA-010 predate that decision and are not evidence of tenant isolation.
+After the renderer-container gate, their next coordinated source/render revision
+must show trusted tenant context, pooled scope-qualified resources, fair queues,
+Tenant Management/Placement, tenant-safe cutover/recovery, and Conditional Silo
+placement, covering TEN-001 through TEN-010.
 
 ## Change rule
 

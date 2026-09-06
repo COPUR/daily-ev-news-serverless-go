@@ -28,6 +28,16 @@ the value.
   use the governed model-gateway port with task/model allowlists, schema and DLP
   checks, time/token/cost limits, audit evidence, and human approval for
   irreversible effects.
+- Cross-tenant disclosure, mutation, tenant-owned credential-envelope/model/cache
+  reuse, or confused platform authority is a security incident. Intentionally
+  shared service credentials never permit shared tenant input, output, budget,
+  cache, or evidence. Tenant identity comes only from a
+  verified token or trusted internal envelope; a client tenant header/path/body,
+  missing tenant, arbitrary S3 prefix, broad scan, or model-proposed scope never
+  grants access.
+- Platform-admin and break-glass operations require a separate short-lived
+  grant, explicit target scope and reason, notification, immutable audit, and
+  post-use review. A normal tenant administrator cannot query all tenants.
 
 No production security support window is claimed because no runtime has been
 implemented or deployed from this repository.

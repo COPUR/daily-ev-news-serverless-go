@@ -19,6 +19,14 @@ MANIFEST = ROOT / "ARTIFACT_MANIFEST.sha256"
 CANONICAL_REPOSITORY = "COPUR/daily-ev-news-serverless-go"
 CANONICAL_SLUG = "daily-ev-news-serverless-go"
 OBSOLETE_SLUGS = ("daily-ev-news-" "aws-serverless",)
+FROZEN_SNAPSHOT_SHA256 = {
+    "docs/current-platform/API_CATALOGUE.md": (
+        "d633ade1303e93c4c8a9c20c3ee5915db6efb6901289fdbcd81842c60d7246f3"
+    ),
+    "docs/current-platform/CURRENT_DOMAIN_DATA_OWNERSHIP.md": (
+        "7bd2c890fc43085bf52f92bf018f58c385ef52e8f6b8aab839531fc1e15a900f"
+    ),
+}
 
 REQUIRED_FILES = (
     "README.md",
@@ -34,6 +42,7 @@ REQUIRED_FILES = (
     "docs/current-platform/API_CATALOGUE.md",
     "docs/current-platform/CURRENT_DOMAIN_DATA_OWNERSHIP.md",
     "docs/aws-serverless/README.md",
+    "docs/aws-serverless/POOL_MULTI_TENANT_ARCHITECTURE.md",
     "docs/aws-serverless/SOLUTION_ARCHITECTURE.md",
     "docs/aws-serverless/BILL_OF_MATERIALS.md",
     "docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md",
@@ -42,6 +51,7 @@ REQUIRED_FILES = (
     "docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md",
     "docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md",
     "docs/aws-serverless/diagrams/README.md",
+    "scripts/verify_rendered_diagrams.sh",
     "scripts/verify_svg_change_policy.py",
 )
 
@@ -159,6 +169,40 @@ def validate_required_files(errors: list[str]) -> None:
     for name in REQUIRED_FILES:
         if not (ROOT / name).is_file():
             errors.append(f"required file missing: {name}")
+
+
+def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> None:
+    package_root = ROOT / "docs/aws-serverless"
+    top_level_docs = sorted(package_root.glob("*.md"))
+    catalogue = package_root / "diagrams/README.md"
+    sources = sorted((package_root / "diagrams").glob("*.puml"))
+    renders = sorted((package_root / "diagrams/rendered").glob("*.svg"))
+    package_files = [path for path in package_root.rglob("*") if path.is_file()]
+    counts = (len(package_files), len(top_level_docs), int(catalogue.is_file()), len(sources), len(renders))
+    if counts != (30, 9, 1, 10, 10):
+        errors.append(
+            "AWS package provenance count mismatch: expected "
+            "30 total / 9 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
+            f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / {counts[4]}"
+        )
+
+    provenance = " ".join(
+        decoded.get(ROOT / "docs/SOURCE_PROVENANCE.md", "").split()
+    )
+    for marker in (
+        "initial 29-file",
+        "eight architecture",
+        "current package to 30 files",
+        "ten PlantUML",
+        "ten rendered SVG",
+    ):
+        if marker not in provenance:
+            errors.append(f"source provenance count marker missing: {marker}")
+
+    for name, expected in FROZEN_SNAPSHOT_SHA256.items():
+        path = ROOT / name
+        if path.is_file() and sha256(path) != expected:
+            errors.append(f"frozen current-platform snapshot changed: {name}")
 
 
 def decode_text(path: Path, errors: list[str]) -> str | None:
@@ -349,6 +393,11 @@ def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
     joined = "\n".join(decoded.values())
     root_readme = decoded.get(ROOT / "README.md", "")
     package_readme = decoded.get(ROOT / "docs/aws-serverless/README.md", "")
+    tenancy = decoded.get(
+        ROOT / "docs/aws-serverless/POOL_MULTI_TENANT_ARCHITECTURE.md", ""
+    )
+    bom = decoded.get(ROOT / "docs/aws-serverless/BILL_OF_MATERIALS.md", "")
+    ci = decoded.get(ROOT / "docs/aws-serverless/CI_CD_ARCHITECTURE.md", "")
     plan = decoded.get(ROOT / "docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md", "")
 
     if CANONICAL_REPOSITORY not in root_readme:
@@ -358,6 +407,14 @@ def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
     for obsolete in OBSOLETE_SLUGS:
         if obsolete in joined:
             errors.append(f"obsolete repository slug present: {obsolete}")
+    architecture_text = "\n".join(
+        value for path, value in decoded.items() if path.suffix == ".md"
+    )
+    if "provisioning-finalize" in architecture_text:
+        errors.append(
+            "orphan provisioning finalizer identity is forbidden; activation belongs "
+            "to the last receipt-bound holding-registration transaction"
+        )
     for required in (
         "provided.al2023",
         "linux/arm64",
@@ -369,6 +426,61 @@ def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
             errors.append(f"canonical architecture decision missing: {required}")
     if "no production cutover is authorized" not in package_readme:
         errors.append("architecture package status boundary is missing")
+    for required in (
+        "**pool model**",
+        "`TenantContext`",
+        "`PlatformScope`",
+        "pool-to-cell/silo",
+        "`Tenant A`",
+        "`Tenant B`",
+        "`ForAllValues:StringEquals`",
+        "service-verdict",
+        "event-source mappings",
+        "`TENANT_BOOTSTRAP_TRANSITION`",
+        "`IdentityRecoveryGeneration`",
+        "`PLACEMENT_START_FENCE`",
+        "last holding-registration transaction",
+    ):
+        if required not in tenancy:
+            errors.append(f"canonical pooled-tenancy decision missing: {required}")
+    for required in (
+        "| ORG-11 |",
+        "| DATA-20 |",
+        "| DATA-21 |",
+        "| DATA-22 |",
+        "| DATA-23 |",
+        "| SEC-31 |",
+        "| SEC-32 |",
+        "| SEC-33 |",
+        "| SEC-34 |",
+        "| FN-EVT-12 |",
+        "| FN-EVT-13 |",
+        "| FN-EVT-14 |",
+        "| FN-EVT-15 |",
+        "| FN-EVT-16 |",
+        "| FN-WRK-11A |",
+        "| FN-WRK-11B |",
+        "| FN-WRK-29 |",
+        "| FN-WRK-30 |",
+        "| FN-EVT-06A |",
+        "| FN-EVT-06B |",
+        "| FN-EVT-06C |",
+        "default-bus ARN",
+        "queue ARN selects one closed schema",
+        "LIFECYCLE_START_FENCE",
+        "SafetyLaneId",
+    ):
+        if required not in bom:
+            errors.append(f"event producer boundary missing from BOM: {required}")
+    for required in (
+        "mixed allowed/foreign",
+        "cross-lane impersonation",
+        "preflight/Q-30-producer",
+        "`MaximumConcurrency`",
+        "FN-EVT-12 alone",
+    ):
+        if required not in ci:
+            errors.append(f"event producer negative-test gate missing: {required}")
 
 
 def validate_workflow(decoded: dict[Path, str], errors: list[str]) -> None:
@@ -418,17 +530,19 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if args.write_manifest:
-        write_manifest(files)
-        return 0
-
     validate_required_files(errors)
     decoded = validate_text_hygiene(files, errors)
     validate_markdown_links(decoded, errors)
     validate_diagrams(decoded, errors)
+    validate_source_provenance(decoded, errors)
     validate_nomenclature(decoded, errors)
     validate_workflow(decoded, errors)
-    validate_manifest(files, errors)
+
+    if args.write_manifest and not errors:
+        write_manifest(files)
+        return 0
+    if not args.write_manifest:
+        validate_manifest(files, errors)
 
     if errors:
         for error in errors:

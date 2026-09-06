@@ -21,8 +21,13 @@ deliverables are benchmarks and read-only shadow paths.
 The detailed [AWS serverless architecture package](aws-serverless/README.md) is
 the normative expansion of this decision frame. It contains the solution views,
 all BOMs, refined domain/contracts, security/operations, CI/CD, implementation
-WBS, traceability, and canonical PlantUML diagrams. Where this older summary is
-less specific, the detailed package controls the proposed target.
+WBS and traceability. The frozen PlantUML/render pairs are provenance-preserved
+historical views, not complete post-Pool/safety architecture. Where this older
+summary is less specific, the detailed narrative package controls the proposed target.
+The default proposed tenant model is **Pool**: one shared cell per environment
+initially, with trusted tenant context and scope-qualified application/data/event
+paths. [Pool multi-tenant architecture](aws-serverless/POOL_MULTI_TENANT_ARCHITECTURE.md)
+is normative. Another cell or Silo is Conditional and does not authorize itself.
 
 ## Goals and non-goals
 
@@ -38,6 +43,8 @@ less specific, the detailed package controls the proposed target.
   authority for external publication.
 - Establish measured cost, latency, capacity, recovery, and migration gates
   before replacing any current capability.
+- Prove Tenant A/Tenant B/Platform isolation, hard admission, fair async work,
+  tenant lifecycle/restore and a measured pool-to-cell/silo escape path.
 
 ### Non-goals
 
@@ -50,6 +57,8 @@ less specific, the detailed package controls the proposed target.
   envelope.
 - A single shared database model that lets one context mutate another context's
   records.
+- A table, bucket, key, queue, function, stack or code fork per tenant by default,
+  or a claim that shared Cognito/Lambda IAM automatically isolates tenant rows.
 - Claims of exactly-once delivery. AWS event delivery and the proposed outbox are
   at least once; business effects must be idempotent.
 - Multi-Region active/active, DynamoDB global tables, Redis, OpenSearch, or
@@ -70,12 +79,14 @@ fixture set used to measure them:
 | Acquisition | sources/run, runs/day, response-size percentiles, upstream latency/error/rate-limit distribution |
 | Content | articles/day, body-size percentiles, CPU and memory distribution, duplicate rate |
 | Publishing | commands/day, approval expiry, upstream X/API error distribution, uncertain-outcome frequency |
-| CPO pricing | operators, stations/snapshot, update frequency, query shapes, required freshness |
+| CPO intelligence | operators, stations/snapshot, update frequency, query shapes, required freshness |
 | AI | calls/article, input/output token percentiles, provider latency/error rate, quality acceptance rate, monthly budget |
 | Recovery | target RPO/RTO, replay window, maximum acceptable queue age, retained audit period |
+| Tenancy/skew | tenant count/tier/residency/membership, per-tenant traffic/data/queue/model/connector/publication distribution, top-tenant share, offboarding/delete/restore volume |
 
 The capacity model must include bursts, retries, duplicate delivery, cold starts,
-and downstream quotas. Average traffic is not a concurrency plan.
+downstream quotas, slow/dominant tenants and quiet-tenant p95/p99/error/queue-
+dwell impact. Average or uniformly distributed traffic is not a concurrency plan.
 
 ## Architecture choice
 
@@ -86,37 +97,67 @@ and downstream quotas. Average traffic is not a concurrency plan.
   surface. HTTP API remains a lean Phase 0 comparison only because WAF cannot
   associate with it directly.
 - EventBridge Scheduler for time-based triggers.
-- SQS with dead-letter queues for buffered work and backpressure.
+- SQS fair standard queues with tenant grouping, work-class separation and dead-
+  letter queues for buffered work/backpressure; fairness is not a hard quota.
 - A custom EventBridge bus for versioned integration-event routing.
-- Context-owned DynamoDB tables for aggregate state, inbox claims, and outbox
-  records; S3 for immutable raw payloads, article bodies, reports, and large
-  artifacts.
+- Every EventBridge SQS target and target DLQ uses an explicit customer-managed
+  KMS key plus exact rule/source-account queue policy; AWS-owned/default keys are
+  rejected. Publication approval lands on durable Standard Q-32 before routing
+  to FIFO Q-10.
+- Context-owned DynamoDB tenant tables pooled across eligible tenants, plus
+  separately permissioned platform-reference families where needed, for
+  aggregate state, inbox claims, and outbox records; pooled tenant and platform
+  S3 families for immutable raw payloads, article bodies, reports, and artifacts.
 - DynamoDB Streams to wake the outbox relay, not as the durable replay archive.
 - Step Functions Standard only for workflows that genuinely need durable waits,
   human approval, or multi-step compensation.
-- Secrets Manager, KMS, CloudWatch, X-Ray, CloudTrail, and AWS Config from the
-  first deployed environment.
+- Tenant Management for membership, lifecycle, entitlement, usage reservation,
+  placement and writer epochs; one pooled cell per environment initially.
+- Canonical server-generated Tenant IDs (`tnt_` plus exactly 26 uppercase
+  Crockford ULID characters), one business access token per selected tenant, and
+  discriminated workload-cell versus control-plane routing; pseudo cells fail.
+- HTTP-origin protected tenant/OAuth actions atomically write source pending
+  state plus a separately permissioned metadata-only DATA-21 source/action
+  safety outbox. Exact stream/scheduled FN-EVT-10/11 deployments alone hand one
+  stable CMD-TEN-021 to one SafetyLaneId-specific Q-30 lane; APIs cannot send
+  Q-30 or read the stream.
+- An independently administered ORG-11 recovery account/Region records every
+  protected precommit intent in S3 Object Lock plus DATA-20, signs SEC-32 and
+  returns an exact Q-31 continuation. Initial DATA-21 tenant-control lanes are
+  bootstrap holdings; later lane activation requires `HOLDING_REGISTRATION`.
+- Production R0B uses same-Organization cross-account/cross-Region advanced
+  DynamoDB backup copies plus immutable exports, and a SEC-33 identity recovery
+  gate. The primary Region is the only active serving/writer Region; recovery is
+  not active/active and stays data-only until identity/authority checks pass.
+- Secrets Manager, KMS, CloudWatch, CloudTrail, and AWS Config from the first
+  deployed environment; OpenTelemetry/ADOT for any activated trace export.
 - AWS SAM/CloudFormation for infrastructure so the application remains Go-native
   without introducing a Node.js IaC runtime.
 
 ```mermaid
 flowchart LR
   clients["Dashboard / API clients"] --> edge["Regional REST API + WAF"]
-  edge --> api["Read-only query / context command APIs"]
+  edge --> tenant["Verified tenant context + admission"]
+  tenant --> api["Read-only query / context command APIs"]
   schedule["EventBridge Scheduler"] --> ops["Workflow command application"]
   api --> txn["Context-local transaction"]
+  api --> safetyTxn["Atomic source pending + metadata-only DATA-21"]
   ops --> txn
-  txn --> tables["Context-owned DynamoDB\naggregate + inbox + outbox"]
-  txn --> objects["Versioned S3 objects"]
+  txn --> tables["Pooled context DynamoDB\ntenant-leading aggregate + inbox + outbox"]
+  txn --> objects["Tenant/platform scoped S3 objects"]
   tables --> streams["DynamoDB Streams wake-up"]
   streams --> relay["Per-context outbox dispatcher"]
   relay --> bus["EventBridge integration bus"]
-  bus --> queues["Per-consumer queues + DLQs"]
+  bus --> queues["Per-consumer fair queues + DLQs"]
   queues --> workers["Context / projection / publishing workers"]
   workers --> txn
   workers --> model["Model gateway adapters"]
   reconcile["Scheduled per-context outbox reconciler"] --> bus
   approval["Step Functions coarse workflow"] --> queues
+  safetyTxn --> safetyRelay["Exact FN-EVT-10/11 source/action handoff"]
+  safetyRelay --> recovery["ORG-11 Q-30 → S3 Object Lock + DATA-20 + SEC-32"]
+  recovery --> receipt["Exact Q-31 receipt continuation"]
+  receipt --> txn
 ```
 
 ### Alternatives considered
@@ -130,6 +171,7 @@ flowchart LR
 | Lambda per route | Narrow code units | Deployment sprawl without a business or operational boundary |
 | One DynamoDB single table for all contexts | Potentially efficient known access patterns | Couples ownership and migrations; reconsider only with measured access patterns and an ADR |
 | Immediate event-first microservices rewrite | Independent deployments | Maximizes migration, consistency, and operational risk before workload evidence exists |
+| Silo every tenant from launch | Strong physical isolation | Fixed resource/operations/cardinality cost before evidence; retain as Conditional placement for measured compliance/load/recovery need |
 
 ## DDD context map
 
@@ -139,17 +181,20 @@ boundary around providers.
 
 | Type | Bounded context or capability | Aggregate authority | Integration boundary |
 | --- | --- | --- | --- |
-| Core | Source acquisition | `SourcePolicy`, `AcquisitionRun`, raw-record receipt | Emits `RawItemAccepted`; never writes Content state |
-| Core | Content and editorial | `Article`, `EditorialDraft`, localization decision | Consumes accepted raw items; emits normalized/enriched/review events |
-| Supporting | Deduplication | `DedupCluster`, `DedupRun` | Returns deterministic cluster decisions through events/application ports |
-| Core | Publishing | `DailyPublication`, `PublicationAttempt` | Accepts only approved, hash-bound content; owns external-delivery ledger |
-| Core | CPO pricing | `CpoProfile`, `TariffSnapshot`, comparison/review | Owns tariff evidence and emits versioned price-change events |
+| Core | Acquisition | `SourcePolicy`, `PlatformSourceDefinition`, `AcquisitionRun`, `RawItemReceipt`, context-owned `PlatformAuthorityBinding` | Emits `raw.item.accepted.v1`; never writes Content state |
+| Core | Content and editorial | `Article` (owns variants, editorial state, and localization decisions) | Consumes accepted raw items; emits normalized/enriched/review events |
+| Supporting | Duplicate resolution | `DedupCluster`, `DedupRun` | Returns deterministic cluster decisions through events/application ports |
+| Core | Publishing | `DailyPublication`, `PublicationAttempt`, `PublisherConnection`, `ExternalEffectRecoveryRecord` | Accepts only approved, hash-bound content; owns external-delivery ledger and independently retained minimal effect checkpoints |
+| Core | CPO intelligence | `OperatorProfile`, `StationSnapshot`, `TariffSnapshot`, `CpoWatch`, `TariffComparison`, context-owned `PlatformAuthorityBinding` | Owns platform station/tariff evidence and separate tenant watches/comparisons; emits versioned CPO facts |
 | Supporting | Newsletter | `NewsletterDocument` and versions | Consumes approved content; cannot authorize X publication |
-| Supporting | Catalog | `CatalogProduct`, import and projection state | Owns catalog mutations and publishes rebuildable projections |
-| Generic | Identity and administration | operator grants, secret references, leases | Authenticates commands; business policies still live in owning contexts |
-| Generic | Event delivery | outbox dispatch, dead letter, replay audit | No business authority; transports validated integration envelopes |
+| Supporting | Product catalog | `CatalogImport`, `CatalogProduct` | Owns catalog mutations and publishes rebuildable projections |
+| Generic capability | Identity and administration | operator grants, secret references, leases | Authenticates commands; business policies still live in owning contexts; not a business bounded context |
+| Supporting | Tenant Management | `TenantProvisioningRequest`, `TenantAccount`, `TenantMembership`, `EntitlementProfile`, `TenantPlacement`, `TenantAuthorityBinding`, `TenantUsageReservation`, `TenantDataHolding`, `TenantSecurityRecoveryRecord`, `TenantExportRun`, `TenantOffboardingRun`, `TenantErasureRecord` | Binds subject to tenant/grants/cell/epochs and governs bootstrap, export-only runs, holdings/lifecycle/recovery; protected DATA-11/16/18 writes exist only behind FN-WRK-29 aliases |
+| Supporting security | Recovery Safety Evidence | `SafetyRecoveryIntent` only | In ORG-11, persists deterministic WORM intent/index/receipt evidence and returns one exact continuation; no source transition, business aggregate, provider or delete authority |
+| Generic | Event delivery | semantic outbox, DATA-21 safety handoff, physically split DATA-22 command control/fan-out/dispatch, dead letter, replay audit | No business authority; transports validated integration envelopes through deployment-bound routes |
 | Generic | Model gateway | task policy and redacted invocation evidence | Provider-neutral outbound port; no publication or infrastructure authority |
-| Generic | Workflow operations | pipeline process state, recovery commands, and safe progress | Coordinates contexts through commands; never reads their repositories directly |
+| Generic | Workflow operations | `PipelineRun`, recovery commands, and safe progress | Coordinates contexts through commands; never reads their repositories directly |
+| Generic platform | Read model | rebuildable projection state only | Consumes owner facts; never becomes command or aggregate authority |
 | Generic | Observability | logs, metrics, traces, audit export | Read-only evidence; never becomes transaction authority |
 
 ### Context interaction rules
@@ -167,60 +212,22 @@ boundary around providers.
 7. A command expresses an intent and goes to one named consumer. An integration
    event is a past-tense fact and may fan out. Pipeline progress telemetry is not
    promoted to a business event unless a user-facing contract needs it.
+8. `DataScope` is `TenantScope(TenantId)` or explicit `PlatformScope`; there is
+   no null/default/`global` tenant. Tenant-owned aggregate identity and every
+   port/contract/object/cache/model reference include scope.
+9. Identity authentication does not grant tenancy. Only verified membership,
+   lifecycle, entitlement and placement produce request-local `TenantContext`.
 
 ## Hexagonal package layout
 
-```text
-cmd/
-  query-api/main.go
-  source-api/main.go
-  content-api/main.go
-  publishing-api/main.go
-  newsletter-api/main.go
-  cpo-api/main.go
-  catalog-api/main.go
-  operations-api/main.go
-  source-scheduler/main.go
-  source-fetch/main.go
-  content-worker/main.go
-  editorial-worker/main.go
-  publish-worker/main.go
-  outbox-dispatcher/main.go
-  outbox-reconciler/main.go
-  projection-worker/main.go
-  cpo-sync/main.go
-internal/
-  acquisition/
-    domain/
-    application/
-    ports/
-    adapters/inbound/
-    adapters/outbound/
-  content/
-  publishing/
-  cpopricing/
-  newsletter/
-  catalog/
-  platform/
-    auth/
-    eventdelivery/
-    llmgateway/
-    observability/
-contracts/
-  events/
-  http/
-infra/
-  template.yaml
-  policies/
-  parameters/
-docs/
-  adr/
-  runbooks/
-tests/
-  contract/
-  integration/
-  resilience/
-```
+The canonical deployable and package tree is maintained once in
+[Implementation project plan section 5](aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md#5-new-repository-structure).
+It includes the tenant/session/admission/platform-reference APIs, placement
+router and controllers, usage/fence/fan-out/CPO workers, release hooks,
+dedup/workflow/read-model/shared-kernel packages, and all contract and test
+families. This decision plan does not maintain a second, divergent executable
+inventory; every `cmd/` entry must map to a BOM ID, work package, IaC unit, and
+least-privilege role before it is scaffolded.
 
 - `domain` imports only the Go standard library and its own domain packages.
 - `application` owns commands, queries, transaction orchestration, and domain
@@ -250,16 +257,32 @@ permissions, latency, scaling, and failure policy.
 | --- | --- | --- | --- |
 | `query-api` | Read-only dashboard/search/detail projections | REST API | User latency and no business mutation role |
 | Context command APIs | Small routers for source/content/publishing/newsletter/CPO/catalog commands | REST API | Context-specific grants, tables, permissions and failure policy |
+| `tenant-api` / `publishing-api` protected HTTP actions | Atomically persist source pending state plus one metadata-only DATA-21 safety-intent item and return `202` | REST API | Same-account/Region transaction only; no Q-30/provider permission and no wait for receipt |
 | `operations-api` | Pipeline command, status, and authorized replay entry | REST API | Workflow table and named command queues only |
+| `object-upload-api-<context>` | Bounded create/part-authorize/complete/abort upload control broker for one object-owning context | REST API | Broker owns create/complete/abort and grants only a very short-lived exact checksum/length-bound `UploadPart` URL; context reservation/lease and prefix, no generic cross-context role |
+| `object-read-api-<context>` | Bounded authenticated exact-version Range reads for one object-owning context | REST API | Rechecks admission on every Range, forces validated media/security headers, and returns no S3 capability/key/list/cross-context access |
+| Context object-validation chain | Reconcile deadlines/copy crashes, normalize raw GuardDuty input, broker exact read capability and sanitize raw parser output, sandbox hostile parsing, supervise normalized-result policy, and promote one validated version | Scheduler; separate tenant-fair Q-26 candidate/deadline/service-verdict lanes; exact context-owned bucket/plan native-service default bus→Q-29→FN-WRK-25→RES-OBJ-002 service-verdict lane; trusted synchronous invokes, attested Q-28, and NET-13/14 S3-only network/DNS walled garden | Activated per object-owning context as six split deployables FN-WRK-20..25: each Q-26 producer class has its own queue/policy/event-source ARN/schema binding, deadline/copy reconciliation is separate, raw AWS input stops at the normalizer, URL flows broker→sandbox only, sandbox has mandatory immutable Lambda `PER_TENANT` isolation and no runtime AWS/log permission, broker reconstructs a closed fixed-field DTO or unknown, Resolver DNS Firewall permits only the pinned S3 name with no QNAME logs, supervisor alone signs SEC-29, promoter alone copies; see Solution/BOM |
 | `source-scheduler` | Decide which approved sources are due and enqueue receipts | Scheduler | Schedule/lease policy; no internet-fetch permission |
-| `source-fetch` | Fetch one source and persist immutable raw evidence | SQS | Internet egress, upstream timeout/rate limits, burst scaling |
+| `source-fetch-worker-<scope>` | Fetch one tenant or platform-authority source and persist immutable raw evidence | Scope-specific SQS | Internet egress, upstream timeout/rate limits, burst scaling; one platform writer binding across cells |
 | `content-worker` | Normalize, validate, enrich, and request deterministic dedup | SQS | CPU/memory profile and poison-message isolation |
-| `editorial-worker` | Invoke the governed model gateway and create reviewable drafts | SQS | Provider secrets, cost/concurrency cap, DLP and fallback policy |
-| `publish-worker` | Execute an approved, idempotent external publication command | SQS or Step Functions | Narrow credentials and strict uncertain-outcome ledger |
-| `outbox-dispatcher-<context>` | Publish one context's pending integration events and record dispatch evidence | One DynamoDB Stream per deployment | Context-scoped delivery role; no broad cross-context access |
+| `llm-task-worker` / `draft-worker` | Invoke the governed model gateway, then create reviewable Article variants/editorial transitions | Separate SQS queues | Provider secrets, cost/concurrency cap, DLP and fallback policy isolated from domain writes |
+| `publication-command-router` | Recompute canonical per-connection group and materialize stable publication command | Durable Q-32 Standard ESM → direct Q-10 send | Acknowledge Q-32 only after Q-10 accepts; stable IDs survive retry/redrive; explicit FIFO dedup ID and no table/credential/provider/Q-30/31 authority |
+| `x-delivery-safety-intent-producer` | Reserve pending sequence and send the external-effect safety intent | Q-10 FIFO | No Q-31, decrypt, provider, effect lease, `posting` or DATA-19 permission |
+| `x-delivery-safety-continuation` | Claim exact next SEC-32 receipt/checkpoint, then execute/reconcile one provider effect | Exact Q-31 FIFO in a separate function/role | Cannot consume Q-10 or create/send Q-30; strict uncertain-outcome ledger |
+| `outbox-dispatcher-<context>` | Publish one context's pending integration events and record dispatch evidence | One DynamoDB Stream per deployment | Exact custom-bus ARN/name and set-safe `ForAllValues:StringEquals` context `events:source`/`events:detail-type` role conditions across every batch entry; default bus denied; no broad cross-context access |
 | `outbox-reconciler-<context>` | Recover overdue pending outbox records | Scheduler | Required beyond the stream wake-up window |
+| `safety-intent-outbox-dispatcher-<source>-<action>` | Deliver one canonical stable DATA-21 item to one exact Q-30 ARN and mark delivery | One separately permissioned DATA-21 stream | Cannot read source table/stream, decrypt, publish EventBridge, send another lane, or perform the action |
+| `safety-intent-outbox-reconciler-<source>-<action>` | Recover overdue/lost-stream DATA-21 handoff with the same intent/message ID | Scheduler plus one DATA-21 overdue GSI | Same fixed queue and no source-data/transition authority |
+| `safety-evidence-writer-<SafetyLaneId>` | Persist deterministic S3 Object-Lock evidence, advance DATA-20, sign SEC-32 and send one Q-31 | Exact immutable `(intentClass, sourceContext, sourceAction, laneVersion)` Q-30 lane in ORG-11 | One function/role/ESM per action lane; exact queue ARN/manifest selects schema before parsing; independently administered evidence only, no source/provider permission |
+| Tenant safety continuations | Verify exact SEC-32/Q-31 route and invoke only one immutable FN-WRK-29 alias | Separate Q-31 function/role per action | No raw protected write, generic receipt router or sibling/unqualified/version alias |
+| `tenant-control-mutation-broker` | Sole raw DATA-11 AUTH/DATA-16 ERASURE/DATA-18 SECJOURNAL transition builder | Trusted exact-alias synchronous invoke | Alias selects schema before payload; protected+ORCH+one DATA-22 control/single intent transaction; no queue/provider/fence/business authority |
+| `tenant-control-command-fanout-planner-<action>` | Page one frozen manifest into stable target DATA-22 leaves | Exact metadata-only DATA-22 control stream/reconciler | Cursor/high-water/count/hash coverage; no protected read, broker invoke or queue send |
+| `tenant-control-command-outbox-dispatcher/reconciler-<action>-<target>` | Reload exact ORCH/frozen metadata, reconstruct and send one fixed command | One physical DATA-22 leaf stream/overdue GSI | Never receives/reads DATA-11 protected or sibling streams; target independently verifies current protected phase |
+| `tenant-semantic-outbox-dispatcher/reconciler-<fact>` | Publish/recover one stable closed Tenant Management fact | One physical DATA-23 fact stream/fixed-fact pending GSI | No DATA-11/16/18 stream/protected read; exact source/detail-type/custom bus, sibling/default denied |
+| Tenant participant lifecycle workers | Separate export, receipt-gated erasure and residual cleanup | Three exact Q-22 lanes/functions/roles per participant | Export denied delete; erasure verifies SEC-32/current phase; cleanup marker-only. Node uses LEG-03 equivalent |
+| OAuth safety continuations | Verify exact SEC-32/Q-31 route and commit DATA-19 checkpoint before provider effect | Separate Q-31 function/role per effect/exchange/refresh | No generic receipt router; distinct sequence/identity per action |
 | `projection-worker` | Build disposable query/search/report projections | EventBridge to SQS | Replayable derived state and independent scaling |
-| `cpo-sync` | Refresh official tariff evidence and compare snapshots | Scheduler/SQS | Separate upstream policy, cadence, and data volume |
+| `cpo-platform-sync-worker` / `cpo-comparison-worker` | Refresh official platform tariff evidence under one writer binding; compare it into tenant-owned overlays separately | Scope-specific scheduler/SQS | Platform authority, tenant mutation, cadence, and data volume remain separate |
 
 Newsletter and catalog workers are added only when their workload or IAM boundary
 cannot remain in a cohesive existing handler.
@@ -268,15 +291,29 @@ cannot remain in a cohesive existing handler.
 
 - Publish one canonical versioned API such as `/v1`. During migration, edge
   mappings may preserve legacy routes for a documented deprecation window.
+- Tenant-member routes derive one tenant-bound `TenantContext` from verified
+  business-access-token membership. Bounded public/platform-reference reads and
+  the isolated exact-subject bootstrap selector are non-tenant exceptions; the
+  short-lived bootstrap token supplies only `ActorContext`, exact bootstrap
+  client/class and current environment/issuer logical
+  `IdentityRecoveryGeneration` serialized only as JWT claim
+  `identity_recovery_generation`; it has no tenant/membership/grant/placement/
+  logical tenant `RecoveryAuthEpoch` (`recovery_auth_epoch`) claim and
+  cannot reach business data. Tenant-bound human/M2M business tokens instead
+  require the current tenant RecoveryAuthEpoch. A separately granted, audited platform-administration command
+  is the other narrow exception: its adapter resolves an explicit target through
+  Tenant Management and constructs `TenantScope(targetTenantId)` with current
+  lifecycle/placement/context epochs. On member routes, body/query/path/header
+  tenant values never select authority; mismatches fail before repository work.
 - Long operations return `202 Accepted`, an opaque command/run ID, and a status
   URL. They do not hold an API request open for the whole pipeline.
 - Use API Gateway WebSocket only if measured user experience requires push
   progress. Each authoritative stage update and its bounded
   `run.progressed.v1` event commit together; a notifier sends only stage, current,
   total, status, and a safe message.
-- WebSocket connection records have TTL and no business authority. Reconnect uses
-  the status API, and polling remains a supported fallback, so missed notifications
-  cannot lose state.
+- WebSocket connection records bind tenant, subject and expiry, have TTL and no
+  business authority. Reconnect uses the tenant-authorized status API, and polling
+  remains a fallback, so missed notifications cannot lose state.
 - Never stream raw application logs, article content, prompts, secrets, or stack
   traces to a browser. UI serializers consume versioned read models at the HTTP
   boundary.
@@ -287,52 +324,140 @@ cannot remain in a cohesive existing handler.
 
 - An aggregate mutation and its semantic outbox item commit in one context-local
   DynamoDB transaction using conditional version checks.
+- An HTTP-origin protected tenant/OAuth action uses one same-account/Region
+  DynamoDB transaction for source pending state plus its metadata-only DATA-21
+  source/action item. API roles cannot send Q-30 or read the DATA-21 stream.
+- Membership/grant/entitlement reductions cannot publish changed before their
+  direct `SECURITY_NEGATIVE` receipt. Suspension first claims
+  `LIFECYCLE_START_FENCE` before `suspending`, Q-16 or any context fence, then
+  claims a distinct final `SECURITY_NEGATIVE` before the suspended epoch/state.
+  Q-16 uses one physical receipted-start queue and one producer-bound ack queue
+  per context/runtime; increases/reactivation are separate one-scope operations
+  only after current fences/readiness pass.
 - A consumer claims an inbox/idempotency key in the same local transaction as its
   authoritative effect whenever that effect is in DynamoDB.
-- Publishing has a unique `(channel, contentHash, approvalId)` command identity.
+- Publishing has a unique `(tenantId, channel, publisherConnectionId,
+  contentHash, approvalId)` command identity.
   `posted`, `failed`, and `uncertain` outcomes are immutable ledger transitions;
   an uncertain result is reconciled before any retry.
 - External effects cannot be atomically committed with DynamoDB. Use a durable
-  intent, idempotency key supported by the provider where available, result
-  ledger, and reconciliation.
+  intent, off-account precommit receipt, DATA-19 checkpoint, idempotency key
+  supported by the provider where available, result ledger, and reconciliation.
 - Cross-context transactions are forbidden. Compensating commands must be
   explicit, auditable business decisions.
+- Every mutation condition-checks its closed authority route. Workload TenantScope
+  uses tenant/lifecycle, target-context authority, `targetCellId` and placement
+  epochs; Tenant Management uses `targetControlPlaneId=tenant-management` plus
+  control-plane authority and treats placement as separate expected evidence.
+  Facts use the matching producer-cell or producer-control-plane discriminator;
+  pseudo `CellId=control-plane` is invalid. API idempotency
+  is `(tenantId, operation, key)` plus canonical request hash; inbox is
+  `(tenantId, consumer, kind, messageId)`, where message ID is a fact's
+  `eventId`, a command's `commandId`, or an operational result's `resultId`.
+  One domain/repository transaction or application batch cannot mix scopes. The
+  sole transaction-builder exception is Tenant Management's closed
+  `TENANT_BOOTSTRAP_TRANSITION`: exact FN-WRK-27 verifies/claims and invokes only
+  FN-WRK-29 bootstrap alias, which condition-completes one immutable PlatformScope request while creating only its same-ID TenantScope
+  reservation/account/control-holding cohort bound to the exact request/hash and
+  SEC-32 receipt. No generic repository, second request/tenant, business/derived
+  item, provider effect or fan-out may use it. An
+  SQS invocation may deliver independent records from multiple tenant groups;
+  each is validated/processed in isolated state and partial failure names only
+  that record.
 
 ### Outbox flow
 
 1. The application transaction writes the aggregate and a `PENDING` outbox item.
 2. DynamoDB Streams invokes the relay through an event-source filter for outbox
    items.
-3. The relay publishes the versioned envelope to EventBridge and conditionally
-   records dispatch evidence.
+3. The relay explicitly names the cell custom EventBridge bus, publishes the
+   versioned envelope under its set-safe `ForAllValues:StringEquals` IAM-bound
+   context source/detail-type sets, and
+   conditionally records dispatch evidence. Default-bus omission is denied.
 4. Each mutating consumer receives through its own SQS queue, claims an inbox key,
    and applies its effect idempotently.
-5. Failed messages use partial batch responses, bounded retry, and a DLQ. Replay
+5. Every EventBridge SQS target and target DLQ uses SEC-34 customer-managed KMS;
+   key policy grants EventBridge only Decrypt/GenerateDataKey for the approved
+   source account/rule family and queue policy grants SendMessage only to the
+   exact rule ARN/account. AWS-owned/default/omitted key IDs fail IaC and cloud
+   delivery tests.
+6. Failed messages use partial batch responses, bounded retry, and a DLQ. Replay
    creates an audited replay command; operators never edit a DLQ payload in place.
 
-The public envelope separates `schemaVersion` from `aggregateVersion`; an
-ambiguous field named only `version` is not sufficient for future compatibility.
+The public envelope separates `schemaVersion` from `aggregateVersion` and carries
+a discriminated tenant/platform scope plus context-qualified authority. The
+tenant scope additionally carries its lifecycle epoch. Workload facts preserve
+immutable `producerCellId`; Tenant Management facts use
+`producerControlPlaneId=tenant-management`. Workload tenant commands carry
+platform-generated `targetCellId` plus expected placement epoch; control-plane
+commands/results use `targetControlPlaneId` and authority epoch with placement
+separate. A cross-cell transport wrapper may add
+`deliveryCellId` but cannot rewrite a fact. Platform facts contain no tenant
+lifecycle or placement fields. Standard tenant queue work uses tenant fair
+grouping; an ambiguous field named only `version` is not sufficient for future
+compatibility.
 
 DynamoDB Streams retains records for only 24 hours. Therefore outbox items and an
 S3 audit/export are the replay authority for the approved retention period; the
 stream is only a wake-up/change-capture mechanism.
 
+### Protected HTTP safety handoff
+
+1. The API transaction writes source pending state and one canonical metadata-
+   only DATA-21 item with a stable intent/message ID, then returns `202`.
+2. The deployment-fixed FN-EVT-10 stream mapping sends only that source/action
+   schema to its one SafetyLaneId/Q-30 ARN and conditionally marks delivery. FN-EVT-11 queries
+   the same table's overdue GSI and closes commit-before-stream/send loss with the
+   identical ID, including after stream retention expires.
+3. `SafetyLaneId` is deterministic over the immutable intent-class/source-
+   context/source-action/lane-version tuple. The Q-30 queue admits only those exact roles; they cannot access DATA-04/11
+   tables or streams, decrypt credentials, or perform the protected transition.
+4. ORG-11 FN-WRK-26 writes deterministic S3 Object-Lock evidence, advances
+   DATA-20, signs SEC-32 and sends the matching Q-31. A source-specific
+   continuation verifies and locally claims the receipt; no invocation waits
+   across hops.
+5. `TENANT_BOOTSTRAP` binds DATA-11/16/18, initial tenant-control DATA-21 holdings
+   and the minimal provisioned-fact DATA-23 **holding only**. Bootstrap emits no
+   fact. Each initial receipt-bound holding-registration alias conditionally
+   advances a frozen count/hash checklist; the last registration transaction
+   atomically commits active + stable EVT-TEN-011 in DATA-23. Q-31 retry closes
+   conflicts/crashes and no separate finalizer exists. The R1 DATA-12 usage
+   family instead keeps EVT-TEN-007 in its safe co-located outbox and uses a
+   DATA-12-only FN-EVT-01/02 deployment with no protected-store access. Any later tenant-scoped DATA-21/22/23 lane requires a prior
+   `HOLDING_REGISTRATION`; its tenant-leading pending/terminal/retained inventory
+   participates in offboarding and independent absence verification.
+
 ### Data model and indexing
 
-- Begin with one table per bounded context or tightly coupled aggregate family.
+- Begin with one tenant-owned pooled table per bounded context or tightly coupled
+  aggregate family; separately permission platform-reference authority.
+- Tenant PKs and every tenant-facing GSI partition begin
+  `TENANT#<tenantId>`. Repository ports require `DataScope`; tenant APIs cannot
+  `Scan`, construct raw keys or submit one repository batch/transaction that
+  mixes tenants.
+- `TenantId` is exactly `^tnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, must decode to 128
+  bits and re-encode identically, and is always server-generated. DATA-21 uses a
+  bounded `PROSPECTIVE#...` bootstrap item before authority and tenant-leading
+  keys/reverse inventory after TenantScope exists.
 - Choose partition keys from the actual command/query matrix; test hot-key and
   skew behavior under peak plus replay traffic.
 - Name every GSI after a documented query. Do not add speculative indexes.
 - Keep aggregate items below a deliberately lower internal limit than the AWS
   maximum. Store raw pages, article bodies, reports, and model artifacts in S3 by
-  content hash/version, and store typed references in DynamoDB.
+  content hash/version under generated `tenant/<tenantId>/<context>/...` or
+  separately permissioned `platform/<context>/...`, and store scoped typed
+  references in DynamoDB.
 - Use S3 versioning, encryption, lifecycle/retention, and object-lock policy where
   audit requirements demand it.
-- Enable DynamoDB point-in-time recovery and rehearse restore plus reconciliation.
-- Start single-Region. Multi-Region conflict semantics require a separate ADR and
-  domain conflict policy.
-- Do not add a cache until a measured read-latency/cost problem exists. A cache is
-  rebuildable and cannot authorize commands or publication.
+- Enable DynamoDB point-in-time recovery and rehearse whole-table quarantine,
+  erasure-ledger replay, exact one-tenant extraction and fenced reconciliation.
+- Start with one active serving/writer Region. Production still requires the
+  distinct ORG-11 recovery Region, off-account safety precommit path and R0B
+  copies; no secondary serves until SEC-33 identity, fencing and authority gates
+  pass. Active/active conflict semantics remain Deferred behind a separate ADR.
+- Do not add a cache until a measured read-latency/cost problem exists. Its key
+  includes tenant/platform scope, epoch and revisions; it is rebuildable and
+  cannot authorize commands, quotas, credentials or publication.
 
 ## AI and model gateway boundary
 
@@ -355,6 +480,9 @@ stream is only a wake-up/change-capture mechanism.
   output.
 - Store hashes, task/model/version, latency, token usage, policy decision, and
   redacted evidence. Do not put full sensitive prompts in logs.
+- Scope every model request, retrieval, exact-hash cache, evidence record and
+  token/call/spend reservation. Tenant prompts/output/training data never cross
+  tenants; explicit immutable Platform inputs are a separate namespace.
 
 Stateful MCP Streamable HTTP sampling, progress, logging, subscriptions, and
 server-to-client requests rely on long-lived session communication. They are not
@@ -369,9 +497,10 @@ versioned application contracts.
   Organizations guardrails where available.
 - Give every function a distinct least-privilege execution role. Separate read,
   command, relay, model, and publication permissions.
-- Authenticate API clients with a JWT authorizer; authorize business commands in
-  the application layer. An authenticated caller is not automatically permitted
-  to publish or administer.
+- Authenticate API clients with a JWT authorizer; derive one server-controlled
+  tenant claim and verify current membership/lifecycle/placement/grants in the
+  application. An authenticated caller is not automatically a tenant member or
+  permitted to publish/administer; missing tenant is not platform authority.
 - Use GitHub Actions OIDC and tightly scoped role trust conditions for CI/CD;
   never store long-lived AWS access keys in GitHub.
 - Store provider credentials in Secrets Manager, encrypt with KMS, rotate, and
@@ -384,6 +513,11 @@ versioned application contracts.
   artifact signing form the audit/control plane.
 - Deny wildcard administration and production mutation to model roles, read-only
   APIs, projection workers, and CI pull-request jobs.
+- A shared Lambda execution role does not enforce pooled tenant rows. Typed
+  scope-first repositories, tenant-leading keys, generated S3 prefixes and
+  paired-tenant tests are mandatory; tenant-tagged STS/`LeadingKeys` is
+  Conditional on a measured ADR. Platform admin uses a separately allowed client/grant,
+  target scope, short TTL, reason, notification and immutable audit.
 - EPDK/source adapters retain exact host/path/method allowlists, DNS/private-IP
   denial, redirect policy, response-size bounds, TLS validation, robots/access
   rules, and explicit `403` classification. Security controls never attempt WAF
@@ -467,6 +601,10 @@ cheaper.
    prove.
 9. Resilience tests for duplicates, retries, poison batches, timeouts, throttling,
    stale versions, provider uncertainty, replay, and restoration.
+10. Tenant-isolation tests span forged/missing/stale contexts, PK/GSI/no-scan,
+    mixed batches, S3/presign, cache/model, event/replay, WebSocket/credential,
+    noisy-neighbor skew, offboarding/erasure restore and placement fencing using
+    Tenant A, Tenant B and Platform fixtures.
 
 ### Artifact and supply-chain policy
 
@@ -503,12 +641,14 @@ rollback paths exist and are exercised.
 
 - Emit single-line JSON with `timestamp`, `level`, `service`, `functionVersion`,
   `requestId`, `correlationId`, `causationId`, operation, outcome, duration, and a
-  stable error code. Redact secrets, tokens, article bodies, and model prompts.
+  stable error code plus opaque tenant/cell/scope/epoch attributes for tenant
+  work. Redact secrets, tokens, article bodies, and model prompts.
 - Create log groups in IaC with explicit retention; default indefinite retention
   is not acceptable.
-- Use CloudWatch Embedded Metric Format or bounded custom metrics and X-Ray trace
-  propagation. Never use article ID, URL, user ID, or event ID as a metric
-  dimension.
+- Use CloudWatch Embedded Metric Format or bounded custom metrics and
+  OpenTelemetry/ADOT trace propagation. Never use tenant, article, URL, user or
+  event ID as an unbounded metric dimension; use scoped usage evidence and top-N
+  analysis.
 - Alarm on API 5xx/latency, Lambda errors/throttles/duration/concurrency, SQS oldest
   message/DLQ depth, DynamoDB throttles/system errors, stream iterator age,
   EventBridge failed invocations, Step Functions failures/timeouts, publication
@@ -519,6 +659,9 @@ rollback paths exist and are exercised.
 - Reconcile aggregate/outbox/inbox/projection state on a schedule and after
   incidents. Backups are not proven until an isolated restore and hash/count
   reconciliation pass.
+- Alarm and report on quiet-group dwell/noisy groups, top-tenant share, usage-
+  reservation drift, cross-tenant canary, lifecycle/fence mismatch and cell
+  impact. One tenant's overload must not consume conforming-tenant SLO/budget.
 
 ## Failure-mode matrix
 
@@ -534,10 +677,18 @@ rollback paths exist and are exercised.
 | Hot partition/throttling | throttles and consumed-capacity skew | key/load test, bounded concurrency | replay load meets SLO without authority loss |
 | Outbox relay unavailable | pending age, iterator age | durable outbox; stream alarm before 24 hours | relay catches up and event IDs remain stable |
 | Stream record expires | iterator age/DLQ | outbox is replay authority, not stream | audited outbox scan republishes missing event |
+| HTTP safety stream/send gap | DATA-21 pending age/iterator/reconciler alarm | atomic source+DATA-21 commit; exact FN-EVT-11 overdue recovery with stable ID; API cannot send Q-30 | lost/expired wake drill reaches one Q-30 intent with no protected action before Q-31 |
+| ORG-11 receipt path unavailable | DATA-21/SafetyLaneId Q-30/Q-31 age, DATA-20 gap and SEC-32 alarms | protected action remains pending/fenced; deterministic retry and no receipt bypass | every S3→index→sign→continuation crash yields one conservative receipt/deny intent |
+| Lifecycle start/final receipt path fails | Q-16 lane and start/final receipt age | no `suspending`/fence before start receipt; no suspended epoch before final receipt | account/Region-loss drill restores only conservative deny/fence state |
+| EventBridge encrypted target or publication router fails | SEC-34 drift/target DLQ and Q-32 age/DLQ | no AWS-owned-key fallback; Q-32 retries/redrives stable IDs | crash before/after Q-10 send yields one publication attempt |
 | Model outage/budget exhausted | provider/cost circuit metric | deterministic fallback or review-needed state | no automatic publication; delayed work resumes |
 | Approval expires | state-machine timeout | immutable approval hash and expiry | explicit new approval required |
 | Bad deployment | alias errors/latency alarms | canary, hooks, immutable version | alias rolls back; schema remains backward compatible |
-| Region loss | regional health/backup evidence | initially documented single-Region RTO/RPO | restore/redeploy drill meets approved objective |
+| Primary Region/account loss | health, copy age and ORG-11 safety head | one writer plus same-Organization cross-account/cross-Region copies/exports and off-account safety precommit | fenced restore reconciles DATA-16/18/19/21/22/23 bidirectionally before FN-WRK-30/FN-EVT-10/11/13..16; no repeat/regression |
+| Identity recovery incomplete | secondary issuer/trigger/WAF/claim parity and stale-token tests by token class | SEC-33 data-only fail-closed gate; no route enabled on data restore alone | tenant business tokens prove subject/membership/grant and logical RecoveryAuthEpoch in exact `recovery_auth_epoch`; bootstrap proves ActorContext, exact client/class and logical IdentityRecoveryGeneration in exact `identity_recovery_generation`, with passkey/MFA/M2M/casing-alias negatives—otherwise serving remains disabled |
+| Cross-tenant ID/path/body/header/cache/object/event | isolation canary/audit | trusted `TenantContext`, scope-first keys/contracts and platform separation | zero foreign read/write/effect; incident evidence preserved |
+| One tenant dominates queue/model/data | fair-queue/usage/skew metrics | hard admission/reservations, work classes, bounded concurrency and cell circuit | quiet-tenant objectives hold or placement trigger activates |
+| Offboarded tenant appears in restore | erasure-ledger or DATA-21/22/23 holding mismatch | quarantine restore/fence | terminal/retained safety/command/fact inventories reconcile, foreign scopes unchanged, signed manifest |
 
 ## Pricing and quota baseline
 
@@ -593,17 +744,20 @@ before load tests or launches.
 
 | Phase | Deliverable | Exit gate |
 | --- | --- | --- |
-| 0. Evidence and ADR | Workload capture, Node/ECS/Lambda alternatives, Arm/x86 benchmark, complete cost model | Architecture review selects or rejects Lambda with measured evidence |
-| 1. Repository harness | Go module, package guardrails, SAM, OIDC sandbox deploy, observability baseline | PR and ephemeral-stack gates pass; no production credentials |
-| 2. Read-only shadow | Health and one query projection populated from sanitized fixtures/events | Contract parity, latency/cost, restore, and deletion tests pass |
+| 0. Evidence and ADR | Tenant workload/skew, Pool/placement and Node/ECS/Lambda alternatives, Arm/x86 benchmark, complete cost model | Architecture review selects/rejects Lambda and Pool with measured evidence/thresholds |
+| 1. Repository harness | Go module, DDD/tenant-scope guardrails, SAM, OIDC sandbox deploy, observability baseline | Tenant A/B/Platform PR and ephemeral-stack gates pass; no production credentials |
+| 2. Read-only shadow | Tenant/platform-scoped health and one query projection from sanitized fixtures/events | Isolation/contract parity, skew latency/cost, tenant restore and deletion tests pass |
 | 3. Acquisition shadow | Scheduler/fetch path writes isolated raw evidence only | Source policy, rate limits, duplicates, DLQ, and reconciliation pass |
 | 4. Content/event parity | Content, outbox, inbox, and projections run in shadow | Deterministic fixture parity and backlog recovery meet SLO |
 | 5. Governed publication | Approval workflow and publication ledger in a non-production channel | Timeout/uncertain outcome, human approval, and rollback drills pass |
 | 6. Context cutover | One bounded context migrates with dual-read comparison and rollback window | Signed reconciliation, RPO/RTO, security, cost, and ownership approval |
 
-There is no big-bang cutover. Dual writes are avoided where possible; if a
-temporary dual-write is approved, one authority is named and discrepancies are
-reconciled before any authority switch.
+There is no big-bang cutover and no second command-accepting writer. Before the
+switch, snapshot/delta replication may populate only an isolated, non-serving
+target while the current authority remains the sole writer; shadow/dual reads
+compare it. A brief source freeze, drain and signed reconciliation precede the
+single authority switch. Rollback applies the reverse delta only after fencing
+the new writer, so two authorities never accept commands concurrently.
 
 ## Required ADRs
 
@@ -618,8 +772,19 @@ reconciled before any authority switch.
 7. Model-provider routing, DLP, quality, fallback, and budget controls.
 8. CI identity, artifact signing/provenance, environments, canary, and rollback.
 9. Network/VPC/egress design and external-source compliance.
-10. Single-Region RPO/RTO and future multi-Region trigger conditions.
+10. One-active-writer R0A plus mandatory production R0B: ORG-11 account/Region,
+    same-Organization advanced-DynamoDB backup/export, safety precommit receipts,
+    SEC-33 identity/data-only gate and future active/active trigger conditions.
 11. Runtime lifecycle replacement before the `provided.al2023` retirement dates.
+12. Pool isolation: tenant identity/membership, `DataScope`, keys/GSIs/S3/cache,
+    event epochs, hard admission/fairness, telemetry and platform separation.
+13. Tenant lifecycle, offboarding/erasure, whole-cell and tenant-selective restore,
+    pool cell sizing and measured pool-to-cell/silo placement/fencing/rollback.
+14. HTTP safety handoff and receipt lifecycle: DATA-21 table/stream/overdue GSI
+    per source/action, bootstrap/later-lane holdings, SafetyLaneId Q-30/31 role binding,
+    unsigned evidence identity, retention/erasure and rollback order.
+15. EventBridge delivery: SEC-34 customer-managed target/DLQ keys and exact-rule
+    policies, durable Q-32 publication ingress and stable-ID replay.
 
 ## Definition of ready for application scaffolding and the AWS sandbox
 
@@ -631,6 +796,13 @@ reconciled before any authority switch.
 - Development AWS account, OIDC trust, budget, log retention, deletion policy,
   and least-privilege role review are approved.
 - RPO/RTO, SLOs, alarms, on-call owner, and runbooks have acceptance tests.
+- Production topology has approved ORG-11 ownership, advanced-DynamoDB source/
+  destination settings and restore proof, SafetyLaneId Q-30/31/DATA-20/S3-02/SEC-32 safety
+  roles, DATA-21 lost-wake tests and a SEC-33 identity serving decision; data
+  recovery alone never implies API activation.
+- Tenant workload/skew and scope inventory are approved; Tenant A/B/Platform
+  isolation, quiet-tenant impact, admission/usage, lifecycle/delete/restore and
+  cell/Silo promotion thresholds have owners and acceptance tests.
 - No production data, credential, or publishing capability is required to prove
   the initial repository harness.
 
@@ -651,14 +823,32 @@ reconciled before any authority switch.
 - [SQS message size and retention quotas](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html)
 - [Lambda with SQS](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html)
 - [`PutEvents` request limit](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html)
+- [EventBridge SQS target message-group limit](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_SqsParameters.html)
+- [SQS `MessageGroupId` limit](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html)
+- [`PutEventsRequestEntry` default-bus behavior](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsRequestEntry.html)
+- [EventBridge IAM condition keys for producers](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditions.html)
+- [Set-safe EventBridge custom-bus producer policy example](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html)
+- [EventBridge event structure and reserved `aws.*` source namespace](https://docs.aws.amazon.com/eventbridge/latest/ref/events-structure.html)
 - [EventBridge target retry policy](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html)
+- [EventBridge SQS target permissions and KMS restriction](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html#eb-targets-permissions)
 - [Step Functions workflow types](https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html)
 - [Step Functions quotas](https://docs.aws.amazon.com/general/latest/gr/step-functions.html)
 - [Cognito passkey authentication](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-authentication-flow-methods.html)
 - [Cognito user-pool feature plans](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-sign-in-feature-plans.html)
 - [AWS Backup for DynamoDB](https://docs.aws.amazon.com/aws-backup/latest/devguide/advanced-ddb-backup.html)
+- [AWS Backup cross-account management](https://docs.aws.amazon.com/aws-backup/latest/devguide/manage-cross-account.html)
+- [AWS Backup cross-account copies](https://docs.aws.amazon.com/aws-backup/latest/devguide/create-cross-account-backup.html)
+- [AWS Backup quotas](https://docs.aws.amazon.com/aws-backup/latest/devguide/aws-backup-limits.html)
+- [Cognito user-pool multi-Region replication](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-multi-region.html)
 - [Lambda code signing](https://docs.aws.amazon.com/lambda/latest/dg/configuration-codesigning.html)
 - [AWS IAM OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html)
 - [AWS SAM gradual deployments](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/automating-updates-to-serverless-apps.html)
 - [Lambda versions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html)
 - [Lambda log format](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-cloudwatchlogs-logformat.html)
+- [AWS SaaS Pool/Silo/Bridge models](https://docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html)
+- [AWS SaaS tenant isolation](https://docs.aws.amazon.com/whitepapers/latest/saas-architecture-fundamentals/tenant-isolation.html)
+- [Cognito token customization](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-pre-token-generation.html)
+- [DynamoDB fine-grained conditions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html)
+- [SQS fair queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fair-queues.html)
+- [DynamoDB PITR restores](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/pointintimerecovery_restores.html)
+- [AWS X-Ray SDK support timeline](https://docs.aws.amazon.com/xray/latest/devguide/xray-sdk-daemon-timeline.html)
