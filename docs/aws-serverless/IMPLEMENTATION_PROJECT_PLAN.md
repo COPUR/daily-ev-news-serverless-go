@@ -53,6 +53,7 @@ resources alone are not multi-tenant readiness.
 | WP-0.5 Compute/TCO benchmark | Node baseline vs Go Arm/x86 Lambda and Fargate for the read-only pilot | WP-0.2 | Reproducible latency/cold-start/cost/package/ops report |
 | WP-0.6 First-context decision | EPDK/read projection or another low-risk context selected with owner and rollback | WP-0.1–0.5 | Go/no-go record and Gate G0 |
 | WP-0.7 Current architecture views | Review DIA-011..038 source-only Pool use-case proposals, then using WP-0.4's approved renderer-container ADR create approved post-Pool/safety source+render views without rewriting the frozen provenance baseline | WP-0.4 | Proposal syntax/catalogue/no-SVG gate passes before ADR; promoted account/trust, event/safety, security/object-sandbox, DDD, use-case and CI views match normative narratives; source/render/link/security checks and architecture review pass in M0 and remain automated before G1 |
+| WP-0.7 Current architecture views | Using WP-0.4's approved renderer-container ADR, create new post-Pool/safety source+render views without rewriting the frozen provenance baseline | WP-0.4 | Current account/trust, event/safety, security/object-sandbox, DDD and CI views match normative narratives; source/render/link/security checks and architecture review pass in M0 and remain automated before G1 |
 
 Before benchmarking, approvers record numeric pass/fail values for p95/p99
 latency, cold-start tail, error rate, package size, monthly fixed/variable cost,

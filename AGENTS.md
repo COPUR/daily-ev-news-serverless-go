@@ -63,6 +63,9 @@ Gate G0 is explicitly approved and recorded.
 2. Source-only proposals do not accept the renderer ADR, update the frozen
    baseline, or become G0 evidence. After the renderer-container ADR is accepted,
    edit reviewed PlantUML source, never a
+   before G0, do not change PlantUML/rendered SVG paths; use a clearly labeled
+   source-only text/Mermaid view and manual review for essential new detail.
+2. After the renderer-container ADR is accepted, edit PlantUML source, never a
    generated SVG directly, and regenerate the matching SVG with the pinned
    PlantUML/JRE/Graphviz/font image digest.
 3. Keep local Markdown links and source/render pairs complete.

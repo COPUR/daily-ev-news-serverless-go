@@ -58,6 +58,7 @@ REQUIRED_FILES = (
     "scripts/download_pinned_plantuml.py",
     "scripts/verify_rendered_diagrams.sh",
     "scripts/verify_proposed_plantuml.sh",
+    "scripts/verify_rendered_diagrams.sh",
     "scripts/verify_svg_change_policy.py",
 )
 
@@ -225,6 +226,12 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
             "PlantUML / 10 frozen SVG / 28 proposals, got "
             f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / "
             f"{counts[4]} / {counts[5]}"
+    counts = (len(package_files), len(top_level_docs), int(catalogue.is_file()), len(sources), len(renders))
+    if counts != (30, 9, 1, 10, 10):
+        errors.append(
+            "AWS package provenance count mismatch: expected "
+            "30 total / 9 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
+            f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / {counts[4]}"
         )
 
     provenance = " ".join(
