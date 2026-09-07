@@ -50,13 +50,23 @@ REQUIRED_FILES = (
     "docs/aws-serverless/SECURITY_RELIABILITY_OPERATIONS.md",
     "docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md",
     "docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md",
+    "docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md",
+    "docs/aws-serverless/NON_FUNCTIONAL_REQUIREMENTS.md",
+    "docs/aws-serverless/DEVELOPMENT_PLAN.md",
+    "docs/aws-serverless/IMPLEMENTATION_ROADMAP.md",
+    "docs/aws-serverless/MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md",
+    "docs/aws-serverless/PACKAGE_REVIEW_LOG.md",
     "docs/aws-serverless/diagrams/README.md",
+    "docs/adr/README.md",
+    "docs/adr/template.md",
+    "docs/gates/README.md",
+    "docs/gates/G0.md",
     "scripts/verify_rendered_diagrams.sh",
     "scripts/verify_svg_change_policy.py",
 )
 
-TEXT_NAMES = {".editorconfig", ".gitignore", "CODEOWNERS"}
-TEXT_SUFFIXES = {".md", ".puml", ".py", ".sh", ".svg", ".json", ".yml", ".yaml"}
+TEXT_NAMES = {".editorconfig", ".gitignore", "CODEOWNERS", "Makefile", ".tool-versions"}
+TEXT_SUFFIXES = {".md", ".puml", ".py", ".sh", ".svg", ".json", ".yml", ".yaml", ".go", ".mod", ".sum", ".txt"}
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 USES_RE = re.compile(r"^\s*uses:\s*[^\s@]+@([^\s#]+)", re.MULTILINE)
 PLANTUML_NAME_RE = re.compile(r"(?m)^@startuml\s+([A-Za-z][A-Za-z0-9_-]*)\s*$")
@@ -82,6 +92,62 @@ UNSAFE_SVG_ELEMENTS = {
 }
 UNSAFE_STYLE_RE = re.compile(r"(?i)(?:url\s*\(|@import|expression\s*\(|javascript:|data:)")
 
+ADR_DIR = ROOT / "docs/adr"
+ADR_FILE_RE = re.compile(r"^ADR-(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+ADR_TITLE_RE = re.compile(r"^# ADR-(\d{4}): \S")
+ADR_STATUS_RE = re.compile(
+    r"(?m)^Status: (Proposed|Accepted|Superseded by ADR-(\d{4})|Rejected)\s*$"
+)
+ADR_DATE_RE = re.compile(r"(?m)^Date: \d{4}-\d{2}-\d{2}\s*$")
+ADR_REQUIRED_HEADINGS = (
+    "## Context",
+    "## Decision",
+    "## Consequences",
+    "### Alternatives considered",
+    "### Enforcement",
+    "### Ratified at",
+    "## Related backlog items",
+)
+G0_RECORD = ROOT / "docs/gates/G0.md"
+GATE_STATUS_RE = re.compile(r"(?m)^Status: (Not held|Held — failed|Approved)\s*$")
+
+G0_EXCEPTION_RE = re.compile(r"(?m)^Implementation exception: (None|Granted)\s*$")
+G0_EXCEPTION_FIELDS = ("Granted by:", "Granted on:", "Scope:", "Excluded:", "Confirmed by:")
+
+# Pre-G0 boundary, code tier: lifted only by the owner's recorded
+# implementation exception in docs/gates/G0.md (ADR-0021).
+PRE_G0_CODE_SUFFIXES = {".go"}
+PRE_G0_CODE_NAMES = {"go.mod", "go.sum", "go.work", "go.work.sum", "makefile", "dockerfile", ".tool-versions"}
+PRE_G0_CODE_TOP_DIRS = {"cmd", "internal", "pkg", "contracts", "migrations", "requirements", "test", "tools", "build", "dist"}
+
+# Pre-G0 boundary, cloud tier: nothing below may exist until G0 is Approved.
+PRE_G0_FORBIDDEN_SUFFIXES = {
+    ".tf",
+    ".tfvars",
+    ".apk",
+    ".xapk",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".crt",
+    ".cer",
+}
+PRE_G0_FORBIDDEN_NAMES = {
+    "template.yaml",
+    "template.yml",
+    "samconfig.toml",
+    "bootstrap",
+    ".env",
+}
+PRE_G0_FORBIDDEN_TOP_DIRS = {"infra"}
+PRE_G0_FORBIDDEN_WORKFLOW_RE = re.compile(
+    r"(?i)(?:aws-actions/|configure-aws-credentials|\bsam\s+deploy\b|"
+    r"cloudformation\s+deploy|\bcdk\s+deploy\b|\bterraform\s+apply\b|"
+    r"\baws_access_key_id\b|\baws_secret_access_key\b)"
+)
+
 SECRET_PATTERNS = (
     ("private key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("certificate material", re.compile(r"-----BEGIN " r"CERTIFICATE-----")),
@@ -99,7 +165,10 @@ def relative(path: Path) -> str:
 def repository_files() -> list[Path]:
     files: list[Path] = []
     for path in ROOT.rglob("*"):
-        if ".git" in path.relative_to(ROOT).parts:
+        parts = path.relative_to(ROOT).parts
+        if ".git" in parts or "__pycache__" in parts or parts[0] == "build":
+            continue
+        if path.suffix.lower() in {".pyc", ".pyo"}:
             continue
         if path.is_symlink():
             raise ValueError(f"symlinks are not allowed: {relative(path)}")
@@ -179,10 +248,10 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
     renders = sorted((package_root / "diagrams/rendered").glob("*.svg"))
     package_files = [path for path in package_root.rglob("*") if path.is_file()]
     counts = (len(package_files), len(top_level_docs), int(catalogue.is_file()), len(sources), len(renders))
-    if counts != (30, 9, 1, 10, 10):
+    if counts != (36, 15, 1, 10, 10):
         errors.append(
             "AWS package provenance count mismatch: expected "
-            "30 total / 9 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
+            "36 total / 15 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
             f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / {counts[4]}"
         )
 
@@ -192,7 +261,7 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
     for marker in (
         "initial 29-file",
         "eight architecture",
-        "current package to 30 files",
+        "current package to 36 files",
         "ten PlantUML",
         "ten rendered SVG",
     ):
@@ -483,21 +552,171 @@ def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
             errors.append(f"event producer negative-test gate missing: {required}")
 
 
+def gate_g0_approved(decoded: dict[Path, str], errors: list[str]) -> bool:
+    """Return True only when docs/gates/G0.md records an approved gate."""
+
+    text = decoded.get(G0_RECORD)
+    if text is None:
+        errors.append("gate record missing: docs/gates/G0.md")
+        return False
+    statuses = GATE_STATUS_RE.findall(text)
+    if len(statuses) != 1:
+        errors.append("docs/gates/G0.md must carry exactly one recognised Status line")
+        return False
+    if statuses[0] != "Approved":
+        return False
+    # An approved record must show every evidence row accepted and every
+    # sign-off row filled; an unfilled cell keeps the boundary closed.
+    complete = True
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) == 5 and cells[0].isdigit() and cells[4] != "Yes":
+            errors.append(f"G0 approved but evidence row {cells[0]} is not accepted")
+            complete = False
+        if len(cells) == 4 and cells[0].endswith("owner") and "—" in cells[1:]:
+            errors.append(f"G0 approved but sign-off row is unfilled: {cells[0]}")
+            complete = False
+    return complete
+
+
+def implementation_exception_granted(decoded: dict[Path, str], errors: list[str]) -> bool:
+    """Return True only when G0.md records a complete owner implementation exception."""
+
+    text = decoded.get(G0_RECORD, "")
+    grants = G0_EXCEPTION_RE.findall(text)
+    if len(grants) != 1:
+        errors.append("docs/gates/G0.md must carry exactly one 'Implementation exception:' line")
+        return False
+    if grants[0] != "Granted":
+        return False
+    complete = True
+    for field in G0_EXCEPTION_FIELDS:
+        if field not in text:
+            errors.append(f"G0 implementation exception lacks the '{field}' field")
+            complete = False
+    return complete
+
+
+def validate_pre_g0_boundary(
+    files: list[Path], decoded: dict[Path, str], errors: list[str]
+) -> None:
+    """Reject implementation, infrastructure and credential material before G0."""
+
+    if gate_g0_approved(decoded, errors):
+        return
+    code_locked = not implementation_exception_granted(decoded, errors)
+    for path in files:
+        name = relative(path)
+        parts = path.relative_to(ROOT).parts
+        lowered = path.name.lower()
+        reason = None
+        if path.suffix.lower() in PRE_G0_FORBIDDEN_SUFFIXES:
+            reason = f"file type {path.suffix} is not permitted before G0"
+        elif lowered in PRE_G0_FORBIDDEN_NAMES or lowered.startswith(".env."):
+            reason = "infrastructure, build output or credential file is not permitted before G0"
+        elif parts[0] in PRE_G0_FORBIDDEN_TOP_DIRS:
+            reason = f"top-level directory {parts[0]}/ is cloud material locked until G0"
+        elif code_locked and (
+            path.suffix.lower() in PRE_G0_CODE_SUFFIXES
+            or lowered in PRE_G0_CODE_NAMES
+            or parts[0] in PRE_G0_CODE_TOP_DIRS
+        ):
+            reason = "application code requires the owner's recorded implementation exception (ADR-0021)"
+        if reason:
+            errors.append(f"pre-G0 boundary: {name}: {reason}")
+
+    for path, text in decoded.items():
+        if ".github/workflows" not in relative(path):
+            continue
+        match = PRE_G0_FORBIDDEN_WORKFLOW_RE.search(text)
+        if match:
+            errors.append(
+                f"pre-G0 boundary: {relative(path)} references deployment or "
+                f"AWS credential tooling: {match.group(0)!r}"
+            )
+
+
+def validate_adrs(decoded: dict[Path, str], errors: list[str]) -> None:
+    """Enforce ADR naming, status vocabulary, template sections and indexing."""
+
+    index_text = decoded.get(ADR_DIR / "README.md", "")
+    numbers: dict[str, str] = {}
+    superseded_targets: list[tuple[str, str]] = []
+    for path in sorted(ADR_DIR.glob("*")):
+        if not path.is_file() or path.name in {"README.md", "template.md"}:
+            continue
+        name = relative(path)
+        match = ADR_FILE_RE.match(path.name)
+        if not match:
+            errors.append(f"ADR file name must be ADR-NNNN-<lower-kebab-slug>.md: {name}")
+            continue
+        number = match.group(1)
+        if number in numbers:
+            errors.append(f"duplicate ADR number {number}: {name} and {numbers[number]}")
+        numbers[number] = name
+        text = decoded.get(path)
+        if text is None:
+            continue
+        first_line = text.splitlines()[0] if text else ""
+        title = ADR_TITLE_RE.match(first_line)
+        if not title or title.group(1) != number:
+            errors.append(f"ADR title line must be '# ADR-{number}: <title>': {name}")
+        statuses = ADR_STATUS_RE.findall(text)
+        if len(statuses) != 1:
+            errors.append(f"ADR must carry exactly one recognised Status line: {name}")
+        elif statuses[0][1]:
+            superseded_targets.append((name, statuses[0][1]))
+        if not ADR_DATE_RE.search(text):
+            errors.append(f"ADR lacks a 'Date: YYYY-MM-DD' line: {name}")
+        for heading in ADR_REQUIRED_HEADINGS:
+            if not re.search(rf"(?m)^{re.escape(heading)}\s*$", text):
+                errors.append(f"ADR lacks template section '{heading}': {name}")
+        if f"({path.name})" not in index_text:
+            errors.append(f"ADR is not listed in docs/adr/README.md: {name}")
+    for name, target in superseded_targets:
+        if target not in numbers:
+            errors.append(f"ADR {name} is superseded by unknown ADR-{target}")
+
+
+def validate_document_headers(decoded: dict[Path, str], errors: list[str]) -> None:
+    """Every package, ADR-index and gate document declares its status."""
+
+    for directory, need_review in (
+        ("docs/aws-serverless", True),
+        ("docs/gates", False),
+    ):
+        for path in sorted((ROOT / directory).glob("*.md")):
+            text = decoded.get(path, "")
+            if not re.search(r"(?m)^Status: \S", text):
+                errors.append(f"document lacks a 'Status:' line: {relative(path)}")
+            if need_review and not re.search(r"(?m)^Last reviewed: \d{4}-\d{2}-\d{2}", text):
+                errors.append(f"document lacks a 'Last reviewed:' date: {relative(path)}")
+
+
 def validate_workflow(decoded: dict[Path, str], errors: list[str]) -> None:
-    workflow_path = ROOT / ".github/workflows/artifact-integrity.yml"
-    workflow = decoded.get(workflow_path, "")
-    if "pull_request_target" in workflow:
-        errors.append("pull_request_target is forbidden")
-    if "permissions:\n  contents: read" not in workflow:
-        errors.append("workflow must declare read-only contents permission")
-    if re.search(r"\bid-token:\s*write\b", workflow):
-        errors.append("pre-G0 workflow must not request AWS OIDC token authority")
-    refs = USES_RE.findall(workflow)
-    if not refs:
-        errors.append("workflow contains no pinned actions")
-    for ref in refs:
-        if not re.fullmatch(r"[0-9a-f]{40}", ref):
-            errors.append(f"GitHub Action is not pinned to a commit SHA: {ref}")
+    workflow_dir = ROOT / ".github/workflows"
+    workflows = sorted(path for path in workflow_dir.glob("*.y*ml") if path.is_file())
+    if (workflow_dir / "artifact-integrity.yml") not in workflows:
+        errors.append("artifact-integrity workflow is missing")
+    refs: list[str] = []
+    for workflow_path in workflows:
+        workflow = decoded.get(workflow_path, "")
+        name = relative(workflow_path)
+        if "pull_request_target" in workflow:
+            errors.append(f"pull_request_target is forbidden: {name}")
+        if "permissions:\n  contents: read" not in workflow:
+            errors.append(f"workflow must declare read-only contents permission: {name}")
+        if re.search(r"\bid-token:\s*write\b", workflow):
+            errors.append(f"pre-G0 workflow must not request AWS OIDC token authority: {name}")
+        if re.search(r"(?m)^\s+(?:contents|packages|deployments|actions|pull-requests|issues|statuses|checks):\s*write\b", workflow):
+            errors.append(f"pre-G0 workflow must not request write permissions: {name}")
+        workflow_refs = USES_RE.findall(workflow)
+        if not workflow_refs:
+            errors.append(f"workflow contains no pinned actions: {name}")
+        for ref in workflow_refs:
+            if not re.fullmatch(r"[0-9a-f]{40}", ref):
+                errors.append(f"GitHub Action is not pinned to a commit SHA: {ref} ({name})")
+        refs.extend(workflow_refs)
 
     try:
         lock = json.loads((ROOT / "tools.lock.json").read_text(encoding="utf-8"))
@@ -537,6 +756,9 @@ def main() -> int:
     validate_source_provenance(decoded, errors)
     validate_nomenclature(decoded, errors)
     validate_workflow(decoded, errors)
+    validate_document_headers(decoded, errors)
+    validate_adrs(decoded, errors)
+    validate_pre_g0_boundary(files, decoded, errors)
 
     if args.write_manifest and not errors:
         write_manifest(files)
@@ -553,6 +775,7 @@ def main() -> int:
     print(
         "artifact verification passed: "
         f"{len(files)} files, 10 source-bound PlantUML/SVG pairs, "
+        "ADR and gate records valid, pre-G0 boundary intact, "
         "links and manifest valid"
     )
     return 0

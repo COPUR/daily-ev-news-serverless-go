@@ -3,7 +3,7 @@
 Status: Frozen pre-tenancy proposed-target diagram baseline; pooled-tenancy
 detail is source-only pending the renderer-container ADR
 
-Last reviewed: 2026-09-01
+Last reviewed: 2026-09-07
 
 PlantUML source is authoritative only for its paired frozen SVG provenance; it
 is not the normative post-pool architecture text. SVG files under `rendered/`
@@ -26,6 +26,17 @@ diagrams remain in the private origin repository and are intentionally absent.
 | DIA-008 | Long-running pipeline/progress sequence | [aws-pipeline-sequence.puml](aws-pipeline-sequence.puml) | [AwsServerlessPipelineSequence.svg](rendered/AwsServerlessPipelineSequence.svg) | UX-001, EVT-001, DDD-004 |
 | DIA-009 | Frozen pre-safety-receipt X sequence; omits Q-30→S3-02/DATA-20/SEC-32→Q-31 and DATA-19 pre-provider checkpoint | [aws-publication-sequence.puml](aws-publication-sequence.puml) | [AwsServerlessPublicationSequence.svg](rendered/AwsServerlessPublicationSequence.svg) | Historical context only; Solution/Pool/Domain/BOM text controls SEC-PUB-001 and AI-005 |
 | DIA-010 | Context cutover, fencing, and rollback | [aws-cutover-recovery.puml](aws-cutover-recovery.puml) | [AwsServerlessCutoverRecovery.svg](rendered/AwsServerlessCutoverRecovery.svg) | MIG-001..003, DR-001 |
+
+## Source-only proposals
+
+Proposed views that post-date the frozen baseline are recorded here as
+source-only until [ADR-0020](../../adr/ADR-0020-renderer-container.md) is
+accepted; none has a render and none is evidence.
+
+| ID | View | Source-only location | Promotion |
+| --- | --- | --- | --- |
+| DIA-011..DIA-038 | Pooled multi-tenant use cases (domain and sequence per use case) | Pull request #2 `codex/pool-usecase-diagrams`, `diagrams/proposals/pool-use-cases/` | WP-0.7 after PR #2 disposition |
+| DIA-039 | Media and Documents storage, upload, validation and read paths | Reviewed Mermaid block in [Media and Document Storage architecture](../MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md) section 1; PlantUML source is authored under the proposal path only after PR #2's syntax gate lands on `main` | WP-0.7 |
 
 ## Render and validate
 
