@@ -187,3 +187,50 @@ Inputs: `daily-ev-news-agent/nodejs/config/{ddd-hex-guardrails, boundary-checkli
 | D-4 | ADR-0021 §6, the `ev-scope-first-go` skill, `AGENTS.md` and `README.md` updated to the inventory and the seven-skill set | — |
 
 Not carried over and why: ArchUnit/SonarQube/Checkstyle (replaced by `archcheck`, `repocheck` and the Go toolchain); JPA entity/mapper examples (the Go equivalent is the persistence-record-plus-mapper rule already in the development plan §7.3); PCI/SOX/GDPR sections (out of scope for this package; NFR-CMP rows govern privacy); the CPO enablement data itself (it is current-platform configuration and enters the target only through WP-0.1 capability disposition and `PlatformSourceDefinition` fixtures).
+
+## 2026-09-07 — CPO intelligence read pilot: first functional slice under the owner exception
+
+Input: the owner's instruction to start the functional milestones after
+PR #3 landed WP-0.0 and the M1 foundation. Rule applied: the first context is
+the one WP-0.6 already expects (EPDK/read projection, BOM "Read-only pilot"
+row); the slice stays inside the code tier of ADR-0021 (one bounded context,
+its ports, one technical platform package, one kernel value object); nothing
+touches AWS, IaC, deployment or persistence; all of it is Proposed code with
+no authority. Upstream evidence for the EPDK contract is the current
+platform's `nodejs/src/services/epdkStations/contracts.ts`,
+`epdkStationHttpAdapter.ts`, `epdkNetworkPolicy.ts` and `uiSerializers.ts`
+(read, not copied).
+
+### Actions
+
+| # | Action | Result |
+| --- | --- | --- |
+| E-1 | `internal/sharedkernel/money.go`: `Currency` (ISO 4217 alphabetic, no case folding) and `Money` in integer micro units with exact decimal parsing (≤6 fractional digits, no exponent), `Add`/`Sub`/`Compare` with overflow and currency checks, `RatioBasisPoints` in exact integer arithmetic, canonical `DecimalString` (development plan §7.3, P-12) | Table-driven tests plus `FuzzParseMoneyDecimal` with an inline seed corpus; kernel coverage stays above the 85% floor |
+| E-2 | `internal/platform/httpclient`: governed egress client built from one `Policy` (exact host, port, path prefix, GET/HEAD, accepted media types, honest User-Agent, size/time/in-flight bounds, TLS ≥1.2); public-unicast filtering inside the dialer, redirects refused, bodies bounded before decoding, `Retry-After` bounded, outcomes classified as `unauthorized`/`blocked`/`rate_limited`/`upstream_error`/`dns_blocked`/`tls_error`/`timeout`/`oversize`/`schema`/`policy` (security §7, P-22, NET-08, RB-07); a loopback relaxation exists only under `go test` and only for a loopback host | Hostile fixtures: 401/403 with challenge cookie, 429 seconds/date/capped, redirect, HTML body, oversize, timeout, untrusted certificate, private/metadata/loopback/empty DNS answers, path traversal and delimiter injection; no error string carries response content |
+| E-3 | `internal/cpointelligence/domain`: source-qualified `StationId`/`CpoOperatorId`, `Provenance` (source, revision marker, UTC observation time, SHA-256 content hash), `StationSnapshot` (integer micro-degree coordinates, integer watts, closed socket type and status sets, bounded price and availability windows, validated external links, `Correct` → next revision only when the hash changes and time does not go backwards), `TariffSnapshot` (one currency, unique sorted line codes, `Compare` → exact `TariffDelta` with integer deltas and basis points), `OperatorProfile` (licence reference), read-side `WatchRef`, typed errors with stable codes, acceptance events named after EVT-CPO-001/005 | 98% statement coverage; every invariant has a rejecting case; `PlatformScope` is the only scope a platform fact can report |
+| E-4 | `internal/cpointelligence/application`: `PlatformStationReader` and `TenantWatchReader` ports with explicit scope parameters, `StationQueries` (tenant and platform variants of get/list; admission on `TenantContext` plus the `cpo.read` grant before any port call; platform fact under an explicit `PlatformScope`, overlay under the tenant context, joined only in memory), `StationView`/`StationListView` serializer (`cpo.station.view.v1`, `cpo.station.list.v1`) with UI parity to the current serializer (socket type labels and images, status tones, marker states, power labels, sanitised links) and integer money | 100% coverage; golden fixtures under `testdata/golden` for Tenant A, Tenant B and Platform prove the platform fact is byte-identical across scopes and no view repeats a tenant identity |
+| E-5 | `internal/cpointelligence/adapters/outbound/epdk`: read-only anti-corruption adapter for `GET /stations` and `GET /stations/id/{id}/{as-of}` on `sarjtr.epdk.gov.tr/sarjet/api` through the egress client; `json.Number` decoding (no float64 for money or coordinates), unknown upstream fields tolerated, closed mappings for socket types and statuses, Istanbul fixed offset for the as-of segment and local timestamps, malformed or non-http(s) links dropped, every result validated through `domain.NewStationSnapshot` before it is returned, `Outcome` ledger record returned with every call | Sanitised synthetic fixtures under `testdata/` (ART-06); contract-violation and hostile-response suites; a private DNS answer for the official host is blocked without any network |
+| E-6 | `test/tenantisolation/cpo_station_view_test.go`: paired overlay test (identical watch ids in both tenants, active in A, disabled in B) and fail-closed suite (zero context, missing grant, zero platform scope, denied and forged admission) | Selected by `make test-tenant-isolation` |
+| E-7 | Roadmap M3 note recording the code status of WP-3.1/WP-3.2 and what still gates the pilot | — |
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-10 | Persistence adapters for the platform reference family and the tenant overlay (DynamoDB), the sync command handler (CMD-CPO-001) and outbox publication of EVT-CPO-005 | Need ADR-0003 (keys/indexes), ADR-0004 (envelope/outbox) and ADR-0012 (pool key layout) and a dependency admission for the AWS SDK v2 modules | WP-0.4, then WP-3.2b |
+| N-11 | ADR-0009 (network/egress and external-source compliance) | The policy constants in `httpclient` and the EPDK adapter are Proposed defaults mirroring the current platform's enforced adapter; ADR-0009 ratifies or changes them | WP-0.4 |
+| N-12 | Query API deployable, opaque scope-bound pagination, geo proximity search, brands/cities/districts endpoints and `OperatorProfile` resolution from the licence catalogue | WP-3.3 and the M7 tenant CPO mutation API; a `cmd/` deployable arrives only with its BOM ID, role and requirement IDs | WP-3.3, M7 |
+| N-13 | Roadmap rebaseline of the "nothing beyond WP-0.0 is authorized before G0" statement that ADR-0021 overrides for the code tier | Belongs to the package-wide rebaseline the owners run at the first G0 checkpoint, not to a context slice | Owners at the first rebaseline |
+| N-14 | Source enablement record (`PlatformSourceDefinition`) for EPDK, robots status attribute and rate-limit configuration as data | Acquisition context (M4) owns the enablement aggregate; the EPDK adapter is API access with fixed bounds until then | WP-4.1 |
+
+### Verification performed
+
+`gofmt -l` clean; `go vet ./...`; `go test -race -count=1 ./...`; coverage
+sharedkernel 98%, domain 98%, application 100%, httpclient 94%, EPDK adapter
+95%; `archcheck` and `repocheck` clean; `make test-tenant-isolation`;
+`make test-fuzz` targets unchanged; `go mod tidy -diff` empty (standard
+library only, dependency inventory unchanged); `python3 scripts/verify_artifacts.py`
+after `--write-manifest`; rendered SVGs and current-platform snapshots
+byte-unchanged. The local run used the Go 1.24 toolchain available in the
+authoring sandbox with an uncommitted lower `go` directive; CI runs the
+pinned Go 1.27.0 from `go.mod` and is the authority.
