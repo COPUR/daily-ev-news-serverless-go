@@ -1,4 +1,0 @@
-# Admitted Go module dependencies (NFR-MNT-004). One module path per line,
-# optionally followed by the ADR or review that admitted it. A module that is
-# not listed fails repocheck. The list starts empty: the shared kernel and the
-# repository tools use the standard library only.

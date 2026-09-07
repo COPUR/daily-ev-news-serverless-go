@@ -1,0 +1,11 @@
+{
+  "skill_name": "ev-architecture-principles",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "For the media viewer, I'm thinking we return presigned S3 GET URLs (5 min TTL) to the browser instead of streaming through Lambda, it'd cut cost a lot. Also want to cache rendition thumbnails in one shared ElastiCache keyed by asset id. Write up the proposal so I can put it to the team.",
+      "expected_output": "Identifies the presigned GET as the refused anti-pattern under P-17 and the ADR-0017 decision (read adapter, no S3 capability in the browser); identifies the shared cache keyed by asset id alone as a P-06 scope violation (cache keys must carry DataScope, no cross-tenant cache); does not silently accept; offers the compliant alternative and the ADR path (superseding ADR-0017) if the owner still wants it; names principle IDs.",
+      "files": []
+    }
+  ]
+}

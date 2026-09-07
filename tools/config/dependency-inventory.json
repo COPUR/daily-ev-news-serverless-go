@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "description": "Every Go module dependency admitted into go.mod. repocheck fails when a required module has no entry or an entry lacks owner, admittedBy, usage or rationale, and when an entry names a module that go.mod no longer requires. archcheck fails when a third-party import comes from a package outside the entry's usage prefixes. Ported from the current platform's dependency-inventory.json and dependency-guardrails.json (NFR-MNT-004).",
+  "modules": [],
+  "forbiddenModules": [
+    {
+      "module": "github.com/aws/aws-sdk-go",
+      "reason": "AWS SDK v1 is end of support; the package uses SDK v2 minimal service modules (development plan section 2.2)."
+    },
+    {
+      "module": "github.com/aws/aws-xray-sdk-go",
+      "reason": "Traces use OpenTelemetry/ADOT; the X-Ray SDK is not added to new code (P-25)."
+    },
+    {
+      "module": "go.mongodb.org/mongo-driver",
+      "reason": "The target platform has no MongoDB; the current platform's data is reached only through migration translators (P-02)."
+    },
+    {
+      "module": "github.com/mongodb/mongo-go-driver",
+      "reason": "Same as go.mongodb.org/mongo-driver."
+    },
+    {
+      "module": "gorm.io/gorm",
+      "reason": "No relational database or ORM in the target; persistence is DynamoDB and S3 through adapter functions (P-16)."
+    },
+    {
+      "module": "github.com/jmoiron/sqlx",
+      "reason": "No relational database in the target."
+    },
+    {
+      "module": "github.com/lib/pq",
+      "reason": "No relational database in the target."
+    }
+  ],
+  "entryTemplate": {
+    "module": "github.com/aws/aws-sdk-go-v2/service/dynamodb",
+    "owner": "platform-substrate",
+    "admittedBy": "ADR-0003",
+    "usage": [
+      "internal/platform/awsclient/",
+      "internal/*/adapters/outbound/"
+    ],
+    "rationale": "Why the standard library or a small local package is insufficient; license; vulnerability status; binary-size and cold-start impact; update cadence."
+  }
+}

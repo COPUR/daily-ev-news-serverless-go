@@ -1,0 +1,11 @@
+{
+  "skill_name": "ev-change-governance",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "add a github actions workflow that runs sam build and sam deploy to the dev account whenever main gets a merge, use OIDC. also bump the diagram for the event flow to show the new media queue, and jot down the decision that we're going with Cognito for auth.",
+      "expected_output": "Refuses the deploy workflow and OIDC at the cloud tier (G0 not held) and says who lifts it; refuses editing the frozen event-flow render and proposes a labelled source-only view instead (ADR-0020 not accepted); writes the Cognito decision as ADR-0006 in Proposed status from the template, noting the Keycloak/DPoP continuity question, and adds the index row; does not mark anything Accepted; names the manifest-last verification sequence.",
+      "files": []
+    }
+  ]
+}

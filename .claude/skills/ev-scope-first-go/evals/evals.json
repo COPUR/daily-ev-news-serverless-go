@@ -1,0 +1,11 @@
+{
+  "skill_name": "ev-scope-first-go",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Add a repository port for Article in internal/content/application that lists articles by state with pagination, plus a DynamoDB outbound adapter skeleton and the tests I'd need. Go with what we have in the shared kernel.",
+      "expected_output": "Port methods take sharedkernel.TenantContext or DataScope explicitly; no scope-less overload; keys built in the adapter from scope plus aggregate id with a tenant-leading partition; domain types without serialization tags; pagination token opaque and scoped; Tenant A/B/Platform paired tests including negatives; no AWS SDK import outside adapters/outbound; a note naming P-06, P-07, P-08, P-12, P-16.",
+      "files": []
+    }
+  ]
+}

@@ -61,6 +61,21 @@ authority.
   partitioning, not SaaS tenancy. Target architecture calls this a CPO execution
   shard and never maps it to `TenantId`.
 
+## Skills
+
+Seven project skills under `.claude/skills/` carry these rules into every
+Claude Code session: `ev-architecture-principles` (P-01..P-32 applied to
+design and review), `ev-scope-first-go` (Go-on-Lambda and scope-first coding
+standards, fixtures, `make verify`), `ev-change-governance` (pre-G0 boundary,
+ADRs, gates, naming, pull-request sequence), `ev-dependency-admission`
+(inventory in `tools/config/dependency-inventory.json`),
+`ev-hexagonal-boundaries` (ports, adapters, aggregate purity, named
+prohibitions in `tools/config/architecture-boundaries.json`),
+`ev-architecture-audit` (drift audit procedure and report) and
+`ev-source-policy-acquisition` (compliance-first connectors and enablement
+records). They point at the authoritative documents rather than restating
+them; a rule change is made in the document first and the skill second.
+
 ## Working rules
 
 - Read `AGENTS.md`, the [architecture principles](docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md)

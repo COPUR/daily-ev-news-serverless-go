@@ -80,6 +80,10 @@ func Check(root string) ([]Violation, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg, err := loadRepoConfig(root)
+	if err != nil {
+		return nil, err
+	}
 	var violations []Violation
 	fset := token.NewFileSet()
 	err = filepath.WalkDir(root, func(fullPath string, entry fs.DirEntry, walkErr error) error {
@@ -98,7 +102,7 @@ func Check(root string) ([]Violation, error) {
 		}
 		rel, _ := filepath.Rel(root, fullPath)
 		rel = filepath.ToSlash(rel)
-		violations = append(violations, checkFile(fset, fullPath, rel, modulePath)...)
+		violations = append(violations, checkFile(fset, fullPath, rel, modulePath, cfg)...)
 		return nil
 	})
 	if err != nil {
@@ -190,7 +194,7 @@ func hasPrefixAny(value string, prefixes []string) bool {
 	return false
 }
 
-func checkFile(fset *token.FileSet, fullPath, rel, modulePath string) []Violation {
+func checkFile(fset *token.FileSet, fullPath, rel, modulePath string, cfg repoConfig) []Violation {
 	var out []Violation
 	file, err := parser.ParseFile(fset, fullPath, nil, 0)
 	if err != nil {
@@ -223,17 +227,22 @@ func checkFile(fset *token.FileSet, fullPath, rel, modulePath string) []Violatio
 		}
 		switch {
 		case importPath == modulePath || strings.HasPrefix(importPath, modulePath+"/"):
-			target := classify(strings.TrimPrefix(strings.TrimPrefix(importPath, modulePath), "/"))
+			targetDir := strings.TrimPrefix(strings.TrimPrefix(importPath, modulePath), "/")
+			target := classify(targetDir)
 			if target.context != "" {
 				contextsImported[target.context] = true
 			}
 			out = append(out, checkInternalImport(rel, own, target, importPath, isTest)...)
+			out = append(out, cfg.checkBoundaryRules(rel, dir+"/", targetDir+"/")...)
 		case isStdlib(importPath):
 			if (own.kind == layerDomain || own.kind == layerApplication) && hasPrefixAny(importPath, transportStdlib) {
 				out = append(out, Violation{File: rel, Rule: "transport-in-core", Detail: importPath + " is transport; domain and application must not import it (P-12)"})
 			}
 		default:
 			out = append(out, checkThirdParty(rel, own, importPath, isTest)...)
+			if !isTest {
+				out = append(out, cfg.checkInventoryUsage(rel, dir+"/", importPath)...)
+			}
 		}
 	}
 	if own.kind == layerCmd && len(contextsImported) > 1 {

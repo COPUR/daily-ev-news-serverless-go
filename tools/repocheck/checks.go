@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -38,11 +40,10 @@ var (
 	allowedEmailSuffix = []string{"@example.com", "@example.invalid", "@example.org", "@users.noreply.github.com"}
 	tenantIdLiteralRe  = regexp.MustCompile(`tnt_[0-7][0-9A-HJKMNP-TV-Z]{25}`)
 
-	forbiddenModules = []string{
+	// builtinForbiddenModules applies even when the inventory file is absent.
+	builtinForbiddenModules = []string{
 		"github.com/aws/aws-sdk-go",      // v1
 		"github.com/aws/aws-xray-sdk-go", // X-Ray SDK
-		"github.com/mongodb/mongo-go-driver",
-		"go.mongodb.org/mongo-driver",
 	}
 	requireRe = regexp.MustCompile(`^\s*([A-Za-z0-9._~/-]+)\s+v[0-9][^\s]*(\s+//\s*indirect)?\s*$`)
 )
@@ -131,11 +132,89 @@ func lineOf(text string, offset int) int {
 	return strings.Count(text[:offset], "\n") + 1
 }
 
-// CheckDependencies reads go.mod and requires every module to be on the
-// allowlist in tools/repocheck/dependency-allowlist.txt and off the
-// forbidden list. An absent allowlist means no dependency is admitted.
+// inventory mirrors tools/config/dependency-inventory.json.
+type inventory struct {
+	SchemaVersion    int              `json:"schemaVersion"`
+	Modules          []inventoryEntry `json:"modules"`
+	ForbiddenModules []forbiddenEntry `json:"forbiddenModules"`
+}
+
+type inventoryEntry struct {
+	Module     string   `json:"module"`
+	Owner      string   `json:"owner"`
+	AdmittedBy string   `json:"admittedBy"`
+	Usage      []string `json:"usage"`
+	Rationale  string   `json:"rationale"`
+}
+
+type forbiddenEntry struct {
+	Module string `json:"module"`
+	Reason string `json:"reason"`
+}
+
+// CheckDependencies reads go.mod and tools/config/dependency-inventory.json.
+// Every required module needs an inventory entry with owner, admittedBy,
+// usage and rationale; an entry without a matching requirement is stale; a
+// forbidden module fails regardless of inventory. An absent inventory admits
+// nothing.
 func CheckDependencies(root string) ([]string, error) {
-	goMod, err := os.Open(filepath.Join(root, "go.mod"))
+	required, err := readRequirements(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	if required == nil {
+		return nil, nil
+	}
+	inv, err := readInventory(filepath.Join(root, "tools", "config", "dependency-inventory.json"))
+	if err != nil {
+		return nil, err
+	}
+	forbidden := map[string]string{}
+	for _, module := range builtinForbiddenModules {
+		forbidden[module] = "built-in policy"
+	}
+	entries := map[string]inventoryEntry{}
+	if inv != nil {
+		for _, entry := range inv.ForbiddenModules {
+			forbidden[entry.Module] = entry.Reason
+		}
+		for _, entry := range inv.Modules {
+			entries[entry.Module] = entry
+		}
+	}
+	var findings []string
+	for _, module := range required {
+		for forbiddenModule, reason := range forbidden {
+			if module == forbiddenModule || strings.HasPrefix(module, forbiddenModule+"/") {
+				findings = append(findings, fmt.Sprintf("go.mod: %s is a forbidden dependency (%s)", module, reason))
+			}
+		}
+		entry, ok := entries[module]
+		if !ok {
+			findings = append(findings, fmt.Sprintf("go.mod: %s has no entry in tools/config/dependency-inventory.json (NFR-MNT-004 admission required)", module))
+			continue
+		}
+		if entry.Owner == "" || entry.AdmittedBy == "" || len(entry.Usage) == 0 || entry.Rationale == "" {
+			findings = append(findings, fmt.Sprintf("dependency-inventory: %s needs owner, admittedBy, usage and rationale", module))
+		}
+	}
+	requiredSet := map[string]bool{}
+	for _, module := range required {
+		requiredSet[module] = true
+	}
+	for module := range entries {
+		if !requiredSet[module] {
+			findings = append(findings, fmt.Sprintf("dependency-inventory: %s is listed but go.mod does not require it (stale entry)", module))
+		}
+	}
+	sort.Strings(findings)
+	return findings, nil
+}
+
+// readRequirements returns the modules required by go.mod, or nil when the
+// file does not exist.
+func readRequirements(goModPath string) ([]string, error) {
+	goMod, err := os.Open(goModPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -143,16 +222,11 @@ func CheckDependencies(root string) ([]string, error) {
 		return nil, err
 	}
 	defer goMod.Close()
-	allow, err := readAllowlist(filepath.Join(root, "tools", "repocheck", "dependency-allowlist.txt"))
-	if err != nil {
-		return nil, err
-	}
-	var findings []string
+	required := []string{}
 	scanner := bufio.NewScanner(goMod)
 	inRequire := false
 	for scanner.Scan() {
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimSpace(scanner.Text())
 		switch {
 		case strings.HasPrefix(trimmed, "require ("):
 			inRequire = true
@@ -165,40 +239,24 @@ func CheckDependencies(root string) ([]string, error) {
 		case !inRequire:
 			continue
 		}
-		match := requireRe.FindStringSubmatch(trimmed)
-		if match == nil {
-			continue
-		}
-		module := match[1]
-		for _, forbidden := range forbiddenModules {
-			if module == forbidden || strings.HasPrefix(module, forbidden+"/") {
-				findings = append(findings, fmt.Sprintf("go.mod: %s is a forbidden dependency", module))
-			}
-		}
-		if !allow[module] {
-			findings = append(findings, fmt.Sprintf("go.mod: %s is not on tools/repocheck/dependency-allowlist.txt (NFR-MNT-004 admission required)", module))
+		if match := requireRe.FindStringSubmatch(trimmed); match != nil {
+			required = append(required, match[1])
 		}
 	}
-	return findings, scanner.Err()
+	return required, scanner.Err()
 }
 
-func readAllowlist(path string) (map[string]bool, error) {
-	allow := map[string]bool{}
-	file, err := os.Open(path)
+func readInventory(path string) (*inventory, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return allow, nil
+			return nil, nil
 		}
 		return nil, err
 	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		allow[strings.Fields(line)[0]] = true
+	var inv inventory
+	if err := json.Unmarshal(data, &inv); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return allow, scanner.Err()
+	return &inv, nil
 }

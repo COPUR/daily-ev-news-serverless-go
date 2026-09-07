@@ -166,7 +166,9 @@ def repository_files() -> list[Path]:
     files: list[Path] = []
     for path in ROOT.rglob("*"):
         parts = path.relative_to(ROOT).parts
-        if ".git" in parts or parts[0] == "build":
+        if ".git" in parts or "__pycache__" in parts or parts[0] == "build":
+            continue
+        if path.suffix.lower() in {".pyc", ".pyo"}:
             continue
         if path.is_symlink():
             raise ValueError(f"symlinks are not allowed: {relative(path)}")

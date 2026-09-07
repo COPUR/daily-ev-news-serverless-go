@@ -49,10 +49,11 @@ in the scaffold ADR.
    This is a recorded, bounded exception to the "Go conventions" rule in the
    naming guardrails and applies only to identifiers the architecture
    documents name.
-6. **Dependencies.** The dependency allowlist
-   (`tools/repocheck/dependency-allowlist.txt`) starts empty; the shared
-   kernel and tools use the standard library only. Every later module needs
-   an allowlist row with its admission reference (NFR-MNT-004).
+6. **Dependencies.** The dependency inventory
+   (`tools/config/dependency-inventory.json`) starts with no admitted module;
+   the shared kernel and tools use the standard library only. Every later
+   module needs an entry with owner, admitting ADR or review, usage prefixes
+   and rationale (NFR-MNT-004); `repocheck` and `archcheck` enforce it.
 
 ## Consequences
 

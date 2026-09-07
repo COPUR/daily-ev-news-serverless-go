@@ -33,6 +33,7 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Architecture decision records](docs/adr/README.md)
 - [Gate records](docs/gates/README.md) (G0 is not held)
 - [Naming and guardrails](docs/NAMING_AND_GUARDRAILS.md)
+- Project skills for Claude Code: `.claude/skills/` (principles, scope-first Go, change governance, dependency admission, hexagonal boundaries, architecture audit, source-policy acquisition)
 - [Source provenance](docs/SOURCE_PROVENANCE.md)
 - [Current API catalogue snapshot](docs/current-platform/API_CATALOGUE.md)
 - [Current data-ownership snapshot](docs/current-platform/CURRENT_DOMAIN_DATA_OWNERSHIP.md)

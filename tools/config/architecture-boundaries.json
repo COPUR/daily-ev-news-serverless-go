@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "description": "Named cross-package import prohibitions with reasons, checked by archcheck on top of the layer table in development plan section 2.2. A '*' path segment matches one directory name. Add a rule in the pull request that introduces the boundary it protects; every rule names the principle or ADR behind it. Ported from the current platform's architecture-boundaries.json and boundary-checklist.json.",
+  "forbiddenImports": [
+    {
+      "fromPrefix": "internal/workflowops/",
+      "toPrefix": "internal/*/adapters/outbound/",
+      "reason": "Workflow Operations is a process manager; it coordinates through commands and never reads a foreign repository (P-11, DDD-004)."
+    },
+    {
+      "fromPrefix": "internal/*/adapters/inbound/",
+      "toPrefix": "internal/*/adapters/outbound/",
+      "reason": "Inbound adapters call application ports; they never bind a repository or provider adapter directly (boundary checklist: routes must not import repositories)."
+    },
+    {
+      "fromPrefix": "internal/*/",
+      "toPrefix": "internal/platform/modelgateway/providers/",
+      "reason": "Model providers are reached only through the governed model-gateway port; no context calls a provider strategy directly (P-23, AI-001..006)."
+    }
+  ],
+  "allowedImportCycles": []
+}

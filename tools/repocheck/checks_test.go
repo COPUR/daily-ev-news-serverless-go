@@ -83,18 +83,36 @@ func TestCheckHygiene(t *testing.T) {
 func TestCheckDependencies(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	write(t, root, "go.mod", "module example.invalid/m\n\ngo 1.27.0\n\nrequire (\n\tgithub.com/aws/aws-sdk-go-v2 v1.30.0\n\tgithub.com/aws/aws-sdk-go v1.55.0\n\tgithub.com/aws/aws-sdk-go-v2/service/s3 v1.60.0 // indirect\n)\n")
-	write(t, root, "tools/repocheck/dependency-allowlist.txt", "# admitted\ngithub.com/aws/aws-sdk-go-v2 ADR-0003\n")
+	write(t, root, "go.mod", "module example.invalid/m\n\ngo 1.27.0\n\nrequire (\n\tgithub.com/aws/aws-sdk-go-v2 v1.30.0\n\tgithub.com/aws/aws-sdk-go v1.55.0\n\tgithub.com/aws/aws-sdk-go-v2/service/s3 v1.60.0 // indirect\n\tgithub.com/example/incomplete v0.1.0\n)\n")
+	write(t, root, "tools/config/dependency-inventory.json", `{"schemaVersion":1,"modules":[
+	  {"module":"github.com/aws/aws-sdk-go-v2","owner":"platform","admittedBy":"ADR-0003","usage":["internal/platform/"],"rationale":"sdk"},
+	  {"module":"github.com/example/incomplete","owner":"","admittedBy":"","usage":[],"rationale":""},
+	  {"module":"github.com/example/stale","owner":"x","admittedBy":"x","usage":["x/"],"rationale":"x"}],
+	  "forbiddenModules":[{"module":"github.com/aws/aws-sdk-go","reason":"v1"}]}`)
 	findings, err := CheckDependencies(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(findings, "\n")
-	if !strings.Contains(joined, "aws-sdk-go is a forbidden dependency") || !strings.Contains(joined, "aws-sdk-go-v2/service/s3 is not on") || strings.Contains(joined, "aws-sdk-go-v2 is not on") {
-		t.Fatalf("findings:\n%s", joined)
+	for _, want := range []string{
+		"aws-sdk-go is a forbidden dependency",
+		"aws-sdk-go-v2/service/s3 has no entry",
+		"incomplete needs owner, admittedBy, usage and rationale",
+		"stale is listed but go.mod does not require it",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in:\n%s", want, joined)
+		}
 	}
-	empty := t.TempDir()
-	if findings, err := CheckDependencies(empty); err != nil || len(findings) != 0 {
+	if strings.Contains(joined, "aws-sdk-go-v2 has no entry") {
+		t.Fatalf("admitted module flagged:\n%s", joined)
+	}
+	noInventory := t.TempDir()
+	write(t, noInventory, "go.mod", "module example.invalid/m\n\ngo 1.27.0\n\nrequire github.com/x/y v1.0.0\n")
+	if findings, _ := CheckDependencies(noInventory); len(findings) != 1 || !strings.Contains(findings[0], "has no entry") {
+		t.Fatalf("absent inventory must admit nothing: %v", findings)
+	}
+	if findings, err := CheckDependencies(t.TempDir()); err != nil || len(findings) != 0 {
 		t.Fatalf("no go.mod must be clean: %v %v", findings, err)
 	}
 }
