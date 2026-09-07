@@ -22,6 +22,23 @@ decision package; they do not authorize implementation or deployment.
 8. Open a pull request and obtain CODEOWNER approval. Direct pushes, force
    pushes, and branch deletion are not the intended workflow.
 
+Every pull request description states, in this order (development plan §3.2):
+
+1. Affected bounded context(s) and work package.
+2. Requirement, NFR and principle IDs touched.
+3. Authority implications: which writer, which scope, which epoch.
+4. Failure modes introduced or changed and the fixtures that cover them.
+5. Contract, persistence, IaC, IAM, alarm, runbook and cost impact, and every
+   new infrastructure permission, secret, model, queue or bus topic.
+6. Evidence needed for acceptance and where it will be stored.
+7. Confirmation that the narrowest relevant checks ran first, then the full
+   local verification, before the pull request was opened.
+
+Decision records go in `docs/adr/` from `docs/adr/template.md`, numbered from
+`main` after rebasing and indexed in `docs/adr/README.md`. Gate outcomes are
+recorded only in `docs/gates/`; G0 approval there is the sole act that lifts
+the pre-G0 boundary enforced by `scripts/verify_artifacts.py`.
+
 Architecture decisions that change runtime, Region, accounts, edge type,
 identity, data authority, event delivery, AI authority, recovery targets, or
 migration strategy require an ADR and the appropriate gate approval.

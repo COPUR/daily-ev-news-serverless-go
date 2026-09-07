@@ -26,8 +26,9 @@ Export date: 2026-09-01
 - The initial 29-file `docs/aws-serverless/` export: eight architecture
   documents, one diagram catalogue, ten PlantUML sources, and ten rendered SVG
   outputs. The target-native refactor below adds the ninth architecture document,
-  bringing the current package to 30 files without changing the frozen diagram
-  or current-platform evidence.
+  and the WP-0.0 consolidation below adds six more documents, bringing the
+  current package to 36 files without changing the frozen diagram or
+  current-platform evidence.
 - `docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md`.
 - Read-only current-platform evidence snapshots:
   `docs/current-platform/API_CATALOGUE.md` and
@@ -48,6 +49,22 @@ the origin application and does not claim the current platform is multi-tenant.
 The two files under `docs/current-platform/` remain byte-unchanged provenance
 snapshots. In particular, their legacy CPO “tenant” terminology denotes CPO
 execution partitioning and is translated only in target migration design.
+
+## WP-0.0 package consolidation
+
+On 2026-09-07 the six documents drafted in the project workspace after the Pool
+merge were added to `docs/aws-serverless/`: the architecture principles, the
+non-functional requirements register, the development plan, the implementation
+roadmap, the Media and Document Storage architecture (revision 2) and the
+package review log. They are target analysis, not evidence extracted from the
+origin application. Two extension documents were deliberately left out: the
+superseded Tenancy foundation pointer and the Media storage package deltas
+(revision 2); the deltas' BOM, traceability and diagram-catalogue rows remain
+to be applied under WP-0.0 (see the review log). The same change added the ADR
+directory (`docs/adr/`, records 0016–0020 as `Proposed`), the gate records
+(`docs/gates/`, G0 `Not held`), and the pre-G0 boundary and ADR checks in
+`scripts/verify_artifacts.py`. The ten frozen diagram pairs and the two
+current-platform snapshots are byte-unchanged.
 
 ## Deliberately excluded
 

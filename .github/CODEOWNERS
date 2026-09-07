@@ -7,3 +7,12 @@
 /scripts/ @COPUR
 /tools.lock.json @COPUR
 /ARTIFACT_MANIFEST.sha256 @COPUR
+/go.mod @COPUR
+/Makefile @COPUR
+/.tool-versions @COPUR
+/internal/ @COPUR
+/cmd/ @COPUR
+/test/ @COPUR
+/tools/ @COPUR
+/docs/adr/ @COPUR
+/docs/gates/ @COPUR

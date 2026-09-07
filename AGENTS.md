@@ -4,7 +4,15 @@
 
 This is an architecture-and-evidence repository for a proposed Go-native AWS
 serverless platform. It is not an implementation or deployment repository until
-Gate G0 is explicitly approved and recorded.
+Gate G0 is explicitly approved and recorded in `docs/gates/G0.md`.
+`scripts/verify_artifacts.py` enforces that boundary mechanically in two
+tiers. The code tier (Go sources, module identity, Makefile, `internal/`,
+`tools/`, `test/`, `cmd/`) is closed unless the gate record carries the
+owner's `Implementation exception: Granted` section (ADR-0021). The cloud
+tier (AWS credentials, OIDC, infrastructure templates, deployment workflows,
+credential and APK material) stays closed until the record reads
+`Status: Approved`. Code written under the exception is Proposed and has no
+authority.
 
 ## Boundaries
 
@@ -28,9 +36,12 @@ Gate G0 is explicitly approved and recorded.
 - Every behavioral boundary change needs Tenant A, Tenant B, and platform-scope
   positive/negative fixtures. A silo or new cell is Conditional on a measured
   trigger, placement/fencing ADR, reconciliation, and rollback evidence.
-- Do not add application code, AWS credentials, deployment workflows, provider
-  tokens, certificates, APK material, production payloads, or live runtime data
-  before Gate G0.
+- Do not add AWS credentials, deployment workflows, provider tokens,
+  certificates, APK material, production payloads, or live runtime data before
+  Gate G0. Application code is permitted only within the scope of the owner's
+  recorded implementation exception in `docs/gates/G0.md`; it must pass
+  `make verify` (format, vet, unit and race tests, `archcheck`, `repocheck`,
+  tidy, coverage, fuzz, tenant-isolation, Arm64 cross-compile, docs).
 - Do not add a generic agent runtime, MCP server, autonomous infrastructure
   mutation, or direct model-provider integration without an approved ADR and
   product requirement.
@@ -49,6 +60,40 @@ Gate G0 is explicitly approved and recorded.
 - Legacy CPO `tenantId` and `/pipeline/tenants/run` describe CPO execution
   partitioning, not SaaS tenancy. Target architecture calls this a CPO execution
   shard and never maps it to `TenantId`.
+
+## Working rules
+
+- Read `AGENTS.md`, the [architecture principles](docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md)
+  (cite `P-nn`), the accepted ADRs in `docs/adr/` and the affected package
+  document before changing anything; a change that conflicts with a principle
+  needs an ADR or a principle amendment in the same pull request.
+- One pull request is one reviewable change to the smallest coherent set of
+  source documents; it never spans two bounded contexts' authority.
+- Thresholds, limits and numeric targets are written down before the
+  measurement that uses them (P-04); a number chosen after results are visible
+  voids the evidence.
+- Allocate requirement, BOM, DIA and ADR identifiers from `main` after
+  rebasing; never reuse or renumber an allocated identifier.
+- When a defect or review finding repeats, add a check, fixture or guide rather
+  than a reminder (repeated-failure rule).
+- Report progress as gate evidence accepted, never as percentage complete or
+  calendar burn-down.
+
+## Change checklist
+
+Before opening a pull request, confirm each item in the description:
+
+1. Affected bounded context(s), work package and requirement/NFR/principle IDs.
+2. Authority implications: writer, scope, epoch; tenant/platform scope stated.
+3. Failure modes introduced or changed, and the Tenant A / Tenant B / platform
+   positive and negative fixtures that will cover them.
+4. Contract, persistence, IaC, IAM, alarm, runbook and cost impact; every new
+   permission, secret, model, queue or bus topic named explicitly.
+5. Evidence needed for acceptance and where it will be stored.
+6. `python3 scripts/verify_artifacts.py` passes and the manifest was
+   regenerated last; the rendered-output freeze was not touched.
+7. No credential, token, certificate, APK material, production record or
+   unredacted model payload is included.
 
 ## Artifact changes
 

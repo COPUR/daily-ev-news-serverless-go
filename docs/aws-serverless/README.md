@@ -2,7 +2,7 @@
 
 Status: Proposed target architecture; no production cutover is authorized
 
-Last reviewed: 2026-09-01
+Last reviewed: 2026-09-07
 
 This package defines the decision-ready blueprint for a separate Go-native AWS
 serverless repository. It is not implementation-ready until Gate G0 resolves the
@@ -24,10 +24,18 @@ project plan.
 | [Security, reliability, and operations](SECURITY_RELIABILITY_OPERATIONS.md) | Threat controls, failure behavior, SLOs, alarms, backup, restore, incident, and cost guardrails |
 | [Implementation project plan](IMPLEMENTATION_PROJECT_PLAN.md) | Work breakdown, sequencing, dependencies, roles, risks, migration, acceptance, and exit gates |
 | [Requirements traceability](REQUIREMENTS_TRACEABILITY.md) | Objective-to-artifact and requirement-to-verification coverage |
+| [Architecture principles](ARCHITECTURE_PRINCIPLES.md) | Principle set P-01..P-32 with rationale, reviewer implications, verification mapping and rejected anti-patterns |
+| [Non-functional requirements](NON_FUNCTIONAL_REQUIREMENTS.md) | Quality-attribute register (NFR-<AREA>-nnn), thresholds to record before measurement, and the NFR-to-gate matrix |
+| [Development plan](DEVELOPMENT_PLAN.md) | Repository and module plan, branching and review, environments and promotion, test strategy, quality gates, Go-on-Lambda coding standards, definitions of ready and done |
+| [Implementation roadmap](IMPLEMENTATION_ROADMAP.md) | Reconciliation of the extension documents against the Pool baseline, critical path and overlaps, M7A, decision register, gate evidence summary and the start-now backlog |
+| [Media and Document Storage architecture](MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md) | Proposed tenant-scoped Media and Documents context (revision 2): storage models, credential design, upload and validation flows, correlation, Viewer and Manager, activation plan |
+| [Package review log](PACKAGE_REVIEW_LOG.md) | Running record of package reviews and refactors with findings, actions and open items |
 | [Diagram catalogue](diagrams/README.md) | Frozen pre-Pool PlantUML/SVG provenance baseline and explicit historical-view limitations; current narrative architecture controls |
 
 The existing [Go repository decision plan](../GO_AWS_SERVERLESS_REPOSITORY_PLAN.md)
-remains the decision frame and feasibility gate. This repository records the
+remains the decision frame and feasibility gate. Decision records live in
+[docs/adr](../adr/README.md) and gate evidence records in
+[docs/gates](../gates/README.md); G0 is [not held](../gates/G0.md). This repository records the
 pre-G0 solution package only; adding implementation scaffolding or provisioning
 AWS still requires Gate G0 approval.
 

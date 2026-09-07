@@ -11,7 +11,7 @@ Last reviewed: 2026-09-01
 | Product label | Daily EV News | Human-facing prose |
 | Repository slug | `daily-ev-news-serverless-go` | Lower-kebab-case; product, deployment style, language |
 | GitHub repository | `COPUR/daily-ev-news-serverless-go` | Private by default; `main` is the protected default branch |
-| Go module | Undecided until Gate G0 | Do not reserve or publish a module identity prematurely |
+| Go module | `github.com/COPUR/daily-ev-news-serverless-go` | Recorded by ADR-0021 under the owner's pre-G0 implementation exception; private, never published to a proxy or index |
 | Lambda runtime | `provided.al2023` | Do not call it “Amazon runtime 2023” |
 | Target | `linux/arm64` | Use `arm64` in AWS configuration |
 | Lambda ZIP executable | `bootstrap` | Static with `CGO_ENABLED=0` unless an ADR permits otherwise |

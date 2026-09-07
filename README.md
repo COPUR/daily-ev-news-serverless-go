@@ -1,8 +1,9 @@
 # Daily EV News — Go/AWS Serverless Architecture
 
-> **Status:** Pre-G0 architecture baseline. No application implementation,
-> AWS provisioning, production deployment, data migration, or authority cutover
-> is authorized by this repository.
+> **Status:** Pre-G0 architecture baseline with an owner-recorded
+> implementation exception (ADR-0021) covering the shared kernel and
+> repository tools only. No AWS provisioning, production deployment, data
+> migration, or authority cutover is authorized by this repository.
 
 Canonical repository: `COPUR/daily-ev-news-serverless-go`
 
@@ -24,6 +25,13 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Go repository decision plan](docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md)
 - [Implementation project plan](docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md)
 - [Requirements traceability](docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md)
+- [Architecture principles](docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md)
+- [Non-functional requirements](docs/aws-serverless/NON_FUNCTIONAL_REQUIREMENTS.md)
+- [Development plan](docs/aws-serverless/DEVELOPMENT_PLAN.md)
+- [Implementation roadmap](docs/aws-serverless/IMPLEMENTATION_ROADMAP.md)
+- [Media and Document Storage architecture](docs/aws-serverless/MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md)
+- [Architecture decision records](docs/adr/README.md)
+- [Gate records](docs/gates/README.md) (G0 is not held)
 - [Naming and guardrails](docs/NAMING_AND_GUARDRAILS.md)
 - [Source provenance](docs/SOURCE_PROVENANCE.md)
 - [Current API catalogue snapshot](docs/current-platform/API_CATALOGUE.md)
@@ -61,6 +69,21 @@ then verify again:
 ```sh
 python3 scripts/verify_artifacts.py --write-manifest
 python3 scripts/verify_artifacts.py
+```
+
+The verifier also enforces the pre-G0 boundary in two tiers. Code (Go
+sources, `go.mod`, Makefile, `internal/`, `tools/`, `test/`, `cmd/`) is
+permitted only under the owner's recorded implementation exception in
+`docs/gates/G0.md` (ADR-0021). Cloud material (SAM/CloudFormation/Terraform
+templates, deployment workflows, AWS credential actions, OIDC, credential or
+APK files) fails verification until that record reads `Approved`. Every
+record under `docs/adr/` is checked for a valid status, date, template
+sections and index row.
+
+Code verification (no cloud credentials needed):
+
+```sh
+make verify
 ```
 
 The CI workflow uses read-only GitHub permissions, an exact commit pin for every
