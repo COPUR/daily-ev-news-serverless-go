@@ -1,0 +1,46 @@
+{
+  "id": 4242,
+  "title": "Example Charge — Sultanahmet",
+  "address": "Binbirdirek Mh., Fatih, İstanbul",
+  "lat": 41.0082376,
+  "lng": 28.9783589,
+  "phone": "+90 850 000 00 00",
+  "reservationUrl": "https://reservations.example/stations/4242",
+  "reportUrl": "javascript:alert(1)",
+  "sockets": [
+    {
+      "id": 1,
+      "subType": "DC_CCS",
+      "power": 180,
+      "prices": [
+        { "price": 8.4567, "startTime": "2026-09-07T00:00:00+03:00", "endTime": "2026-09-08T00:00:00+03:00" }
+      ],
+      "availability": [
+        { "status": "FREE", "startTime": "2026-09-07 00:00:00", "endTime": "2026-09-08 00:00:00" }
+      ]
+    },
+    {
+      "id": 2,
+      "subType": "AC_TYPE2",
+      "power": 22.0,
+      "prices": [
+        { "price": 6.25, "startTime": "2026-09-07T00:00:00Z", "endTime": "2026-09-08T00:00:00Z" }
+      ],
+      "availability": [
+        { "status": "IN_USE", "startTime": "2026-09-07T00:00:00Z", "endTime": "2026-09-08T00:00:00Z" }
+      ],
+      "futureField": { "ignored": true }
+    },
+    {
+      "id": 3,
+      "subType": "DC_CHADEMO",
+      "power": 49.9996,
+      "prices": [],
+      "availability": []
+    }
+  ],
+  "paymentTypes": [ { "name": "Credit card" }, { "name": "Mobile app" } ],
+  "brand": "Example Charge",
+  "green": "Evet",
+  "smart": "0"
+}
