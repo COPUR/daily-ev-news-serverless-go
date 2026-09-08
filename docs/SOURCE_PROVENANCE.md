@@ -27,7 +27,7 @@ Export date: 2026-09-01
   documents, one diagram catalogue, ten PlantUML sources, and ten rendered SVG
   outputs. The target-native refactor below adds the ninth architecture document,
   and the WP-0.0 consolidation below adds six more documents, bringing the
-  current package to 36 files without changing the frozen diagram or
+  current package to 37 files without changing the frozen diagram or
   current-platform evidence.
 - `docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md`.
 - Read-only current-platform evidence snapshots:
@@ -65,6 +65,15 @@ directory (`docs/adr/`, records 0016–0020 as `Proposed`), the gate records
 (`docs/gates/`, G0 `Not held`), and the pre-G0 boundary and ADR checks in
 `scripts/verify_artifacts.py`. The ten frozen diagram pairs and the two
 current-platform snapshots are byte-unchanged.
+
+## Tenant access implementation plan
+
+On 2026-09-08 the tenant access implementation plan was added to
+`docs/aws-serverless/` (37 files). Its input is the current-platform API
+catalogue evidence generated the same day from `COPUR/daily-ev-news-agent` at
+`07fc717`; only route paths, scope names, topic names, collection names and
+configuration keys were used, never values. The two frozen current-platform
+snapshots are unchanged.
 
 ## Deliberately excluded
 

@@ -30,6 +30,7 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Development plan](docs/aws-serverless/DEVELOPMENT_PLAN.md)
 - [Implementation roadmap](docs/aws-serverless/IMPLEMENTATION_ROADMAP.md)
 - [Media and Document Storage architecture](docs/aws-serverless/MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md)
+- [Tenant access implementation plan](docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
 - [Architecture decision records](docs/adr/README.md)
 - [Gate records](docs/gates/README.md) (G0 is not held)
 - [Naming and guardrails](docs/NAMING_AND_GUARDRAILS.md)

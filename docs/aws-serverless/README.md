@@ -30,6 +30,7 @@ project plan.
 | [Implementation roadmap](IMPLEMENTATION_ROADMAP.md) | Reconciliation of the extension documents against the Pool baseline, critical path and overlaps, M7A, decision register, gate evidence summary and the start-now backlog |
 | [Media and Document Storage architecture](MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md) | Proposed tenant-scoped Media and Documents context (revision 2): storage models, credential design, upload and validation flows, correlation, Viewer and Manager, activation plan |
 | [Package review log](PACKAGE_REVIEW_LOG.md) | Running record of package reviews and refactors with findings, actions and open items |
+| [Tenant access implementation plan](TENANT_ACCESS_IMPLEMENTATION_PLAN.md) | Route-to-operation matrix for every current capability by target access class (tenant-member, platform reference, platform administration, bootstrap, system, public), grant register and slice sequence |
 | [Diagram catalogue](diagrams/README.md) | Frozen pre-Pool PlantUML/SVG provenance baseline and explicit historical-view limitations; current narrative architecture controls |
 
 The existing [Go repository decision plan](../GO_AWS_SERVERLESS_REPOSITORY_PLAN.md)
