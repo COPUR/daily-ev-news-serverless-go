@@ -441,8 +441,7 @@ def render_markdown() -> str:
     w("| F-7 | The OAuth callback must be a browser redirect, but FN-API-04 describes the callback command as returning `202` plus status | BOM §3.1 | Catalogue: `303` to the dashboard status page carrying only `attemptId`; the `202` semantics live in the status resource |")
     w("| F-8 | No target operation existed for scheduler jobs, scraper proposals, preflight, run history, article variants, clusters, dedup runs, daily posts, stats, newsletter build/refine/rollback, CPO alerts, catalog reads, X connection lifecycle | Current catalogue vs Domain §6 | Added as `NEW` rows for WP-0.1 to accept, re-route or retire |")
     w("| F-9 | Scope of pipeline schedules (tenant vs platform) is undecided under Pool | Current `/scheduler/jobs`; Pool §4 | Catalogue places them tenant-scoped under `run-schedules.*`; WP-0.1 confirms |")
-    w("")
-    return "\n".join(L) + "\n"
+    return "\n".join(L).rstrip("\n") + "\n"
 
 
 # ------------------------------------------------------------------ openapi
