@@ -187,3 +187,16 @@ Inputs: `daily-ev-news-agent/nodejs/config/{ddd-hex-guardrails, boundary-checkli
 | D-4 | ADR-0021 §6, the `ev-scope-first-go` skill, `AGENTS.md` and `README.md` updated to the inventory and the seven-skill set | — |
 
 Not carried over and why: ArchUnit/SonarQube/Checkstyle (replaced by `archcheck`, `repocheck` and the Go toolchain); JPA entity/mapper examples (the Go equivalent is the persistence-record-plus-mapper rule already in the development plan §7.3); PCI/SOX/GDPR sections (out of scope for this package; NFR-CMP rows govern privacy); the CPO enablement data itself (it is current-platform configuration and enters the target only through WP-0.1 capability disposition and `PlatformSourceDefinition` fixtures).
+
+## 2026-09-08 — Tenant access implementation plan
+
+Input: the current-platform API catalogue artifact (13 contexts, 129 REST
+endpoints, 11 MCP tools, 16 topics, 48 collections, 3 schedules, two
+authentication modes) and the owner's request to plan business functionality
+per tenant access.
+
+| # | Action | Result |
+| --- | --- | --- |
+| E-1 | Added `TENANT_ACCESS_IMPLEMENTATION_PLAN.md`: six target access classes (tenant-member, platform reference read, platform administration, bootstrap, system principal, unauthenticated bounded), the tenant onboarding order, a route-to-operation matrix covering every catalogued surface with disposition, operation, class, grant and work package, a grant register seeding WP-0.3, a slice sequence by access class aligned to G1–G8, and the retire/defer/companion/retain summary | Seeds the WP-0.1 disposition report; no route omitted |
+| E-2 | Grant grammar decision proposed: colon grammar from the API operation BOM is canonical; Media dot names and the `content.read` fixture are to be normalised in WP-0.3 and recorded in ADR-0006 | Open item 4 of the Slack decision register now has a proposal |
+| E-3 | Shared-kernel additions landed for the next code slice: opaque id grammar and generators, `ContentHash`, `Correlation`; versioned `contracts/events` and `contracts/commands` with strict decoding, size bounds and a golden test | Business-context code (Acquisition, Content) is the next slice under ADR-0021 |
