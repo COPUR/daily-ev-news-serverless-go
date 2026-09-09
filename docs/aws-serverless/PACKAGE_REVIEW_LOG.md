@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-07
+Last reviewed: 2026-09-09
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -187,3 +187,52 @@ Inputs: `daily-ev-news-agent/nodejs/config/{ddd-hex-guardrails, boundary-checkli
 | D-4 | ADR-0021 §6, the `ev-scope-first-go` skill, `AGENTS.md` and `README.md` updated to the inventory and the seven-skill set | — |
 
 Not carried over and why: ArchUnit/SonarQube/Checkstyle (replaced by `archcheck`, `repocheck` and the Go toolchain); JPA entity/mapper examples (the Go equivalent is the persistence-record-plus-mapper rule already in the development plan §7.3); PCI/SOX/GDPR sections (out of scope for this package; NFR-CMP rows govern privacy); the CPO enablement data itself (it is current-platform configuration and enters the target only through WP-0.1 capability disposition and `PlatformSourceDefinition` fixtures).
+
+## 2026-09-09 — Business, DDD and architecture skillset for multi-agent sessions
+
+Input: the owner's directorate design study (six "directorate" briefs in
+Turkish and English, the FRD with its five-context API catalogue, and two
+multi-tenant guardrail notes), with a request to analyse the business, DDD
+and software-architecture knowledge in it and publish it as skills that
+several agents can learn from. Rule applied: the study's *domain* thinking
+is carried over; its stack mechanics are superseded by the Pool baseline and
+the difference is written down rather than silently dropped.
+
+### Findings
+
+| # | Finding | Action |
+| --- | --- | --- |
+| G-1 | The existing seven-skill set is entirely technical and governance-focused; nothing carried the business domain, so every session re-derived "what is this context for" from the architecture documents | Added `ev-newsroom-domain-map` with a reference file per bounded context (acquisition, editorial, media, distribution, community-ai, tenant-identity) |
+| G-2 | The study classifies news gathering as Supporting where the target calls it Core, and media storage as Generic where the Media architecture §4.1 calls it Core with a stated reason. Both are genuine strategic disagreements, not errors | Recorded in the skill with the reasoning on both sides; used as the worked example that a subdomain role is an investment decision, revisited when the business changes |
+| G-3 | The study derives tenant identity from an `X-Tenant-Id` header injected at the gateway, uses PostgreSQL RLS, and has callers compose `s3://bucket/{tenant_id}/{asset_id}` keys. All three conflict with P-06/P-07 and the object-owning-context pattern | A supersession table in `ev-newsroom-domain-map` names each one, what this platform does instead, and why the difference matters; agents correct these on sight |
+| G-4 | Two capabilities in the study have no context in the target: 24/7 live and synthetic broadcast, and reader community with grounded AI replies | Documented as proposals with the aggregates and open decisions each would need, and an explicit instruction not to grow them inside Publishing or Content. Both are ADR-shaped questions; the RAG one carries a silent cross-tenant disclosure risk that a metadata filter does not close |
+| G-5 | No skill covered how a boundary is *derived* — `ev-hexagonal-boundaries` enforces one that already exists and `ev-architecture-audit` finds ones that rotted | Added `ev-ddd-context-design`: the language test, subdomain classification, context-map relationships, aggregate sizing and eight failure modes |
+| G-6 | Several sessions and subagent fleets now work this repository at once, with no written protocol; the collision points (shared kernel, contracts, identifier allocation from `main`, the artifact manifest) are real and were being discovered at merge time | Added `ev-multi-agent-ownership`: partition by context, contract-first handoff, the four serialization points and their ordering, and when not to parallelise |
+| G-7 | A first draft of `ev-newsroom-domain-map` classified Media and Documents as Supporting, contradicting `MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md` §4.1 | Caught by the skill's own test run (eval 1) before publication and corrected to Core with the document's stated reason; recorded here because the failure mode — a skill that quietly disagrees with the document it points at — is the main risk this skill format carries |
+
+### Verification performed
+
+Each skill was exercised on one realistic prompt by a subagent that had the
+skill, against a baseline subagent working from a copy of the repository
+with the three new skills removed. Assertions were graded mechanically:
+with-skill 22/22, baseline 21/22 — near parity, because the package
+documents are thorough enough that a capable agent finds most of this by
+reading. The measurable difference is cost: 148k versus 187k tokens
+(−21%) and 500 s versus 654 s (−24%) mean per task, plus consistency, since
+the skill does not depend on the agent choosing to search well. The first
+baseline run was discarded: it had read the new skills out of the working
+tree, which is why the clean copy exists. Results and the review viewer are
+in the session workspace, not the repository.
+
+`python3 scripts/verify_artifacts.py` passes after `--write-manifest`; the
+rendered SVGs and current-platform snapshots are byte-unchanged; no Go, tool
+or workflow file was touched.
+
+### Open items for the owners
+
+7. Decide whether live broadcast and the reader-community/RAG capability
+   enter the roadmap at all. Both need a bounded-context ADR before code,
+   and the community one needs an entitlement, retention and erasure story
+   because reader traffic and token spend are unbounded by nature.
+8. Reconcile the Media subdomain role across documents if Supporting was
+   ever intended; §4.1 says Core and the skills now follow it.

@@ -63,8 +63,9 @@ authority.
 
 ## Skills
 
-Seven project skills under `.claude/skills/` carry these rules into every
-Claude Code session: `ev-architecture-principles` (P-01..P-32 applied to
+Ten project skills under `.claude/skills/` carry these rules into every
+Claude Code session. Seven are technical and governance skills:
+`ev-architecture-principles` (P-01..P-32 applied to
 design and review), `ev-scope-first-go` (Go-on-Lambda and scope-first coding
 standards, fixtures, `make verify`), `ev-change-governance` (pre-G0 boundary,
 ADRs, gates, naming, pull-request sequence), `ev-dependency-admission`
@@ -73,7 +74,18 @@ ADRs, gates, naming, pull-request sequence), `ev-dependency-admission`
 prohibitions in `tools/config/architecture-boundaries.json`),
 `ev-architecture-audit` (drift audit procedure and report) and
 `ev-source-policy-acquisition` (compliance-first connectors and enablement
-records). They point at the authoritative documents rather than restating
+records).
+
+Three carry the business and design knowledge those rules serve:
+`ev-newsroom-domain-map` (what each bounded context is for, its ubiquitous
+language and aggregates, and which context owns a given fact, with a
+reference file per context), `ev-ddd-context-design` (how a boundary is
+derived, classified and validated before code exists) and
+`ev-multi-agent-ownership` (how several agents or sessions divide work along
+context boundaries without colliding on the shared kernel, contracts,
+identifier allocation or the manifest).
+
+They point at the authoritative documents rather than restating
 them; a rule change is made in the document first and the skill second.
 
 ## Working rules
