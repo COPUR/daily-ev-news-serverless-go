@@ -37,6 +37,8 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Source provenance](docs/SOURCE_PROVENANCE.md)
 - [Current API catalogue snapshot](docs/current-platform/API_CATALOGUE.md)
 - [Current data-ownership snapshot](docs/current-platform/CURRENT_DOMAIN_DATA_OWNERSHIP.md)
+- [Current API inventory by bounded context](docs/current-platform/API_CATALOGUE_BY_BOUNDED_CONTEXT.md)
+- [Route-to-operation disposition (WP-0.1)](docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md)
 
 PlantUML source under `docs/aws-serverless/diagrams/` is authoritative for each
 frozen source/render pair. Those pre-tenancy diagrams are historical context;
