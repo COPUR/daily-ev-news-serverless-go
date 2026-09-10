@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-07
+Last reviewed: 2026-09-10
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -187,3 +187,46 @@ Inputs: `daily-ev-news-agent/nodejs/config/{ddd-hex-guardrails, boundary-checkli
 | D-4 | ADR-0021 §6, the `ev-scope-first-go` skill, `AGENTS.md` and `README.md` updated to the inventory and the seven-skill set | — |
 
 Not carried over and why: ArchUnit/SonarQube/Checkstyle (replaced by `archcheck`, `repocheck` and the Go toolchain); JPA entity/mapper examples (the Go equivalent is the persistence-record-plus-mapper rule already in the development plan §7.3); PCI/SOX/GDPR sections (out of scope for this package; NFR-CMP rows govern privacy); the CPO enablement data itself (it is current-platform configuration and enters the target only through WP-0.1 capability disposition and `PlatformSourceDefinition` fixtures).
+
+## 2026-09-10 — API inventory rework: reconciling two parallel inventories
+
+Input: the owner's request to rework the current API inventory, assess it and
+plan the refactor and migration. Rule applied: the work had already been done
+twice, on two unmerged branches, so the pass reconciles them rather than
+producing a third answer; where the two disagree, the artefact with the
+executable generator wins the naming and the artefact with the fresher evidence
+wins the facts.
+
+### Findings
+
+| # | Class | Finding | Action |
+| --- | --- | --- | --- |
+| H-1 | process | The API contract diverged into two inventories — `docs/api/API_CATALOGUE.md` (pull request #5, 139 operations, OpenAPI skeleton and generator) and `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` (pull request #7) — because both were cut from `03e24def` with no serialization point. 69 of 129 endpoints are catalogued differently; 43 substantively | Conflict register with a resolution per endpoint; a contract-lands-alone rule proposed for the rest of the programme |
+| H-2 | evidence | Pull request #5's disposition covers 123 of the 129 current endpoints. Six are absent because its frozen snapshot was reviewed twelve days earlier: the four `/pipeline/operations/*` governed-operator-command routes, `GET /ready` and `GET /metrics` | Recorded as class D with target operations; `runs.prepare`'s digest-bound confirmation phrase is named as the thing that must not be lost |
+| H-3 | evidence | Pull request #7's "47 missing operation families" is stale; pull request #5 had allocated 67 new operations a day earlier under different names | Precedence rule recorded so WP-0.1 does not allocate against the stale list |
+| H-4 | authority | Seven endpoints are assigned to different owning contexts by the two documents, and `POST /newsletter/{id}/manual-posted` is owned by two at once — it moves a newsletter lifecycle *and* records an irreversible external effect | Resolutions recorded; the ADR amendment for unowned surfaces grows from five to twelve |
+| H-5 | shape | Four CPO reads are mapped to operations about a different aggregate: reviews read as operators, results read as comparisons, EPDK brands collapsed into the local CPO registry. Each loses the provenance an anti-corruption facade exists to keep | Resolved to separate operations |
+| H-6 | authority | No closed grant registry exists in either document; more than forty distinct grants live inline, in two spellings | Registry proposed as data with a `repocheck` rule (repeated-failure rule: a check, not a reminder) |
+| H-7 | shape | Roughly fifty read operations land on one `query-api` across eleven contexts. The fence is written correctly but is not checkable without a projection owner per read, and evidence reads are not distinguished from projection reads | Projection-owner column proposed for the generator inventory |
+| H-8 | evidence | No client-to-route usage map exists, so no retirement has a caller check and no cutover cohort has a blast radius; and 46 of 129 endpoints move from `baseline` to a named read grant with no work package owning the client and identity-provider change | Both recorded as refactor items with owners; the scope migration blocks G3 |
+
+### Verification performed
+
+Class totals reconcile to 129 endpoints (22 disposition conflicts, 7 ownership,
+8 semantic, 6 absent, 26 naming, 60 in agreement); every conflict identifier
+K-01..K-43 resolves; every Markdown table is well formed; the reconstruction of
+`main`'s review log used for this branch hashes byte-exactly to the manifest
+entry. `python3 scripts/verify_artifacts.py` passes after `--write-manifest`;
+no `.puml` or rendered SVG path is touched and the current-platform snapshots
+are byte-unchanged; no Go, tool or workflow file changed.
+
+### Open items for the owners
+
+9. Answer the twelve judgement calls in the conflict register; four of them are
+   context-ownership decisions and belong in the ADR amendment with the five
+   already recorded.
+10. Confirm the merge order: #7, then #6 and #8, then this reconciliation, then
+    #5 last with the resolutions applied. Merging the contract first puts the
+    divergence on `main`.
+11. Own the client scope migration. It is the only item here that blocks a
+    gate — G3, the first tenant-facing read — and has no work package.
