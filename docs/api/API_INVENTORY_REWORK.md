@@ -6,7 +6,8 @@ deliberately short life — once its resolutions are applied to the target
 catalogue and its generator inventory, this document becomes the review record
 for that change
 
-Last reviewed: 2026-09-10
+Last reviewed: 2026-09-10 (revision 2: bound to the requirement register,
+per-operation obligations added in section 6A, internal counts reconciled)
 
 ## 1. What this document is, and why it is not a third catalogue
 
@@ -27,6 +28,12 @@ requests are open against the same base commit.
 | **C** — current inventory | `docs/current-platform/API_CATALOGUE_BY_BOUNDED_CONTEXT.md`, pull request #7 | 2026-09-08, `daily-ev-news-agent` @ `07fc717` | 129 REST endpoints, 6 listeners, 11 MCP tools, 16 topics, 48 collections, 3 jobs, 30 adapters, re-cut by owning context |
 | **D** — disposition | `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md`, pull request #7 | 2026-09-09 | Disposition for all **129**, 17 findings (A-1..A-17), 47 claimed BOM gaps, refactor items RF-1..RF-9, migration waves W-0..W-8 |
 | **S** — frozen snapshot | `docs/current-platform/API_CATALOGUE.md`, on `main`, SHA-pinned by the verifier | 2026-08-27 | The route-level snapshot **T** was built from |
+
+Companion documents produced with this revision:
+`docs/architecture/C4_AND_SEQUENCE_VIEWS.md` (DIA-040..052, source-only views
+of the operations described here) and
+`docs/architecture/DEVELOPMENT_SPRINTS_AND_SQUADS.md` (who does the work in
+section 7 and in what order).
 
 Precedence is unchanged: `POOL_MULTI_TENANT_ARCHITECTURE.md` (identity, scope,
 admission) and `DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` (operation BOM,
@@ -135,9 +142,9 @@ Neither wins outright. The rule that settles it cleanly:
   name that will drift.
 - **C**/**D** own the current-platform facts: the endpoint set, the effect
   column, the security posture and the boundary violations. **T**'s snapshot is
-  eleven days older and provably incomplete.
+  twelve days older and provably incomplete.
 
-Applying the rule mechanically resolves all 25 class-E naming conflicts (adopt
+Applying the rule mechanically resolves all 26 class-E naming conflicts (adopt
 **T**'s name) and all 6 class-D absences (add them to **T** from **D**'s rows).
 Classes A, B and C need judgement, and section 5 separates the clerical ones
 from the ones that are genuinely the owners'.
@@ -202,7 +209,7 @@ router the route currently sits in.
 | K-42 | `GET /ready` | Add as `health.ready` — status-only, 200/503, no dependency detail. `health.get` is liveness and does not answer readiness; a load balancer and a deployment gate need the second one |
 | K-43 | `GET /metrics` | Retire. CloudWatch and OTel replace the scrape endpoint; both documents agree on the substance, **T** simply has no row |
 
-### 5.5 Class E — name only (25 endpoints)
+### 5.5 Class E — name only (26 endpoints)
 
 Adopt **T**'s name in every case, per section 4. The mapping to retire from
 **D**'s prose:
@@ -240,11 +247,71 @@ them.
 | # | Gap | Why it matters | Owner |
 | --- | --- | --- | --- |
 | M-1 | **No client-to-route usage map.** Neither document records which client — bundled dashboard, decoupled SPA, Codex MCP servers, Prometheus, the in-process scheduler, CLI scripts — calls which route | 22–32 retirements and at least one edge alias need a caller check *before* the switch, not after. Without it, M8 cannot compute a per-cohort blast radius and every retirement is a guess | WP-0.1 |
-| M-2 | **No client scope migration.** Today the SPA requests `OAUTH2_REQUIRED_SCOPES_CSV` (`openid`, `profile`, `email`) and gets `baseline` on every read. In the target every read carries a named grant, so 46 of 129 endpoints change auth class | The identity-provider client configuration and the SPA's token request both change; nothing schedules that work, and it blocks the first tenant-facing read at G3 | WP-0.1, ADR-0006 |
+| M-2 | **No client scope migration** (NFR-SEC-001, NFR-TEN-004). Today the SPA requests `OAUTH2_REQUIRED_SCOPES_CSV` (`openid`, `profile`, `email`) and gets `baseline` on every read. In the target every read carries a named grant, so 46 of 129 endpoints change auth class | The identity-provider client configuration and the SPA's token request both change; nothing schedules that work, and it blocks the first tenant-facing read at G3 | WP-0.1, ADR-0006 |
 | M-3 | **No closed grant registry.** The reconciled contract needs more than forty distinct named grants across sixteen families. They are currently spelled inline in two documents, in two spellings (finding F-2 in **T**: colon versus dot form) | A grant set that lives only in prose grows silently, which is how `pipeline:operate` came to cover `/system/logs/*`. One enumerated registry plus a `repocheck` rule is the fix, per the repeated-failure rule | WP-0.3, WP-1.3 |
 | M-4 | **The read model has no per-operation projection owner.** After the rework, roughly fifty read operations are served by one `query-api` (FN-API-01) across eleven contexts | One deployable reading eleven contexts' data is the "shared database boundary" failure mode unless each read has a named projection with an owning context that writes it. **T** already fences this correctly (FN-API-01 reads only the read model and prebuilt safe views, and authoritative reads stay on the owning command API) — what is missing is the projection-per-operation list that makes the fence checkable | WP-1.3 |
 | M-5 | **Evidence reads are not distinguished from projection reads.** Run traces, dedup runs, CPO reviews, proposals and newsletter versions are immutable evidence owned by the producing context; copying them into a shared projection duplicates the authority | Decide per operation: served from the read model, or from the owning context's own read adapter. **T** marks a few (`runs.get`, `catalog.imports.get`, upload status); the rest are unmarked | WP-1.3 |
 | M-6 | **The 128 versus 129 discrepancy is unexplained in the frozen snapshot.** **S** is SHA-pinned by `scripts/verify_artifacts.py`, so it cannot be corrected in place | The six missing endpoints (class D) must be recorded as a dated addendum rather than an edit, or the verifier's frozen-snapshot check fails | WP-0.1 |
+
+## 6A. What every ported operation acquires
+
+The conflict register answers *where does this route go*. It does not answer
+*what does porting it cost*, and that omission makes the work invisible in
+every estimate built from it. Ninety-nine operations do not simply move; each
+one acquires the obligations below, and none of the three documents states them
+per operation.
+
+### 6A.1 Tenancy obligations
+
+| Obligation | Applies to | Requirement |
+| --- | --- | --- |
+| Derive `TenantContext` from a verified admission decision before any repository or provider call; a path tenant value is a consistency assertion only | Every tenant-member operation | NFR-SEC-001, P-07 |
+| Carry an explicit `DataScope` on the key, GSI partition, object key, cache key, event, idempotency claim, usage record and model task | Every operation that touches data | NFR-TEN-003 |
+| Ship paired Tenant A / Tenant B / Platform positive and negative fixtures that fail when the scope is removed | Every behavioural boundary | NFR-TEN-001, SLO-ISO-01 |
+| Reserve usage before any capability or budgeted work, and settle or expire it | Every command that spends | NFR-TEN-005 |
+| Block new commands within the staleness window after a membership removal, suspension or entitlement reduction | Every operation behind admission | NFR-TEN-004 |
+| Preserve evidence under suspension; register a holding before any copy exists | Every store an operation writes | NFR-TEN-006, P-10 |
+
+Two consequences worth pricing. **The 46 endpoints moving from `baseline` to a
+named read grant (M-2) each need a grant, a client-scope change and an IDOR
+fixture** — that is three artefacts per endpoint, not a configuration edit. And
+`platform.*` operations acquire more, not less: an explicit target resolved
+through Tenant Management, a required reason, MFA and TTL policy, and an
+immutable audit record naming actor, target scope and reason
+(NFR-SEC-012, NFR-SEC-014).
+
+### 6A.2 Data-design obligations
+
+| Obligation | Applies to | Requirement |
+| --- | --- | --- |
+| A named query with a fixture, selectivity and skew estimate **before** the key or GSI exists | Every read | P-16 |
+| A scope-qualified idempotency identity with the canonical request hash; a replay returns the original outcome | Every create | NFR-DAT-003 |
+| An expected version on every change; a strong reload before a command decides | Every mutation | NFR-DAT-001 |
+| Aggregate state and outbox intent in one transaction; a durable inbox claim committed with every consumer effect | Every operation that emits or consumes | NFR-DAT-002 |
+| Item, transaction, payload and envelope sizes inside the internal budgets | Every operation | NFR-CAP-001 |
+| A named projection with an owning context, or `authoritative` plus the owning command API | Every read served by `query-api` | M-4, M-5 |
+| A receipt before the effect, ordered per connection, with `uncertain` as an outcome rather than a retry | Every irreversible external effect | NFR-SEC-013, SLO-PUB-01 |
+
+The `→202` reshapes in **D** are the visible half of this. The invisible half
+is that an accepted command needs a durable intent committed **before** the
+queue send, a status resource a caller can poll, and a worker that claims each
+unit — three components where the current route had one handler.
+
+### 6A.3 What the requirement register cannot currently verify
+
+Two of the reconciled contract's own rules have no requirement to cite, which
+matters because W-0's new "one contract" criterion is meant to be checkable:
+
+- **No requirement bounds page size.** The API conventions specify `limit`
+  1–100 and an opaque signed cursor, but nothing in the register makes an
+  unbounded list a violation.
+- **No requirement is named "route coverage."** `NFR-MNT-003` requires every
+  API to map to a BOM ID, IaC unit and requirement, enforced by `tracecheck` —
+  that is traceability, not enumeration. The `repocheck` route-coverage rule in
+  RW-4 therefore enforces a rule that no requirement states.
+
+Both belong in WP-0.3 as new rows rather than being cited from the register as
+it stands.
 
 ## 7. Refactor plan
 
@@ -256,12 +323,12 @@ this reconciliation changes their order or their content.
 | --- | --- | --- | --- |
 | RW-1 | **Build the client-to-route usage map** (M-1) from the dashboard bundle, `ui/`, the three MCP servers, the k8s Prometheus scrape config and `package.json` scripts | Current platform | K-03, every retirement, W-8 |
 | RW-2 | **Apply the clerical resolutions to T**: 25 class-E names adopted, 6 class-D endpoints added, K-02, K-04, K-06, K-07, K-11..K-22, K-27, K-28, K-30, K-31, K-32, K-34, K-35, K-36 | `docs/api/API_CATALOGUE.md` and `scripts/api_catalogue/inventory.py`, regenerated | Contract freeze |
-| RW-3 | **Take the eight judgement decisions** (K-01, K-03, K-05, K-08..K-10 as one, K-23, K-24, K-25, K-26, K-29, K-33, K-37) and record them, then apply | Owner decision, then RW-2's files | Contract freeze |
+| RW-3 | **Take the twelve judgement decisions** (K-01, K-03, K-05, K-08..K-10 as one, K-23, K-24, K-25, K-26, K-29, K-33, K-37) and record them, then apply | Owner decision, then RW-2's files | Contract freeze |
 | RW-4 | **Publish the grant registry** (M-3) as data — one file, one spelling, one owner per grant — and add the `repocheck` rule that every operation's grant resolves in it | `tools/config/`, WP-1.3 | G1 evidence |
 | RW-5 | **Add the projection-owner column** (M-4, M-5) to the inventory: for every read operation, the projection it reads and the context that writes it, or `authoritative` plus the owning command API | `scripts/api_catalogue/inventory.py` | G2 fixtures |
 | RW-6 | **Schedule the client scope migration** (M-2) as a work package with an owner, sequenced before G3 | Roadmap, ADR-0006 | First tenant-facing read |
 | RW-7 | **Record the six-endpoint addendum** to the frozen snapshot (M-6) as a dated note in the disposition document rather than an edit to **S** | `docs/current-platform/` | WP-0.1 sign-off |
-| RF-4′ | **D**'s "retire the four compatibility stubs" grows to six: add `POST /pipeline/run` and `POST /pipeline/run/async` are already there, plus `GET /x/api-request`-class local tooling; the two `post-to-x` 409 stubs are unchanged | Current platform | W-3, W-5 |
+| RF-4′ | **D**'s "retire the four compatibility stubs" grows to five: `POST /pipeline/run` and `POST /pipeline/run/async`, the two `post-to-x` 409 stubs, and `POST /x/api-request` once K-02 resolves it to `retire` | Current platform | W-3, W-5 |
 | RF-8′ | **D**'s ADR amendment for the five unowned surfaces must also adopt the seven class-B ownership resolutions in section 5.2 | `docs/adr/` | G0 |
 
 ## 8. Migration sequence
@@ -297,6 +364,8 @@ immediately before opening each pull request.
 | Five ownership assignments adopted by ADR | Grows to twelve: **D**'s five plus the seven class-B resolutions (RF-8′) |
 | Drift reconciled | Unchanged (**D** finding A-15) plus M-6, the frozen-snapshot addendum |
 | One contract | **New criterion.** One operation inventory on `main`, generated, with a grant registry and a projection owner per read |
+| Per-operation obligations stated | **New criterion.** Every ported operation carries its admission, scope, usage, fixture and idempotency obligations (section 6A), so that the migration can be estimated rather than guessed |
+| Traceability spine | **New criterion.** Every operation maps to a BOM ID, IaC unit and requirement per NFR-MNT-003, and the two missing requirement rows in section 6A.3 are raised |
 
 ### 8.3 Agent ownership for the remaining work
 
@@ -331,10 +400,12 @@ stand and are not restated.
 | C-4 | shape | Two naming schemes exist for the same 25 operations. Only one is mechanized | Section 5.5 | Adopt **T**; RW-2 |
 | C-5 | authority | Seven endpoints are assigned to different owning contexts by the two documents, and one (`manual-posted`) is owned by two contexts at once and needs a split neither proposes | Section 5.2, K-26 | RF-8′ ADR amendment |
 | C-6 | shape | Four CPO reads are mapped to operations about a different aggregate — reviews read as operators, results read as comparisons, EPDK brands collapsed into the local CPO registry. Each one loses provenance | Section 5.3, K-30..K-33 | RW-2, RW-3 |
-| C-7 | authority | No closed grant registry exists, in either spelling. Roughly 30 grants live inline in two documents | M-3 | RW-4 plus a `repocheck` rule, not a reminder |
-| C-8 | shape | Roughly 40 read operations land on one `query-api` across nine contexts. The fence is written correctly but is not checkable without a projection owner per read | M-4, M-5 | RW-5 |
+| C-7 | authority | No closed grant registry exists, in either spelling. More than forty distinct grants live inline in two documents, in two spellings | M-3 | RW-4 plus a `repocheck` rule, not a reminder |
+| C-8 | shape | Roughly fifty read operations land on one `query-api` across eleven contexts. The fence is written correctly but is not checkable without a projection owner per read | M-4, M-5 | RW-5 |
 | C-9 | evidence | No client-to-route usage map exists, so no retirement has a caller check and no cohort has a blast radius | M-1 | RW-1 |
 | C-10 | evidence | 46 of 129 endpoints move from `baseline` to a named read grant, and no work package owns the resulting client and identity-provider configuration change | M-2 | RW-6 |
+| C-11 | shape | The register records where each route goes but not what porting it costs. Ninety-nine ports each acquire an admission step, an explicit `DataScope`, a usage reservation, paired isolation fixtures and — for a `→202` — a durable intent, a status resource and a claiming worker. None of the three documents states this per operation, so the work is absent from every estimate built from them | Section 6A | RW-5 extended with a per-operation obligation column; the sprint map in `DEVELOPMENT_SPRINTS_AND_SQUADS.md` |
+| C-12 | evidence | Two rules the reconciled contract relies on have no requirement to cite: nothing bounds page size, and nothing is named route coverage (`NFR-MNT-003` is traceability, not enumeration). W-0's new "one contract" criterion is therefore not mechanically checkable against the register as it stands | Section 6A.3 | Two new rows raised in WP-0.3 |
 
 The distribution is worth reading as a whole. Ten findings: five are process
 and evidence problems created by parallel work, three are shape problems that a

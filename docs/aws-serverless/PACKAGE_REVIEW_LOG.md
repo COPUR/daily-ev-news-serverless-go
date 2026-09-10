@@ -230,3 +230,48 @@ are byte-unchanged; no Go, tool or workflow file changed.
     divergence on `main`.
 11. Own the client scope migration. It is the only item here that blocks a
     gate — G3, the first tenant-facing read — and has no work package.
+
+## 2026-09-10 — Architecture views, sprint model and the API rework revision 2
+
+Input: the owner's request to refactor the API inventory rework against the
+current skillset and the multi-tenant NFR register, and to produce C4, sequence
+and flow views plus a sprint and squad model. Rule applied: the WP-0.4 freeze
+holds, so every new view is a source-only Mermaid proposal and no `.puml` or
+rendered SVG path is touched; the roadmap's existing workstreams S1..S6 are the
+ownership model, so squads instantiate them rather than introducing a second
+taxonomy.
+
+### Findings
+
+| # | Class | Finding | Action |
+| --- | --- | --- | --- |
+| I-1 | evidence | The rework document contained six internal inconsistencies against its own tables: class E counted 25 in two places and 26 in a third, the snapshot age read eleven days in one section and twelve in another, the grant count read 30 against 40, the read-operation count read 40 across nine contexts against 50 across eleven, RW-3 said eight judgement decisions and listed twelve, and the RF-4′ row was garbled and named the wrong method for `/x/api-request` | All six corrected; the substantive count of 43 conflicting endpoints is unchanged |
+| I-2 | shape | The conflict register records where each route goes but not what porting it costs. Ninety-nine ports each acquire an admission step, an explicit `DataScope`, a usage reservation, paired isolation fixtures and — for a `→202` — a durable intent, a status resource and a claiming worker | New section 6A states the tenancy and data-design obligations per operation, bound to NFR-TEN-001/003/004/005/006, NFR-SEC-001/012/013/014, NFR-DAT-001/002/003 and NFR-CAP-001 |
+| I-3 | evidence | Two rules the reconciled contract relies on have no requirement to cite: nothing in the register bounds page size, and nothing is named route coverage — `NFR-MNT-003` is traceability, not enumeration. W-0's "one contract" criterion is therefore not mechanically checkable as it stands | Recorded as C-12 and as two new rows to raise in WP-0.3 |
+| I-4 | process | The roadmap defines six workstreams while the project plan sizes the programme at one cross-functional team. Read as six teams, the plan reproduces the failure that produced two API contracts | The squad model states explicitly that a squad is a role assignment at current capacity, and names one holder for each of the five serialization points |
+| I-5 | shape | Thirteen architecture views (DIA-040..052) did not exist in any form: no C4 level, no sequence view of admission, the outbox, the publication receipt path, provisioning or object promotion, and no flow view of the pipeline, a cutover wave or the scaling ladder | Added as source-only Mermaid under `docs/architecture/`; every block parses and renders under the pinned mermaid-cli |
+| I-6 | evidence | Four sequence diagrams failed to parse because a semicolon inside a message terminates the statement in Mermaid — a silent failure that would have shipped as a broken render | Corrected, and the whole set is now validated mechanically rather than by eye |
+
+### Verification performed
+
+All 13 Mermaid blocks parse and render under `@mermaid-js/mermaid-cli` 11.14.0
+with the pinned Chromium; 54 cited NFR and SLO identifiers and 12 principle
+identifiers resolve against the register and the principles document; DIA-040
+to DIA-052 are allocated from the first free block after DIA-039 and collide
+with nothing in the diagram catalogue; every Markdown table in the three
+documents is well formed; no local Markdown link points at an unmerged file.
+No file was added under `docs/aws-serverless/`, so the verifier's 36-file
+package count is unchanged; no `.puml` or `rendered/` path is touched and the
+two SHA-pinned current-platform snapshots are byte-unchanged; the manifest was
+regenerated last.
+
+### Open items for the owners
+
+12. Confirm that the thirteen views are wanted as Mermaid, or direct them into
+    PlantUML once ADR-0020 is accepted — WP-0.7 is where they would become
+    rendered artifacts rather than gate input.
+13. Decide whether the squad model is a role assignment over one team or a
+    funding request for six. The plan is written for the first reading.
+14. Raise the two missing requirement rows (page bounds and route coverage) in
+    WP-0.3, or accept that the `repocheck` route-coverage rule enforces a rule
+    no requirement states.
