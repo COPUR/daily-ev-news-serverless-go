@@ -31,9 +31,9 @@ needs the cloud tier, say so and stop at the boundary; the owner records G0.
 ## Sequence for any change
 
 1. Branch from `main`: `<prefix>/<lower-kebab-slug>` with prefix in
-   `feature bugfix hotfix release chore docs refactor test codex dependabot
-   infra contract ci adr`; start the slug with the bounded-context shorthand
-   where one applies (`tools/repocheck` enforces this).
+   `feature bugfix hotfix release chore docs refactor test claude codex
+   dependabot infra contract ci adr`; start the slug with the bounded-context
+   shorthand where one applies (`tools/repocheck` enforces this).
 2. State up front: bounded context and work package, requirement/NFR/principle
    IDs, authority implication (writer, scope, epoch), failure modes and the
    fixtures covering them, every new permission, secret, model, queue or bus

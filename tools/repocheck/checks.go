@@ -15,7 +15,7 @@ import (
 
 var (
 	// Branch standard from the development plan section 3.1.
-	branchRe = regexp.MustCompile(`^(feature|bugfix|hotfix|release|chore|docs|refactor|test|codex|dependabot|infra|contract|ci|adr)/[a-z0-9]+([._/-][a-z0-9]+)*$`)
+	branchRe = regexp.MustCompile(`^(feature|bugfix|hotfix|release|chore|docs|refactor|test|claude|codex|dependabot|infra|contract|ci|adr)/[a-z0-9]+([._/-][a-z0-9]+)*$`)
 
 	textSuffixes = map[string]bool{
 		".go": true, ".md": true, ".py": true, ".sh": true, ".yml": true, ".yaml": true,

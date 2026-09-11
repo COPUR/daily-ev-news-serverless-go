@@ -187,3 +187,41 @@ Inputs: `daily-ev-news-agent/nodejs/config/{ddd-hex-guardrails, boundary-checkli
 | D-4 | ADR-0021 §6, the `ev-scope-first-go` skill, `AGENTS.md` and `README.md` updated to the inventory and the seven-skill set | — |
 
 Not carried over and why: ArchUnit/SonarQube/Checkstyle (replaced by `archcheck`, `repocheck` and the Go toolchain); JPA entity/mapper examples (the Go equivalent is the persistence-record-plus-mapper rule already in the development plan §7.3); PCI/SOX/GDPR sections (out of scope for this package; NFR-CMP rows govern privacy); the CPO enablement data itself (it is current-platform configuration and enters the target only through WP-0.1 capability disposition and `PlatformSourceDefinition` fixtures).
+
+## 2026-09-11 — `claude/` admitted to the branch prefix set
+
+Input: every Claude Code session working this repository failed `make verify`
+on the branch name alone, because `tools/repocheck` admitted `codex/` but not
+`claude/`. Checked first whether the omission was deliberate: no ADR, gate
+record, guardrail document or review-log entry excludes `claude/`, and the
+only tracked mentions of Claude are the seven project skills named by
+`AGENTS.md` and `README.md`. `codex/` entered the set because PR #2
+(`codex/pool-usecase-diagrams`) was authored from a Codex session. The
+omission was an oversight in the standard, so the standard changed.
+
+Rule applied: the development plan is the source of truth and the check is the
+enforcement, so the document changed first and the check second (P-30);
+analyzer and tooling configuration is a serialization point, so this lands as
+its own pull request.
+
+| # | Action | Result |
+| --- | --- | --- |
+| E-1 | Development plan §3.1 admits `claude/` beside `codex/`, names them the coding-agent prefixes, and states that such a prefix carries no authority of its own: a branch under it meets the same review, evidence and gate rules as any other | The prose a reader consults now matches the check |
+| E-2 | `branchRe` in `tools/repocheck/checks.go` gains `claude` in the prefix alternation; the slug grammar (lowercase segments, digits, separators `.`, `_`, `-`, `/`) is unchanged | A widened prefix set, not a relaxed check |
+| E-3 | `tools/repocheck/checks_test.go` gains `claude/repocheck-branch-prefix` and `codex/pool-usecase-diagrams` as accepted, and `claude/Bad_Slug` as rejected | The new prefix is covered positively and negatively; the slug grammar is pinned against a future relaxation |
+| E-4 | `.claude/skills/ev-change-governance` restates the prefix set and was updated to follow the document (`AGENTS.md`: the rule changes in the document first and the skill second) | The three copies of the list agree |
+
+Left out and why: no ADR was written. A branch prefix is not in the P-05
+change-gate list (runtime, Region, accounts, edge type, identity, data
+authority, event semantics, model authority, recovery, migration, tenant
+isolation, placement); it changes no authority and nothing irreversible. The
+development plan carries the branch standard and this entry records the
+amendment. No cloud-tier file is touched; the change sits inside the owner's
+recorded implementation exception for `tools/` (ADR-0021, `docs/gates/G0.md`).
+
+Verification: `go test ./tools/repocheck/...` passes;
+`go run ./tools/repocheck -branch claude/some-slug` reports clean and
+`-branch claude/Bad_Slug` still reports a finding; `make verify` passes on a
+branch named with the new prefix; `python3 scripts/verify_artifacts.py` passes
+after the manifest was regenerated last; the ten rendered SVGs and the two
+current-platform snapshots are byte-unchanged.
