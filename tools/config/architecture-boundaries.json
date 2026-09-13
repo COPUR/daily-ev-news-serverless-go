@@ -1,5 +1,5 @@
 {
-  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. The layers table below is read by tools/archcheck, not merely described by it: editing it changes what the analyzer allows.",
+  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. The rule forbidding internal/workflowops from importing internal/*/adapters/outbound was removed in ADR-0027: its stated intent was that a process manager never reads a FOREIGN repository, which the cross-context rule already enforces, while as written it also forbade Workflow Operations from persisting its own runs. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. The layers table below is read by tools/archcheck, not merely described by it: editing it changes what the analyzer allows.",
   "schemaVersion": 1,
   "module": "github.com/COPUR/daily-ev-news-serverless-go",
   "layers": {
@@ -125,11 +125,6 @@
       "fromPrefix": "cmd",
       "toPrefix": "internal/*/domain",
       "reason": "P-13: a composition root that touches a domain type is making a decision. Decisions live in aggregates."
-    },
-    {
-      "fromPrefix": "internal/workflowops",
-      "toPrefix": "internal/*/adapters/outbound",
-      "reason": "Workflow Operations is a process manager; it coordinates through commands and never reads a foreign repository (P-11, DDD-004)."
     },
     {
       "fromPrefix": "internal/*",

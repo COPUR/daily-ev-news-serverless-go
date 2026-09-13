@@ -135,7 +135,7 @@ func tenantFixture(t testing.TB, name, raw, subject string, decidedAt time.Time)
 var FullGrants = []sk.Grant{
 	"news:read", "editorial:review",
 	"sources:read", "sources:admin",
-	"pipeline:read", "pipeline:run",
+	"pipeline:read", "pipeline:run", "pipeline:recover",
 	"newsletter:read", "newsletter:edit", "newsletter:approve",
 }
 

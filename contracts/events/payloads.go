@@ -78,3 +78,31 @@ type NewsletterVersionCreatedV1 struct {
 	ByModel      bool   `json:"byModel"`
 	DerivedFrom  uint64 `json:"derivedFrom,omitempty"`
 }
+
+// PipelineRunProgressedV1 is EVT-WFL-001: a pipeline run moved.
+//
+// It names both stages rather than only the current one, because a consumer
+// otherwise cannot tell a retry from an advance, and those mean opposite things
+// to anyone watching a queue.
+type PipelineRunProgressedV1 struct {
+	RunId   string `json:"runId"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	State   string `json:"state"`
+	Attempt uint32 `json:"attempt"`
+	Retry   bool   `json:"retry"`
+}
+
+// PipelineRunTerminatedV1 is EVT-WFL-002: a pipeline run ended, and how.
+//
+// Completed, failed and abandoned are three different outcomes and this keeps
+// them apart. A run someone stopped on purpose is not an incident, and
+// reporting it as one teaches an operations team to ignore the alert that
+// matters.
+type PipelineRunTerminatedV1 struct {
+	RunId     string `json:"runId"`
+	Outcome   string `json:"outcome"`
+	LastStage string `json:"lastStage"`
+	Reason    string `json:"reason,omitempty"`
+	EndedBy   string `json:"endedBy,omitempty"`
+}

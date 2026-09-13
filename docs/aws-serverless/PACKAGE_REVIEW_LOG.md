@@ -597,9 +597,62 @@ correct.
 Building `archcheck` into the repository root makes `repocheck` report one
 `compiled-binary` finding; removing it returns to clean; and the same binary
 under `build/` is still ignored, which is where a build output belongs.
+## 2026-09-13 — Workflow operations, and a rule that was wrong (ADR-0027)
+
+The four contexts compose, and nothing orchestrated them. This is the process
+manager: it records where a pass got to, and it decides nothing about content.
+
+| # | Action | Result |
+| --- | --- | --- |
+| Q-1 | Starting a run requires a caller-supplied idempotency key, written as a row in the same commit as the run | Two concurrent requests with one key produce one run; the loser reads the winner rather than refusing. Keys are per tenant, so two tenants may use the same one |
+| Q-2 | Stages are an ordered list and monotonicity is checked against rank | `ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW → ASSEMBLE`, forward only |
+| Q-3 | A run rests at `REVIEW` because the stage declares it needs a person | Reached by the pipeline's shape, not by a caller remembering to stop |
+| Q-4 | A failed stage stalls the run; a spent retry budget fails it | A run whose only legal next step is one nobody will take is a stuck run with extra steps |
+| Q-5 | "Every run reaches a terminal or review state" is checked over the transition graph | `TestEveryRunCanReachATerminalState` walks from every state. Reading the table and believing it is how the property gets quietly lost |
+| Q-6 | Abandoning is a separate outcome from failing, with its own state and its own field on the fact | A run someone stopped on purpose is not an incident; reporting it as one teaches an operations team to ignore the alert that matters |
+| Q-7 | `pipeline:recover` is separate from `pipeline:run`, and a service principal can do neither of the recovery decisions | A run awaiting a human decision that a worker could resume was never waiting for one |
+| Q-8 | Two facts cross the boundary: EVT-WFL-001 naming both stages, EVT-WFL-002 naming which of three outcomes | Acceptance stays local: a run that has done nothing is not yet news |
+
+### A guardrail rule that was wrong
+
+A rule forbade `internal/workflowops` from importing `internal/*/adapters/outbound`,
+reasoning that "a process manager never reads a foreign repository". It had
+never fired, because the analyzer was scanning nothing until the previous entry.
+
+Repaired and with this context landed, it fired on Workflow Operations importing
+**its own** outbound adapter, which is how it stores its own runs. The intent is
+about foreign repositories, and the `cross-context` rule already enforces that
+independently. That was verified directly, by importing another context's
+outbound adapter and watching `cross-context` refuse it, before the redundant
+rule was removed.
+
+Removed rather than allowlisted; the reason is in the config's own comment; and
+`TestAContextMayImportItsOwnOutboundAdapter` pins the distinction.
+
+That is three guardrail defects found in this repository, all of them green:
+a vacuous isolation target, an analyzer scanning zero files, and a rule that
+forbade the wrong thing. Each was found by writing code the rule should have had
+an opinion about, and none by reading the rules.
+
+### The gates were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Drop the tenant from the idempotency key partition | `TestTenantIsolationTwoTenantsMayUseTheSameIdempotencyKey` | yes |
+| Let a service principal resume a run awaiting a person | `TestRecoveryIsAnOperatorsDecisionAndNotAWorkers` | yes |
+| Remove the retry bound | `TestAStalledRunIsRetriedThenEnded`, `TestRetryingAStageIsBoundedThenTheRunIsEnded` | yes |
 
 ### Not done and why
 
 | # | Item | Reason |
 | --- | --- | --- |
 | N-37 | Extending the rule to other non-text content | The repository holds legitimate SVG and PNG. A general "no binary" rule would be broad enough to be waived, which is worse than a narrow one that is obeyed |
+| N-29 | Wiring the process manager to the four contexts it names | Deliberately not in the same change as defining the state machine. It records where a run is; something still has to do the work |
+| N-30 | A backoff policy and per-stage retry budgets | Five attempts is a bound, not a tuning. A measured policy needs production behaviour to measure |
+| N-31 | A deadline on a stalled run | Making a stalled run visible is an alarm, which is cloud-tier work |
+| N-32 | A deployable | Waits on ADR-0006, like the four contexts before it |
+
+### Verification performed
+
+`make verify` passes. Coverage: workflow domain 93.9%, application 86.0%,
+adapters 75.6%, each against its per-layer floor.
