@@ -1,57 +1,103 @@
 {
-  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose.",
+  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. The layers table below is read by tools/archcheck, not merely described by it: editing it changes what the analyzer allows.",
   "schemaVersion": 1,
   "module": "github.com/COPUR/daily-ev-news-serverless-go",
   "layers": {
     "domain": {
       "pattern": "internal/*/domain",
       "mayImport": [
-        "stdlib",
-        "internal/sharedkernel"
+        "sharedkernel",
+        "domain"
       ],
       "reason": "P-12: dependencies point inward. A domain that knows about a transport or an SDK cannot be reasoned about, tested offline, or moved."
     },
     "application": {
       "pattern": "internal/*/application",
       "mayImport": [
-        "stdlib",
-        "internal/sharedkernel",
-        "own-context/domain",
-        "own-context/application"
+        "sharedkernel",
+        "domain",
+        "application"
       ],
       "reason": "P-11, P-12: use cases orchestrate their own domain through ports they declare. A transport or an SDK here would make the port fictional."
     },
-    "adapters": {
-      "pattern": "internal/*/adapters/*",
+    "adapters/inbound": {
+      "pattern": "internal/*/adapters/inbound",
       "mayImport": [
-        "stdlib",
-        "internal/sharedkernel",
-        "internal/platform",
-        "own-context/domain",
-        "own-context/application",
-        "allowlisted-third-party"
+        "sharedkernel",
+        "platform",
+        "domain",
+        "application",
+        "contracts",
+        "self"
       ],
-      "reason": "P-12, P-14: adapters translate. They implement the application's ports and map between its types and the outside world's."
+      "reason": "An inbound adapter translates a transport into a use-case call. It may speak the contract vocabulary, and it may not bind an outbound adapter: that would skip the use case, and with it the scope, the invariants and the audit."
+    },
+    "adapters/outbound": {
+      "pattern": "internal/*/adapters/outbound",
+      "mayImport": [
+        "sharedkernel",
+        "platform",
+        "domain",
+        "application",
+        "contracts",
+        "self"
+      ],
+      "reason": "An outbound adapter implements a port the application declared. It owns the keys, the records and the wire shapes, which is why it alone may speak both the domain and the contract vocabulary."
     },
     "cmd": {
       "pattern": "cmd/*",
       "mayImport": [
-        "stdlib",
-        "internal/sharedkernel",
-        "internal/platform",
-        "one-context/application",
-        "one-context/adapters",
-        "allowlisted-third-party"
+        "sharedkernel",
+        "platform",
+        "application",
+        "adapters/inbound",
+        "adapters/outbound",
+        "contracts"
       ],
-      "reason": "P-13: a composition root wires one cohesive job and contains no business logic. It never imports a domain, because there is nothing here for a domain type to do."
+      "reason": "P-13: the composition root is the only place a port and its implementation meet, and the only package that knows both. It holds no business behaviour, so it never imports a domain."
     },
     "contracts": {
       "pattern": "contracts/*",
       "mayImport": [
-        "stdlib",
-        "internal/sharedkernel"
+        "sharedkernel"
       ],
       "reason": "P-14: a transport contract is what two contexts agree on without sharing a model. It uses primitive and contract types so that neither side's domain leaks into the other's."
+    },
+    "sharedkernel": {
+      "pattern": "internal/sharedkernel",
+      "mayImport": [
+        "sharedkernel"
+      ],
+      "reason": "The shared kernel is what every context may depend on, so it may depend on nothing but itself and the standard library. A kernel that imported a context would make that context universal."
+    },
+    "platform": {
+      "pattern": "internal/platform",
+      "mayImport": [
+        "sharedkernel",
+        "platform"
+      ],
+      "reason": "P-12: platform holds reusable technical adapters. One that imported a business context would carry that context into every other."
+    },
+    "tools": {
+      "pattern": "tools/*",
+      "mayImport": [
+        "*"
+      ],
+      "reason": "The repository's own guardrails. They read the tree rather than participate in it, so the table does not constrain them."
+    },
+    "test": {
+      "pattern": "test/*",
+      "mayImport": [
+        "*"
+      ],
+      "reason": "The integration-test position wires real adapters to real use cases, which is exactly what no shipped package may do. It lives outside internal/ so that permission is visible."
+    },
+    "root": {
+      "pattern": ".",
+      "mayImport": [
+        "*"
+      ],
+      "reason": "The module root holds no package that participates in the layering."
     }
   },
   "forbiddenImports": [

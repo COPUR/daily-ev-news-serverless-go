@@ -32,6 +32,11 @@ type rules struct {
 		ToPrefix   string `json:"toPrefix"`
 		Reason     string `json:"reason"`
 	} `json:"forbiddenImports"`
+	Layers map[string]struct {
+		Pattern   string   `json:"pattern"`
+		MayImport []string `json:"mayImport"`
+		Reason    string   `json:"reason"`
+	} `json:"layers"`
 	ForbiddenPackageNames struct {
 		Names  []string `json:"names"`
 		Reason string   `json:"reason"`
@@ -235,7 +240,7 @@ func checkImports(rel, dir, layer, context, module string, cfg rules, inv invent
 		}
 		target := strings.TrimPrefix(path, module+"/")
 
-		out = append(out, checkLayerImport(rel, at, layer, context, target)...)
+		out = append(out, checkLayerImport(rel, at, layer, context, target, cfg)...)
 		for _, rule := range cfg.ForbiddenImports {
 			if matchPrefix(rule.FromPrefix, dir) && matchPrefix(rule.ToPrefix, target) {
 				out = append(out, finding{rule: "boundary", file: rel, line: at,
@@ -247,7 +252,7 @@ func checkImports(rel, dir, layer, context, module string, cfg rules, inv invent
 }
 
 // checkLayerImport applies the import table: what each layer may reach.
-func checkLayerImport(rel string, at int, layer, context, target string) []finding {
+func checkLayerImport(rel string, at int, layer, context, target string, cfg rules) []finding {
 	targetLayer, targetContext, known := layerOf(target)
 	if !known {
 		return []finding{{rule: "layer-position", file: rel, line: at,
@@ -269,33 +274,24 @@ func checkLayerImport(rel string, at int, layer, context, target string) []findi
 			reason: "P-11: bounded contexts own their language, aggregates and facts. Crossing one is a port, a named command to one consumer, or a versioned past-tense event under contracts/."}}
 	}
 
-	var allowed []string
-	switch layer {
-	case "domain":
-		allowed = []string{"sharedkernel", "domain"}
-	case "application":
-		allowed = []string{"sharedkernel", "domain", "application"}
-	case "adapters/inbound", "adapters/outbound":
-		allowed = []string{"sharedkernel", "platform", "domain", "application", "contracts", layer}
-	case "cmd":
-		allowed = []string{"sharedkernel", "platform", "application", "adapters/inbound", "adapters/outbound", "contracts"}
-	case "contracts":
-		allowed = []string{"sharedkernel"}
-	case "sharedkernel":
-		allowed = []string{"sharedkernel"}
-	case "platform":
-		allowed = []string{"sharedkernel", "platform"}
-	case "tools", "test", "root":
-		return nil
+	rule, known := cfg.Layers[layer]
+	if !known {
+		// A position with no rule would be silently unrestricted, which is the
+		// opposite of what an analyzer is for.
+		return []finding{{rule: "layer", file: rel, line: at,
+			detail: fmt.Sprintf("layer %q has no entry in the layers table", layer),
+			reason: "Every legal position carries the list of layers it may import. Adding a position without one is a rule nobody wrote."}}
 	}
+	allowed := rule.MayImport
+
 	for _, a := range allowed {
-		if targetLayer == a {
+		if a == "*" || targetLayer == a || (a == "self" && targetLayer == layer) {
 			return nil
 		}
 	}
 	return []finding{{rule: "layer", file: rel, line: at,
 		detail: fmt.Sprintf("%s imports %s (%s)", layer, target, targetLayer),
-		reason: fmt.Sprintf("The import table allows %s to import %s and the standard library only.", layer, strings.Join(allowed, ", "))}}
+		reason: rule.Reason}}
 }
 
 // matchPrefix matches a rule prefix where "*" stands for exactly one directory.
