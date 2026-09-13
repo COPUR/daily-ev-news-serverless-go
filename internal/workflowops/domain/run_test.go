@@ -442,3 +442,70 @@ func names(events []domain.Event) []string {
 	}
 	return out
 }
+
+// Entering a stage is an attempt at it, however the run got there.
+//
+// This exists because it once was not true: a stage reached by completing the
+// one before it recorded no attempt, so every stage after the first had one
+// more execution than its budget named. The defect was invisible until a stage
+// failed repeatedly, which is exactly when a retry bound matters.
+func TestEnteringAStageCountsAsAnAttemptHoweverTheRunGotThere(t *testing.T) {
+	p := tenanttest.Paired(t)
+	run := accepted(t, p.A.Scope)
+
+	if _, err := run.Begin(t0); err != nil {
+		t.Fatal(err)
+	}
+	if run.Attempts(domain.StageAcquire) != 1 {
+		t.Fatalf("beginning the first stage recorded %d attempts", run.Attempts(domain.StageAcquire))
+	}
+	if _, err := run.CompleteStage(t0); err != nil {
+		t.Fatal(err)
+	}
+	if run.Stage() != domain.StageNormalize || run.Attempts(domain.StageNormalize) != 1 {
+		t.Fatalf("advancing into %s recorded %d attempts, want 1", run.Stage(), run.Attempts(run.Stage()))
+	}
+
+	// The budget therefore covers total executions, not just retries.
+	executions := 1
+	for {
+		before := run.State()
+		if _, err := run.StageFailed("it did not work", t0); err != nil {
+			t.Fatalf("StageFailed after %d executions: %v", executions, err)
+		}
+		if run.State() == domain.StateFailed {
+			break
+		}
+		if before == run.State() {
+			t.Fatal("a failed stage did not move the run")
+		}
+		if _, err := run.Retry(t0); err != nil {
+			t.Fatalf("Retry after %d executions: %v", executions, err)
+		}
+		executions++
+	}
+	if executions != domain.MaxAttemptsPerStage {
+		t.Errorf("the stage executed %d times against a budget of %d", executions, domain.MaxAttemptsPerStage)
+	}
+
+	// Arriving at a stage that needs a person is not an attempt at it: the
+	// attempt starts when somebody resumes the run.
+	second := accepted(t, p.A.Scope)
+	if _, err := second.Begin(t0); err != nil {
+		t.Fatal(err)
+	}
+	for second.State() != domain.StateAwaitingReview {
+		if _, err := second.CompleteStage(t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if second.Attempts(domain.StageReview) != 0 {
+		t.Errorf("arriving at review recorded %d attempts", second.Attempts(domain.StageReview))
+	}
+	if _, err := second.Resume("editor-7", t0); err != nil {
+		t.Fatal(err)
+	}
+	if second.Attempts(domain.StageReview) != 1 {
+		t.Errorf("resuming recorded %d attempts at review", second.Attempts(domain.StageReview))
+	}
+}
