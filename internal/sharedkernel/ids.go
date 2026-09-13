@@ -2,69 +2,71 @@ package sharedkernel
 
 import (
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 )
 
-// ErrInvalidOpaqueId is returned for an aggregate identifier that does not
-// follow its named grammar.
-var ErrInvalidOpaqueId = errors.New("sharedkernel: invalid opaque id")
+// OpaqueIdBodyLength is the number of characters after the prefix in an
+// aggregate identifier.
+const OpaqueIdBodyLength = 22
 
-var opaqueIdRe = regexp.MustCompile(`^[a-z]{2,12}_[0-9A-Z]{16,26}$`)
+// opaqueIdAlphabet is Crockford base32 in lower case, with the ambiguous
+// glyphs i, l, o and u removed. It is deliberately the aggregate-id alphabet:
+// TenantId has its own uppercase ULID grammar in tenantid.go, because
+// NAMING_AND_GUARDRAILS.md makes that one normative for the customer boundary.
+const opaqueIdAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 
-// ValidateOpaqueId checks an opaque aggregate identifier against the grammar
-// `<prefix>_<16..26 uppercase alphanumerics>`. Identifiers are opaque: no
+var opaqueIdRe = regexp.MustCompile(`^[a-z]{2,12}_[0-9a-hjkmnp-tv-z]{22}$`)
+
+// ValidateOpaqueId checks an aggregate identifier against the grammar
+// `<prefix>_<22 lower-case Crockford characters>`. Identifiers are opaque: no
 // customer name, e-mail, storage key or provider identifier is ever encoded.
+//
+// The error never echoes the rejected input.
 func ValidateOpaqueId(prefix, value string) error {
-	if !opaqueIdRe.MatchString(value) || value[:len(prefix)+1] != prefix+"_" {
-		return fmt.Errorf("%w: %q must match %s_<16..26 uppercase alphanumerics>", ErrInvalidOpaqueId, value, prefix)
+	if !opaqueIdRe.MatchString(value) || !strings.HasPrefix(value, prefix+"_") {
+		return newError(CodeOpaqueIdInvalid,
+			"identifier does not match %s_<%d lower-case Crockford characters>", prefix, OpaqueIdBodyLength)
 	}
 	return nil
 }
 
-// IdGenerator produces opaque identifiers with a named prefix. Production
-// injects RandomIdGenerator; tests inject SequentialIdGenerator so that every
-// identifier is deterministic.
-type IdGenerator interface {
-	NextId(prefix string) string
-}
-
-// RandomIdGenerator draws 128 random bits per identifier.
+// RandomIdGenerator draws its identifiers from the operating system's entropy
+// source. It is the production generator: a restart never repeats an
+// identifier.
 type RandomIdGenerator struct{}
 
-// NextId returns prefix + "_" + 26 Crockford Base32 characters.
-func (RandomIdGenerator) NextId(prefix string) string {
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
+// NewId returns 22 Crockford characters of randomness.
+func (RandomIdGenerator) NewId() string {
+	var raw [OpaqueIdBodyLength]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		panic("sharedkernel: entropy unavailable: " + err.Error())
 	}
-	var hi, lo uint64
-	for i := 0; i < 8; i++ {
-		hi = hi<<8 | uint64(random[i])
-		lo = lo<<8 | uint64(random[i+8])
+	out := make([]byte, OpaqueIdBodyLength)
+	for i, b := range raw {
+		out[i] = opaqueIdAlphabet[int(b)%len(opaqueIdAlphabet)]
 	}
-	hi &= 0x7FFFFFFFFFFFFFFF
-	id := TenantId{hi: hi, lo: lo, set: true}
-	return prefix + "_" + id.String()[len(tenantIdPrefix):]
+	return string(out)
 }
 
-// SequentialIdGenerator returns prefix_0000000000000001, ... per prefix.
+// SequentialIdGenerator returns 0000000000000000000001, ...000002 and so on,
+// so a test can name the identifier it expects without seeding a string.
 type SequentialIdGenerator struct {
-	mu       sync.Mutex
-	counters map[string]uint64
+	mu sync.Mutex
+	n  uint64
 }
 
 // NewSequentialIdGenerator returns a fresh deterministic generator.
 func NewSequentialIdGenerator() *SequentialIdGenerator {
-	return &SequentialIdGenerator{counters: map[string]uint64{}}
+	return &SequentialIdGenerator{}
 }
 
-// NextId returns the next identifier for the prefix.
-func (g *SequentialIdGenerator) NextId(prefix string) string {
+// NewId returns the next identifier body.
+func (g *SequentialIdGenerator) NewId() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.counters[prefix]++
-	return fmt.Sprintf("%s_%016d", prefix, g.counters[prefix])
+	g.n++
+	return fmt.Sprintf("%0*d", OpaqueIdBodyLength, g.n)
 }

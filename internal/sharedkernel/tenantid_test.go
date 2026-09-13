@@ -60,8 +60,8 @@ func TestParseTenantId(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, ErrInvalidTenantId) {
-				t.Fatalf("expected ErrInvalidTenantId, got %v", err)
+			if !errors.Is(err, ErrTenantIdInvalid) {
+				t.Fatalf("expected ErrTenantIdInvalid, got %v", err)
 			}
 			if !id.IsZero() {
 				t.Fatalf("rejected value must yield the zero id")
