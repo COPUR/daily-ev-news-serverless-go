@@ -13,8 +13,8 @@ decision register: 0001–0015 are the package's required decisions, 0016–0019
 are the Media and Documents decisions, 0020 is the renderer-container
 decision owned by the architecture owner inside WP-0.4, 0021 records the
 module identity and the owner's pre-G0 implementation exception, and
-0022-0024 record the Content and Editorial, Acquisition and Duplicate
-resolution contexts. Numbers are allocated
+0022-0025 record the Content and Editorial, Acquisition, Duplicate
+resolution and Newsletter contexts. Numbers are allocated
 from `main` after rebasing; two open branches never claim the same number
 (roadmap risk R-25).
 
@@ -55,6 +55,7 @@ sections, and a row in the index below.
 | 0022 | Content and Editorial vertical slice: editorial lifecycle, context-local events, route shape, the Media port and the identifier grammars | Proposed | WP-5.1 | [ADR-0022](ADR-0022-content-editorial-vertical-slice.md) |
 | 0023 | Acquisition context: compliance-first collection, expiring robots decisions, version-bound subscriptions and a batch limit fixed at acceptance | Proposed | WP-4.1 | [ADR-0023](ADR-0023-acquisition-context.md) |
 | 0024 | Duplicate resolution: deterministic clustering, a measured similarity threshold, and where a model may not decide | Proposed | WP-5.3 | [ADR-0024](ADR-0024-duplicate-resolution-context.md) |
+| 0025 | Newsletter: immutable versions, an approval bound to exact bytes and revisions, and drafting separated from approving | Proposed | WP-6.1 | [ADR-0025](ADR-0025-newsletter-context.md) |
 
 `Not yet recorded` means the decision is required by the register and its
 context already exists in the package documents, but no record has been

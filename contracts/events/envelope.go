@@ -18,6 +18,7 @@ const (
 	ArticleNormalized         = "article.normalized.v1"
 	ArticleReviewStateChanged = "article.review.state.changed.v1"
 	DedupRunCompleted         = "dedup.run.completed.v1"
+	NewsletterVersionCreated  = "newsletter.version.created.v1"
 
 	// SchemaVersion is the envelope schema version; it never means the
 	// aggregate version.

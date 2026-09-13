@@ -59,3 +59,22 @@ type DedupRunCompletedV1 struct {
 	Outcome        string `json:"outcome"`
 	TerminalReason string `json:"terminalReason,omitempty"`
 }
+
+// NewsletterVersionCreatedV1 is EVT-NWS-001: a new immutable version of a
+// tenant's newsletter exists.
+//
+// It carries the version's identity, its content hash and who produced it,
+// never the body. A consumer that needs the body reads the version; putting it
+// on the bus would make an unbounded payload out of a fact whose purpose is to
+// say that a version exists. Whether a model produced it is on the fact because
+// a downstream reader should not have to look that up to know.
+type NewsletterVersionCreatedV1 struct {
+	NewsletterId string `json:"newsletterId"`
+	Version      uint64 `json:"version"`
+	ContentHash  string `json:"contentHash"`
+	ItemCount    int    `json:"itemCount"`
+	Actor        string `json:"actor"`
+	Model        string `json:"model,omitempty"`
+	ByModel      bool   `json:"byModel"`
+	DerivedFrom  uint64 `json:"derivedFrom,omitempty"`
+}
