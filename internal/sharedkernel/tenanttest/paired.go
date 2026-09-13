@@ -135,6 +135,7 @@ func tenantFixture(t testing.TB, name, raw, subject string, decidedAt time.Time)
 var FullGrants = []sk.Grant{
 	"news:read", "editorial:review",
 	"sources:read", "sources:admin",
+	"pipeline:read", "pipeline:run",
 }
 
 // WithGrants returns the fixture's context carrying exactly these grants, so a

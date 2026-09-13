@@ -384,3 +384,64 @@ adapters 78.1%, each against the per-layer floor. The end-to-end test drives
 register, enable, run, collect and complete through the real store, then
 replays the events through the integration mapper and decodes each envelope
 with the contract's own strict decoder.
+
+## 2026-09-13 — Duplicate resolution, and two records that were missing
+
+Two pieces of work in one entry. The second is a correction.
+
+### K. The Duplicate resolution context (ADR-0024)
+
+The first context where a language model is genuinely useful, and the first
+where letting one decide would be a defect. The design answer is that the
+automatic decision is deterministic and model-free, and anything looser is a
+question put to a person.
+
+| # | Action | Result |
+| --- | --- | --- |
+| K-1 | Clustering is a pure function of the candidates and the threshold, using union-find over every pair | Independent of arrival order, proven over 40 shuffles. The primary is the oldest member, lowest article id breaking a tie, so "which one is the real one" has the same answer every time |
+| K-2 | Two articles are the same story when their canonical URLs match exactly, or when their fingerprints differ by no more than the run's threshold | A URL match is decisive on its own: the same address is the same article, whatever the text does |
+| K-3 | The default threshold was measured rather than asserted | At three bits of sixty-four: identical-after-normalization text is 0 bits apart, a four-word trailing attribution 5, a one-word rewrite 7, an unrelated story 33. So the fingerprint rule merges republication and nothing looser. The doc comment claimed "close enough" and now states the measured figures |
+| K-4 | A model may propose; only a person may confirm | Enforced three times on purpose: the aggregate refuses an empty actor, there is no method from proposal to cluster without a confirmation, and the use case refuses a system principal outright with its own code, `dedup_model_may_not_decide` |
+| K-5 | The actor is the admitted subject, never a command field | A command that named its own actor would let one person record a decision as another, and a worker record one as a person |
+| K-6 | A confirmation is bound to the exact revisions it answered | An article that moved on is a different question |
+| K-7 | The run records the threshold it decided under | A later policy change cannot silently re-explain an earlier decision |
+| K-8 | One fact crosses the boundary: EVT-DED-001, carrying counts and the threshold, not membership | A proposal is never published. A suggestion another service consumes is a decision |
+| K-9 | A member reservation row makes "an article is in at most one cluster" a storage fact | A second cluster claiming an article already spoken for collides on a key that exists, where a real conditional write would refuse it |
+| K-10 | Grants: `pipeline:read` to read, `pipeline:run` to run a pass or record a suggestion, `editorial:review` to answer one | Both machine acts sit under the pipeline grants; answering is an editorial act because a merge changes what readers see |
+| K-11 | Every illegal transition in this context now maps to a conflict rather than a generic refusal | The only illegal transitions here are "already answered" and "already closed", which are exactly what a stale caller should see as 409 |
+
+### The gates were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Remove the tenant from the dedup partition key | 2 (`TestTenantIsolationOnePassNeverSeesAnotherTenantsArticles`, `TestTenantIsolationAProposalIsAnsweredOnlyInsideItsOwnTenant`) | yes, back to 0 |
+| Disable the system-principal refusal in `AnswerProposal` | 1 (`TestTheServiceThatProposesAMergeCannotAnswerIt`) | yes, back to 0 |
+
+### L. Two governance records that did not exist
+
+Acquisition landed earlier the same day with no ADR, and the `Scope:` paragraph
+of `docs/gates/G0.md` still named only the shared kernel, the contracts and the
+Content slice. A context that exists in code and in no record is precisely the
+silent inconsistency the review process exists to prevent, so:
+
+- **ADR-0023** records the Acquisition context: compliance-first collection, the
+  expiring robots decision, the subscription binding an exact definition
+  version, the batch limit fixed at acceptance, and the two exported facts.
+- **ADR-0024** records Duplicate resolution as above.
+- The G0 exception scope now names both, and notes that neither has a deployable.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-21 | An inbound adapter or deployable for Duplicate resolution | Waits on the identity decision (ADR-0006), like Content's and Acquisition's |
+| N-22 | A calibrated similarity threshold | The number would come from four hand-written examples. A calibration claim needs a measured corpus; the current figures are recorded in ADR-0024 so the next person starts from evidence |
+| N-23 | A model adapter that actually produces proposals | The proposal path is proven end to end through a service principal. Which model, and where it runs, is a cloud-tier and ADR-0006 question |
+
+### Verification performed
+
+`make verify` passes. Coverage: dedup domain 97.2%, application 87.8%, adapters
+80.5%, each against its per-layer floor. The module-wide isolation suite is 40
+`TestTenantIsolation*` tests. The end-to-end test drives a pass through the real
+store, replays the outbox through the integration mapper, and asserts that
+exactly one fact of the four recorded crosses the context boundary.
