@@ -42,3 +42,20 @@ type ArticleReviewStateChangedV1 struct {
 	To        string `json:"to"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+// DedupRunCompletedV1 is EVT-DED-001: one duplicate-resolution pass finished.
+//
+// It carries counts and the threshold, not membership. A consumer that needs to
+// know which articles were merged reads the clusters the run recorded; putting
+// the membership on the bus would make an unbounded payload out of a fact whose
+// purpose is to say that a decision exists. The threshold is here because a
+// cluster is only reproducible alongside the policy that produced it.
+type DedupRunCompletedV1 struct {
+	RunId          string `json:"runId"`
+	ThresholdBits  int    `json:"thresholdBits"`
+	CandidateCount uint32 `json:"candidateCount"`
+	ClusterCount   uint32 `json:"clusterCount"`
+	DuplicateCount uint32 `json:"duplicateCount"`
+	Outcome        string `json:"outcome"`
+	TerminalReason string `json:"terminalReason,omitempty"`
+}

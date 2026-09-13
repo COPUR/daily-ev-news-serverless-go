@@ -537,7 +537,11 @@ The initial catalogue is deliberately small; internal step details remain local.
 Content's nine `content.article.*.v1` domain events are local in exactly that
 sense: they commit with the state they announce and are not published to other
 contexts. EVT-CNT-001 and EVT-CNT-002 remain the only facts Content exports
-(ADR-0022).
+(ADR-0022). Acquisition's thirteen domain events are local in the same sense,
+and exports only EVT-ACQ-001 and EVT-ACQ-002 (ADR-0023). Duplicate resolution's
+eight are local and it exports only EVT-DED-001; in particular a model's merge
+proposal is never published, because a suggestion another service consumes is a
+decision (ADR-0024).
 
 | Contract ID | Fact | Owner | Typical consumers | Ordering key |
 | --- | --- | --- | --- | --- |
@@ -545,7 +549,7 @@ contexts. EVT-CNT-001 and EVT-CNT-002 remain the only facts Content exports
 | EVT-ACQ-002 | `acquisition.run.completed.v1` | Acquisition | Workflow, operations projection | run ID |
 | EVT-CNT-001 | `article.normalized.v1` | Content | Dedup, read model | article ID |
 | EVT-CNT-002 | `article.review.state.changed.v1` | Content | Publishing/Newsletter projections | article ID |
-| EVT-DED-001 | `dedup.run.completed.v1` | Duplicate resolution | Content, Workflow | run ID |
+| EVT-DED-001 | `dedup.run.completed.v1` | Duplicate resolution | Content, Workflow | run ID. Carries counts and the threshold the pass decided under, not membership: a consumer needing the membership reads the clusters the run recorded (ADR-0024) |
 | EVT-PUB-001 | `publication.approved.v1` | Publishing | FN-EVT-12 `publication-command-router`, audit | Closed event carries immutable TenantId, channel, publisherConnectionId, publicationId, approvalId/version, contentHash and stable event ID; router derives the per-connection FIFO group without a table read. Q-10 consumer reloads DATA-04 and condition-matches every field before state change |
 | EVT-PUB-002 | `publication.delivery.resolved.v1` | Publishing | Workflow, read model, audit | delivery ID |
 | EVT-NWS-001 | `newsletter.version.created.v1` | Newsletter | Workflow/read model | newsletter ID |

@@ -133,11 +133,12 @@ through `sources.change`.
 
 | Current surface (scope) | Disposition | Target operation / deployable | Class | Grant | WP / gate |
 | --- | --- | --- | --- | --- | --- |
-| `GET /clusters/{id}` (baseline) | port | `clusters.get` on `query-api` | T | `news:read` | WP-5.3 / G5 |
-| `GET /dedup-engine/runs/latest`, `/health`, `/schema` (baseline) | port / retire | `runs.get` via Workflow for the latest dedup run; `/schema` retired (contract lives in `contracts/`) | T | `pipeline:read` | WP-5.3 / G5 |
-| `POST /dedup-engine/runs` (news:write) | port | `runs.start` with stage `dedup` on `operations-api`, `202` | T | `pipeline:run` | WP-5.3 / G5 |
+| `GET /clusters/{id}` (baseline) | port | `clusters.get` on `query-api`. **Implemented** as `ListClusters`, returning each cluster's members and its primary | T | `pipeline:read` | WP-5.3 / G5 |
+| `GET /dedup-engine/runs/latest`, `/health`, `/schema` (baseline) | port / retire | `runs.get` via Workflow for the latest dedup run; `/schema` retired (contract lives in `contracts/`). **Implemented** as `GetRun`, which reports the threshold the pass decided under alongside its counts | T | `pipeline:read` | WP-5.3 / G5 |
+| `POST /dedup-engine/runs` (news:write) | port | `runs.start` with stage `dedup` on `operations-api`, `202`. **Implemented** as `RunDedup` under ADR-0024; no route yet | T | `pipeline:run` | WP-5.3 / G5 |
 | Topics `dedup.candidates.loaded`, `clustering.completed`, `persistence.completed`, `run.failed` | retire | Internal step events stay local to the worker; only `dedup.run.completed.v1` (EVT-DED-001) is published | S | — | WP-5.3 |
-| Collections `dedup_clusters`, `dedup_runs` | port | `DedupCluster` (tenant), run evidence under Workflow | — | — | WP-8.x |
+| Collections `dedup_clusters`, `dedup_runs` | port | `DuplicateCluster` and `DedupRun` (both tenant), plus a member reservation row that makes "an article is in at most one cluster" a storage fact | — | — | WP-8.x |
+| No current surface | new | `proposals.list` and `proposals.answer`. A model may propose a merge the deterministic rules did not make; only a person may answer, and a service principal is refused outright (ADR-0024, P-23) | T | `pipeline:read` to list, `editorial:review` to answer | WP-5.3 / G5 |
 
 ### 3.4 Publishing (core) → Publishing context
 
@@ -263,7 +264,7 @@ G5, ADR-0016 and ADR-0017.
 | `cpo:watches:write` | T | CPO intelligence | watches, acknowledgements | `cpo:manage` |
 | `platform:cpo:admin` | P | CPO intelligence (platform) | `cpo.sync`, shard aliases | `cpo:manage`, `pipeline:operate` |
 | `catalog:read`, `catalog:admin` | T | Product catalog | products, imports, reclassify | `catalog:manage` |
-| `pipeline:read`, `pipeline:run`, `pipeline:recover` | T | Workflow Operations | runs, preflight, retries | `pipeline:operate` |
+| `pipeline:read`, `pipeline:run`, `pipeline:recover` | T | Workflow Operations, Duplicate resolution | runs, preflight, retries; dedup runs, clusters and merge proposals. Answering a merge proposal needs `editorial:review` instead, because a merge changes what readers see (ADR-0024) | `pipeline:operate` |
 | `events:replay` | T | Workflow Operations | `events.replay` | CLI |
 | `tenant:memberships:admin` | T | Tenant Management | memberships | — |
 | `platform:tenants:admin`, `platform:tenants:place`, `platform:tenants:export`, `platform:tenants:offboard` | P | Tenant Management | provisioning, lifecycle, entitlements, placement, export, offboarding | `system:config`, internal admin |
@@ -281,7 +282,7 @@ moves an authority or security gate.
 
 | Slice | Entry | Access classes activated | Deployables | Business functions reachable per tenant | Exit evidence |
 | --- | --- | --- | --- | --- | --- |
-| 0 Foundation (now, ADR-0021 exception) | — | T for Content and Acquisition, enforcing `news:read`, `editorial:review`, `sources:read` and `sources:admin` | `content-editorial-api` (FN-API-16) | Editorial drafting, revision, review, approval, publication and archival; source policies, platform subscriptions, bounded runs and hash-bound receipts. All in memory; Acquisition has no route yet | `make verify`; per-layer coverage floors; the paired-tenant isolation suite |
+| 0 Foundation (now, ADR-0021 exception) | — | T for Content, Acquisition and Duplicate resolution, enforcing `news:read`, `editorial:review`, `sources:read`, `sources:admin`, `pipeline:read` and `pipeline:run` | `content-editorial-api` (FN-API-16) | Editorial drafting, revision, review, approval, publication and archival; source policies, platform subscriptions, bounded runs and hash-bound receipts; deterministic duplicate clustering with human-confirmed merges. All in memory; only Content has a route | `make verify`; per-layer coverage floors; the paired-tenant isolation suite |
 | 1 Identity and tenancy substrate | G1 | B, P (tenant admin), S | `session-api`, `tenant-admission-api`, `tenant-api`, `query-api` health, outbox/inbox dispatchers, `pipeline-starter` | A tenant can be provisioned, given members and selected; no business data yet | G2: one scoped effect under duplicate/crash, tenant-bound auth, bootstrap token, fences, fair queues |
 | 2 Read-only pilot | G2 | R | `query-api` with `cpo.stations.*`, EPDK read ACL, `cpo-platform-sync-worker` | Station and tariff reference reads with `cpo:read` | G3: Tenant A/B/Platform serializer and security parity; latency, skew, cost targets |
 | 3 Acquisition shadow | G3 | T (`sources:*`), P (`platform:sources:admin`), S (scheduler, fetch worker) | `source-api`, `platform-source-api`, `source-scheduler`, `source-fetch-worker` | Tenant-owned source policies, probes, runs and receipts; platform source subscriptions | G4: source policy compliance, receipt parity, error classification, DLQ/replay |
