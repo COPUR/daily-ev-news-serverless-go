@@ -38,6 +38,19 @@ type MergeProposalRepository interface {
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (ProposalPage, error)
 }
 
+// CandidatePool is where this context keeps the articles it may compare.
+//
+// Offer is idempotent on the article: delivery is at least once, and the same
+// article offered twice is one candidate, not two that would trivially cluster
+// with each other.
+//
+// It is declared here rather than in the inbound adapter that calls it, because
+// an outbound adapter implements it. Two sibling adapters that imported each
+// other would be one adapter with two entry points.
+type CandidatePool interface {
+	Offer(ctx context.Context, scope sk.DataScope, candidate domain.Candidate) error
+}
+
 // CandidateSource supplies the articles one pass compares.
 //
 // It is a port rather than a query this context writes, because the articles

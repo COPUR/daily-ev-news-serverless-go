@@ -71,6 +71,10 @@ type ArticleDrafted struct {
 	Locale     Locale
 	Hash       ContentHash
 	Provenance Provenance
+	// Origin is where the article was normalized from, zero for one a person
+	// typed. It is on the drafting fact because that is the only moment it is
+	// established, and a later consumer has no other way to learn it.
+	Origin Origin
 }
 
 // ArticleRevised records a new immutable revision. A correction is one of

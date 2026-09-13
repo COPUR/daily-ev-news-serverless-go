@@ -22,6 +22,25 @@ type DraftCommand struct {
 	Model          ModelAttribution // set when a model produced the draft
 }
 
+// NormalizeRawItemCommand turns one collected raw item into an article.
+//
+// It carries the raw item's identity, the policy it was collected under and the
+// hash of exactly the bytes that were read, so the article records where it
+// came from in a way a later reader can check. The article id is derived from
+// the raw item id rather than minted, which is what makes redelivery of the
+// same collected item produce one article instead of many.
+type NormalizeRawItemCommand struct {
+	AssertedTenant string
+	RawItemId      string
+	SourcePolicyId string
+	SourceHash     string
+	Headline       string
+	Body           string
+	Locale         string
+	ActorId        string
+	Model          ModelAttribution // set when a model performed the normalization
+}
+
 // ReviseCommand appends a new revision to a DRAFT.
 type ReviseCommand struct {
 	AssertedTenant  string

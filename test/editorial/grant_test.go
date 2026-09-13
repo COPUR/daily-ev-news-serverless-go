@@ -1,4 +1,4 @@
-package application_test
+package editorial_test
 
 import (
 	"context"
@@ -10,6 +10,12 @@ import (
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
+
+// These two live in the integration position rather than beside the use cases
+// they exercise, because they wire the real in-memory adapter to the real
+// service. The layer table allows that only here, where the permission is
+// visible: an application package that imported its own adapter would make its
+// ports fictional.
 
 // A capability the membership does not carry is refused, and it is refused the
 // same way a foreign tenant is: a caller must not be able to tell "you are not

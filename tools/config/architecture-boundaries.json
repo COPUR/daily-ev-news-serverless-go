@@ -117,6 +117,11 @@
       "reason": "DDD-004: an inbound adapter that binds an outbound one has skipped the use case, and with it the scope, the invariants and the audit."
     },
     {
+      "fromPrefix": "internal/*/adapters/outbound",
+      "toPrefix": "internal/*/adapters/inbound",
+      "reason": "DDD-004, the same defect mirrored: two sibling adapters that import each other are one adapter with two entry points. A port either side needs belongs in application, where both may depend on it without depending on one another."
+    },
+    {
       "fromPrefix": "cmd",
       "toPrefix": "internal/*/domain",
       "reason": "P-13: a composition root that touches a domain type is making a decision. Decisions live in aggregates."

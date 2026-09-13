@@ -1,0 +1,576 @@
+// Package pipeline_test drives the whole editorial pipeline across four
+// bounded contexts, through their real adapters and real integration events.
+//
+// Each context has its own tests and each proves its own rules. What none of
+// them can prove is that the contexts compose: that a fact one publishes is a
+// fact another can act on, that the identities line up, and that the tenant
+// stays the same the whole way. That is what this is for, and it lives outside
+// internal/ because it is the one position allowed to wire real adapters to
+// real use cases.
+//
+// The pipeline is: a source is registered and collected from, the collected
+// item becomes an article, the article is reviewed and approved, duplicate
+// resolution sees it, and it goes into a newsletter issue that a person
+// approves. No cloud credential is used and nothing leaves the process.
+package pipeline_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
+
+	acqout "github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/adapters/outbound"
+	acqapp "github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
+
+	cntin "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
+	cntout "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
+	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	cntdomain "github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+
+	dedin "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/inbound"
+	dedout "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
+	dedapp "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
+
+	nwsout "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/adapters/outbound"
+	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
+)
+
+var at = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+// coverRaw is a validated cover asset correlation. Approval requires one,
+// because an approved article is one someone saw in full.
+const coverRaw = "mca_7k3b8vn5htgpr61z2m9q4x"
+
+func cntoutCover(fixture tenanttest.Fixture) (cntdomain.MediaCorrelationId, error) {
+	return cntdomain.ParseMediaCorrelationId(coverRaw)
+}
+
+// platform is everything wired together, as a composition root would wire it.
+type platform struct {
+	acquisition *acqapp.Service
+	acqStore    *acqout.Store
+
+	content     *cntapp.Service
+	contentRepo *cntout.MemoryArticleRepository
+	normalizer  *cntin.RawItemNormalizer
+	media       *cntout.StaticMediaGateway
+
+	dedup     *dedapp.Service
+	dedStore  *dedout.Store
+	projector *dedin.ArticleProjector
+
+	newsletter *nwsapp.Service
+
+	objects *objectStore
+	texts   *articleTexts
+}
+
+func wire(t *testing.T) *platform {
+	t.Helper()
+	clock := sk.NewFixedClock(at)
+	ids := sk.NewSequentialIdGenerator()
+	objects := &objectStore{bodies: map[string][]byte{}}
+
+	acqStore := acqout.NewStore()
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqStore.Definitions(), acqStore.Runs(), clock, ids)
+	if err != nil {
+		t.Fatalf("acquisition: %v", err)
+	}
+
+	contentRepo := cntout.NewMemoryArticleRepository()
+	media := cntout.NewStaticMediaGateway()
+	content, err := cntapp.NewService(contentRepo, media, clock, ids)
+	if err != nil {
+		t.Fatalf("content: %v", err)
+	}
+	normalizer, err := cntin.NewRawItemNormalizer(content, objects, "svc_content_normalizer")
+	if err != nil {
+		t.Fatalf("normalizer: %v", err)
+	}
+
+	dedStore := dedout.NewStore()
+	texts := &articleTexts{service: content}
+	dedup, err := dedapp.NewService(dedStore.Runs(), dedStore.Clusters(), dedStore.Proposals(), dedStore.Candidates(), clock, ids)
+	if err != nil {
+		t.Fatalf("dedup: %v", err)
+	}
+	projector, err := dedin.NewArticleProjector(dedStore.Candidates(), texts, clock)
+	if err != nil {
+		t.Fatalf("projector: %v", err)
+	}
+
+	nwsStore := nwsout.NewStore()
+	newsletter, err := nwsapp.NewService(nwsStore.Documents(), nwsStore.Bodies(), clock, ids)
+	if err != nil {
+		t.Fatalf("newsletter: %v", err)
+	}
+
+	return &platform{
+		acquisition: acquisition, acqStore: acqStore,
+		content: content, contentRepo: contentRepo, normalizer: normalizer, media: media,
+		dedup: dedup, dedStore: dedStore, projector: projector,
+		newsletter: newsletter, objects: objects, texts: texts,
+	}
+}
+
+// The whole pipeline, end to end, for one tenant.
+func TestAStoryTravelsFromSourceToNewsletter(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := wire(t)
+
+	// 1. A source is registered under promises this platform will keep.
+	policy, err := plat.acquisition.RegisterPrivateSource(ctx, p.A.Context, registerCommand(p.A.Tenant.String()))
+	if err != nil {
+		t.Fatalf("RegisterPrivateSource: %v", err)
+	}
+	if _, err := plat.acquisition.Enable(ctx, p.A.Context, acqapp.PolicyStateCommand{
+		SourcePolicyId: policy.SourcePolicyId, ExpectedVersion: policy.Version,
+	}); err != nil {
+		t.Fatalf("EnablePolicy: %v", err)
+	}
+
+	// 2. A bounded run collects two items: the same story from two addresses.
+	run, err := plat.acquisition.StartRun(ctx, p.A.Context, acqapp.StartRunCommand{
+		SourcePolicyId: policy.SourcePolicyId, BatchLimit: 10,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	first := plat.collect(t, ctx, p.A.Context, run.RunId, run.Version, "raw_2m9q4x7k3b8vn5htgpr61z", "item-1",
+		"Freight corridor opens to heavy vehicles",
+		"The operator said the corridor between Lyon and Turin will open in March.")
+	second := plat.collect(t, ctx, p.A.Context, run.RunId, first.Version, "raw_7h3k9m2q4x8vn5btgpr61z", "item-2",
+		"Freight corridor opens to heavy vehicles",
+		"The operator said the corridor between Lyon and Turin will open in March.")
+	if _, err := plat.acquisition.CompleteRun(ctx, p.A.Context, acqapp.FinishRunCommand{
+		RunId: run.RunId, ExpectedVersion: second.Version,
+	}); err != nil {
+		t.Fatalf("CompleteRun: %v", err)
+	}
+
+	// 3. Acquisition's facts reach Content. Delivery is at least once, so every
+	//    fact is delivered twice here: the pipeline has to survive that.
+	articles := plat.relayAcquisition(t, ctx, p.A, 2)
+	if len(articles) != 2 {
+		t.Fatalf("%d articles were normalized from 2 collected items", len(articles))
+	}
+
+	// 4. Content's facts reach Duplicate resolution, which sees two candidates.
+	plat.relayContent(t, ctx, p.A, 2)
+	candidates, err := plat.dedStore.Candidates().Candidates(ctx, p.A.Scope, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 2 {
+		t.Fatalf("dedup holds %d candidates, want 2", len(candidates))
+	}
+
+	// 5. A pass finds them to be one story, because their text is identical.
+	result, err := plat.dedup.RunDedup(ctx, p.A.Context, dedapp.RunDedupCommand{})
+	if err != nil {
+		t.Fatalf("RunDedup: %v", err)
+	}
+	if result.ClusterCount != 1 || result.DuplicateCount != 1 {
+		t.Fatalf("the pass decided %+v; the two copies of one story were not merged", result)
+	}
+	clusters, err := plat.dedup.ListClusters(ctx, p.A.Context, "", dedapp.PageRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := clusters.Items[0].PrimaryId
+
+	// 6. The primary is reviewed and approved by a person.
+	approved := plat.approve(t, ctx, p.A, primary)
+
+	// 7. It goes into a newsletter that a person approves.
+	issue, err := plat.newsletter.CreateNewsletter(ctx, p.A.Context, nwsapp.CreateNewsletterCommand{
+		Title: "EV Weekly, issue 12",
+		Body:  []byte("One story this week: the Lyon-Turin corridor."),
+		Items: []nwsapp.ItemInput{{ArticleId: primary, Revision: approved.CurrentRevision}},
+	})
+	if err != nil {
+		t.Fatalf("CreateNewsletter: %v", err)
+	}
+	sent, err := plat.newsletter.Approve(ctx, p.A.Context, nwsapp.ApproveCommand{
+		NewsletterId: issue.Id, ExpectedVersion: issue.Version,
+		VersionNumber: 1, ContentHash: issue.LatestHash,
+		Items: []nwsapp.ItemInput{{ArticleId: primary, Revision: approved.CurrentRevision}},
+	})
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if sent.ApprovedBy != p.A.Context.Subject() {
+		t.Errorf("the issue was approved by %q", sent.ApprovedBy)
+	}
+
+	// The article the issue names is the one duplicate resolution chose, and it
+	// still carries the raw item it was normalized from. That is the chain,
+	// unbroken, from a source to a reader.
+	article, err := plat.content.GetArticle(ctx, p.A.Context, "", primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if article.State != "APPROVED" {
+		t.Errorf("the article in the issue is %s", article.State)
+	}
+	if !recordsItsOrigin(t, ctx, plat, p.A, primary) {
+		t.Error("the article in the issue does not record where it came from")
+	}
+}
+
+// TestTenantIsolationAFactNeverCrossesIntoAnotherTenant hands tenant B the same
+// facts under its own admitted context and checks nothing of A's is reachable,
+// then hands tenant A a fact addressed to B and checks it is refused.
+func TestTenantIsolationAFactNeverCrossesIntoAnotherTenant(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := wire(t)
+
+	policy, err := plat.acquisition.RegisterPrivateSource(ctx, p.A.Context, registerCommand(p.A.Tenant.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plat.acquisition.Enable(ctx, p.A.Context, acqapp.PolicyStateCommand{
+		SourcePolicyId: policy.SourcePolicyId, ExpectedVersion: policy.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := plat.acquisition.StartRun(ctx, p.A.Context, acqapp.StartRunCommand{
+		SourcePolicyId: policy.SourcePolicyId, BatchLimit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := plat.collect(t, ctx, p.A.Context, run.RunId, run.Version, "raw_2m9q4x7k3b8vn5htgpr61z", "item-1",
+		"Corridor opens", "The corridor opens in March.")
+	if _, err := plat.acquisition.CompleteRun(ctx, p.A.Context, acqapp.FinishRunCommand{
+		RunId: run.RunId, ExpectedVersion: item.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := plat.acqStore.PendingOutbox(p.A.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted *events.Envelope
+	var payload events.RawItemAcceptedV1
+	for _, record := range pending {
+		publication, ok, err := acqout.ToIntegrationEvent(p.A.Scope, acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
+			continue
+		}
+		envelope := publication.Envelope
+		accepted, payload = &envelope, publication.Payload.(events.RawItemAcceptedV1)
+	}
+	if accepted == nil {
+		t.Fatal("acquisition published no collection fact")
+	}
+	if accepted.Scope.TenantId != p.A.Tenant.String() {
+		t.Fatalf("the fact names tenant %s", accepted.Scope.TenantId)
+	}
+
+	// Tenant B's handler is given tenant A's fact. The handler takes its scope
+	// from the admitted context and checks the fact against it, so this is a
+	// refusal rather than a write into B.
+	if _, err := plat.normalizer.Handle(ctx, p.B.Context, *accepted, payload); err == nil {
+		t.Fatal("tenant A's collection fact was normalized into tenant B")
+	}
+	page, err := plat.content.ListByState(ctx, p.B.Context, "", "DRAFT", cntapp.PageRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("tenant B holds %d articles from tenant A's fact", len(page.Items))
+	}
+
+	// The same fact through tenant A's own handler lands.
+	if _, err := plat.normalizer.Handle(ctx, p.A.Context, *accepted, payload); err != nil {
+		t.Fatalf("tenant A could not normalize its own fact: %v", err)
+	}
+}
+
+// Delivery is at least once. Normalizing the same collected item repeatedly
+// must produce one article, or a tenant sees the same story three times.
+func TestRedeliveryOfOneCollectedItemProducesOneArticle(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := wire(t)
+
+	envelope, payload := plat.collectOne(t, ctx, p.A)
+	var ids []string
+	for i := 0; i < 3; i++ {
+		article, err := plat.normalizer.Handle(ctx, p.A.Context, envelope, payload)
+		if err != nil {
+			t.Fatalf("delivery %d: %v", i+1, err)
+		}
+		ids = append(ids, article.ArticleId)
+	}
+	if ids[0] != ids[1] || ids[1] != ids[2] {
+		t.Fatalf("three deliveries produced three articles: %v", ids)
+	}
+	page, err := plat.content.ListByState(ctx, p.A.Context, "", "DRAFT", cntapp.PageRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("three deliveries left %d articles", len(page.Items))
+	}
+}
+
+// A collected item whose bytes do not match the hash the receipt recorded is
+// refused. The receipt is evidence only because the hash was taken at the
+// moment of reading; normalizing anything else would make the article's origin
+// a claim nobody checked.
+func TestASubstitutedCollectedItemIsRefused(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := wire(t)
+
+	envelope, payload := plat.collectOne(t, ctx, p.A)
+	plat.objects.bodies[payload.RawItemId] = []byte(`{"headline":"Something else","body":"Not what was collected.","locale":"en"}`)
+
+	if _, err := plat.normalizer.Handle(ctx, p.A.Context, envelope, payload); !errors.Is(err, cntin.ErrUntrustedBody) {
+		t.Fatalf("a substituted body was normalized: %v", err)
+	}
+}
+
+// --- helpers -------------------------------------------------------------------
+
+func registerCommand(tenant string) acqapp.RegisterPrivateSourceCommand {
+	return acqapp.RegisterPrivateSourceCommand{
+		AssertedTenant: tenant,
+		Key:            "ev-freight-wire",
+		Method:         "feed",
+		Endpoint:       "https://feeds.example.com/ev-freight.xml",
+		SourceType:     "official",
+		Compliance: acqapp.ComplianceInput{
+			FetchIntervalSeconds: 300,
+			RequestsPerHour:      12,
+			UserAgent:            "daily-ev-news/1.0 (+https://example.com/bot; bot@example.com)",
+		},
+	}
+}
+
+// collect records one item against a run and stores its body where the content
+// normalizer will look for it.
+func (p *platform) collect(t *testing.T, ctx context.Context, tctx sk.TenantContext, runId string, expected uint64, rawItemId, sourceItemId, headline, body string) acqapp.RunResult {
+	t.Helper()
+	raw, err := json.Marshal(cntin.RawItem{Headline: headline, Body: body, Locale: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.objects.bodies[rawItemId] = raw
+
+	out, err := p.acquisition.RecordItem(ctx, tctx, acqapp.RecordItemCommand{
+		RunId: runId, ExpectedVersion: expected, RawItemId: rawItemId, SourceItemId: sourceItemId,
+		ContentHash: sk.ContentHashOf(raw).String(), ObjectClass: "raw-item", FetchedAt: at,
+	})
+	if err != nil {
+		t.Fatalf("RecordItem %s: %v", sourceItemId, err)
+	}
+	return out
+}
+
+// collectOne runs a minimal collection and returns the published fact.
+func (p *platform) collectOne(t *testing.T, ctx context.Context, fixture tenanttest.Fixture) (events.Envelope, events.RawItemAcceptedV1) {
+	t.Helper()
+	policy, err := p.acquisition.RegisterPrivateSource(ctx, fixture.Context, registerCommand(fixture.Tenant.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.acquisition.Enable(ctx, fixture.Context, acqapp.PolicyStateCommand{
+		SourcePolicyId: policy.SourcePolicyId, ExpectedVersion: policy.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := p.acquisition.StartRun(ctx, fixture.Context, acqapp.StartRunCommand{
+		SourcePolicyId: policy.SourcePolicyId, BatchLimit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.collect(t, ctx, fixture.Context, run.RunId, run.Version, "raw_2m9q4x7k3b8vn5htgpr61z", "item-1",
+		"Corridor opens", "The corridor opens in March.")
+
+	pending, err := p.acqStore.PendingOutbox(fixture.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range pending {
+		publication, ok, err := acqout.ToIntegrationEvent(fixture.Scope,
+			acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok && publication.Envelope.EventType == events.RawItemAccepted {
+			return publication.Envelope, publication.Payload.(events.RawItemAcceptedV1)
+		}
+	}
+	t.Fatal("no collection fact was published")
+	return events.Envelope{}, events.RawItemAcceptedV1{}
+}
+
+// relayAcquisition is the outbox relay, standing in for the deployable that
+// does not exist yet. It delivers every fact twice on purpose.
+func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) []string {
+	t.Helper()
+	pending, err := p.acqStore.PendingOutbox(fixture.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]struct{}{}
+	for _, record := range pending {
+		publication, ok, err := acqout.ToIntegrationEvent(fixture.Scope,
+			acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+		if err != nil {
+			t.Fatalf("mapping %s: %v", record.EventName, err)
+		}
+		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
+			continue
+		}
+		payload := publication.Payload.(events.RawItemAcceptedV1)
+		for delivery := 0; delivery < 2; delivery++ {
+			article, err := p.normalizer.Handle(ctx, fixture.Context, publication.Envelope, payload)
+			if err != nil {
+				t.Fatalf("normalizing %s (delivery %d): %v", payload.RawItemId, delivery+1, err)
+			}
+			seen[article.ArticleId] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	if len(out) != want {
+		t.Fatalf("the relay produced %d articles, want %d", len(out), want)
+	}
+	return out
+}
+
+// relayContent delivers Content's normalization facts to Duplicate resolution,
+// also twice each.
+func (p *platform) relayContent(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) {
+	t.Helper()
+	pending, err := p.contentRepo.PendingOutbox(fixture.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := 0
+	for _, record := range pending {
+		publication, ok, err := cntout.ToIntegrationEvent(fixture.Scope,
+			cntout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+		if err != nil {
+			t.Fatalf("mapping %s: %v", record.EventName, err)
+		}
+		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
+			continue
+		}
+		payload := publication.Payload.(events.ArticleNormalizedV1)
+		for delivery := 0; delivery < 2; delivery++ {
+			if err := p.projector.Handle(ctx, fixture.Context, publication.Envelope, payload); err != nil {
+				t.Fatalf("projecting %s (delivery %d): %v", payload.ArticleId, delivery+1, err)
+			}
+		}
+		delivered++
+	}
+	if delivered != want {
+		t.Fatalf("content published %d normalization facts, want %d", delivered, want)
+	}
+}
+
+// approve moves one article from DRAFT to APPROVED through the real use cases.
+func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, articleId string) cntapp.ArticleResult {
+	t.Helper()
+	article, err := p.content.GetArticle(ctx, fixture.Context, "", articleId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := p.content.SubmitForReview(ctx, fixture.Context, cntapp.SubmitForReviewCommand{
+		ArticleId: articleId, ExpectedVersion: article.Version, ActorId: "act_editor7",
+	})
+	if err != nil {
+		t.Fatalf("SubmitForReview: %v", err)
+	}
+	// An approval names a cover asset the Media context has validated. Here
+	// that validation is seeded directly; in production it is a call.
+	cover, err := cntoutCover(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.media.Validate(fixture.Scope, cover); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := p.content.Approve(ctx, fixture.Context, cntapp.ApproveCommand{
+		ArticleId: articleId, ExpectedVersion: submitted.Version,
+		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
+		CoverAsset: coverRaw, ActorId: "act_editor7",
+	})
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	return approved
+}
+
+// recordsItsOrigin asks the store whether the article still carries the raw
+// item it was normalized from, which is the end of the chain this test follows.
+func recordsItsOrigin(t *testing.T, ctx context.Context, plat *platform, fixture tenanttest.Fixture, articleId string) bool {
+	t.Helper()
+	pending, err := plat.contentRepo.PendingOutbox(fixture.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range pending {
+		publication, ok, err := cntout.ToIntegrationEvent(fixture.Scope,
+			cntout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
+			continue
+		}
+		payload := publication.Payload.(events.ArticleNormalizedV1)
+		if payload.ArticleId == articleId && payload.RawItemId != "" && payload.SourceHash != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// objectStore stands in for the bucket a collected body lives in.
+type objectStore struct{ bodies map[string][]byte }
+
+func (o *objectStore) Fetch(ctx context.Context, scope sk.DataScope, rawItemId string) ([]byte, error) {
+	body, ok := o.bodies[rawItemId]
+	if !ok {
+		return nil, errors.New("no such raw item")
+	}
+	return body, nil
+}
+
+// articleTexts reads an article's text back out of Content for comparison. It
+// goes through the use case rather than the repository, so the scope check
+// applies to it like any other reader.
+type articleTexts struct{ service *cntapp.Service }
+
+func (a *articleTexts) Text(ctx context.Context, scope sk.DataScope, articleId string, revision uint64) (string, string, string, error) {
+	tctx, err := sk.NewSystemTenantContext(sk.ServiceReconciler, scope)
+	if err != nil {
+		return "", "", "", err
+	}
+	view, err := a.service.GetArticle(ctx, tctx, "", articleId)
+	if err != nil {
+		return "", "", "", err
+	}
+	return view.Headline, view.Body, "", nil
+}

@@ -14,7 +14,8 @@ are the Media and Documents decisions, 0020 is the renderer-container
 decision owned by the architecture owner inside WP-0.4, 0021 records the
 module identity and the owner's pre-G0 implementation exception, and
 0022-0025 record the Content and Editorial, Acquisition, Duplicate
-resolution and Newsletter contexts. Numbers are allocated
+resolution and Newsletter contexts, and 0026 records the seams between them.
+Numbers are allocated
 from `main` after rebasing; two open branches never claim the same number
 (roadmap risk R-25).
 
@@ -56,6 +57,7 @@ sections, and a row in the index below.
 | 0023 | Acquisition context: compliance-first collection, expiring robots decisions, version-bound subscriptions and a batch limit fixed at acceptance | Proposed | WP-4.1 | [ADR-0023](ADR-0023-acquisition-context.md) |
 | 0024 | Duplicate resolution: deterministic clustering, a measured similarity threshold, and where a model may not decide | Proposed | WP-5.3 | [ADR-0024](ADR-0024-duplicate-resolution-context.md) |
 | 0025 | Newsletter: immutable versions, an approval bound to exact bytes and revisions, and drafting separated from approving | Proposed | WP-6.1 | [ADR-0025](ADR-0025-newsletter-context.md) |
+| 0026 | The pipeline seams: article origin, idempotent normalization, fact-driven projections, and the archcheck defect this uncovered | Proposed | WP-4.x, WP-5.3 | [ADR-0026](ADR-0026-pipeline-seams.md) |
 
 `Not yet recorded` means the decision is required by the register and its
 context already exists in the package documents, but no record has been
