@@ -11,8 +11,9 @@ the [Go repository decision plan](../GO_AWS_SERVERLESS_REPOSITORY_PLAN.md)
 and the [Implementation roadmap](../aws-serverless/IMPLEMENTATION_ROADMAP.md)
 decision register: 0001–0015 are the package's required decisions, 0016–0019
 are the Media and Documents decisions, 0020 is the renderer-container
-decision owned by the architecture owner inside WP-0.4, and 0021 records the
-module identity and the owner's pre-G0 implementation exception. Numbers are allocated
+decision owned by the architecture owner inside WP-0.4, 0021 records the
+module identity and the owner's pre-G0 implementation exception, and 0022
+records the Content and Editorial slice. Numbers are allocated
 from `main` after rebasing; two open branches never claim the same number
 (roadmap risk R-25).
 
@@ -50,6 +51,7 @@ sections, and a row in the index below.
 | 0019 | Public media delivery to readers | Proposed (Deferred capability) | Deferred | [ADR-0019](ADR-0019-public-media-delivery.md) |
 | 0020 | Renderer container pinned by immutable JRE/Graphviz/font image digest | Proposed | WP-0.7, PR #2 promotion | [ADR-0020](ADR-0020-renderer-container.md) |
 | 0021 | Go module identity and pre-G0 implementation start under a recorded owner exception | Proposed | WP-1.1 | [ADR-0021](ADR-0021-go-module-identity-and-pre-g0-implementation-start.md) |
+| 0022 | Content and Editorial vertical slice: editorial lifecycle, context-local events, route shape, the Media port and the identifier grammars | Proposed | WP-5.1 | [ADR-0022](ADR-0022-content-editorial-vertical-slice.md) |
 
 `Not yet recorded` means the decision is required by the register and its
 context already exists in the package documents, but no record has been

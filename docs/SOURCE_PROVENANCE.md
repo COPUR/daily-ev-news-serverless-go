@@ -27,7 +27,7 @@ Export date: 2026-09-01
   documents, one diagram catalogue, ten PlantUML sources, and ten rendered SVG
   outputs. The target-native refactor below adds the ninth architecture document,
   and the WP-0.0 consolidation below adds six more documents, bringing the
-  current package to 37 files without changing the frozen diagram or
+  current package to 38 files without changing the frozen diagram or
   current-platform evidence.
 - `docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md`.
 - Read-only current-platform evidence snapshots:
@@ -74,6 +74,16 @@ catalogue evidence generated the same day from `COPUR/daily-ev-news-agent` at
 `07fc717`; only route paths, scope names, topic names, collection names and
 configuration keys were used, never values. The two frozen current-platform
 snapshots are unchanged.
+
+## Content and Editorial slice
+
+On 2026-09-13 the Content and Editorial vertical slice was contributed as a
+standalone Go module declaring this repository's module path, together with its
+specification. The specification became
+`docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md` (38 files), with its line
+citations replaced by the symbols they named. The code is target analysis, not
+evidence extracted from the origin application, and it is Proposed under the
+ADR-0021 exception. The two frozen current-platform snapshots are unchanged.
 
 ## Deliberately excluded
 

@@ -200,3 +200,41 @@ per tenant access.
 | E-1 | Added `TENANT_ACCESS_IMPLEMENTATION_PLAN.md`: six target access classes (tenant-member, platform reference read, platform administration, bootstrap, system principal, unauthenticated bounded), the tenant onboarding order, a route-to-operation matrix covering every catalogued surface with disposition, operation, class, grant and work package, a grant register seeding WP-0.3, a slice sequence by access class aligned to G1–G8, and the retire/defer/companion/retain summary | Seeds the WP-0.1 disposition report; no route omitted |
 | E-2 | Grant grammar decision proposed: colon grammar from the API operation BOM is canonical; Media dot names and the `content.read` fixture are to be normalised in WP-0.3 and recorded in ADR-0006 | Open item 4 of the Slack decision register now has a proposal |
 | E-3 | Shared-kernel additions landed for the next code slice: opaque id grammar and generators, `ContentHash`, `Correlation`; versioned `contracts/events` and `contracts/commands` with strict decoding, size bounds and a golden test | Business-context code (Acquisition, Content) is the next slice under ADR-0021 |
+
+## 2026-09-13 — Content and Editorial vertical slice merged
+
+Input: a contributed Go module declaring this repository's module path (58
+files, ~10k lines, standard library only, green standalone with 166 tests of
+which 25 are `TestTenantIsolation*`) and its specification. It overlapped three
+things the repository already had, so this was a merge with kernel surgery, not
+a copy-in. Four decisions were taken by the owner before any code moved.
+
+| # | Action | Result |
+| --- | --- | --- |
+| F-1 | Shared kernel: the incoming sealed **value** `DataScope` and the nine ordered fail-closed admission checks became the base; this repository's uppercase Crockford ULID `TenantId` grammar was kept because the naming guardrails make it normative. `ids.go`, `hash.go` and `correlation.go` were ported; `GrantSet` returned in `grants.go` and now rides on the admission decision rather than the principal | `DataScope.Equal` rewritten so platform equals platform and two unset scopes never do; `DataScope.String` and `AssertTenant` routed through `TenantId`; one `IdGenerator`; fixtures reissued in the canonical grammar with the ambiguous-glyph negatives rebuilt for I, L, O, U |
+| F-2 | Content and Editorial context landed as authored apart from two edits: routes moved under `/v1`, and the two golden records regenerated because they embed tenant ids | 25 ordered state pairs proven exhaustively; approval binds an exact revision and content hash; a cover asset must be validated in the same scope |
+| F-3 | Tools merged rather than replaced (ADR-0022, decision 4). Running the incoming archcheck against this tree produced 23 findings, which sized the work exactly: 4 because `contracts/` was not a legal layer position, 19 because it did not skip dot-directories and walked a nested git worktree | Both sets of rules now hold: nine config-driven rules plus dependency admission and usage; repocheck keeps its line scanner, waiver syntax, branch standard and go.mod inventory checks; covercheck replaces the single-package coverage gate with per-layer floors |
+| F-4 | `make test-tenant-isolation` pointed at a directory that the merge empties. Left alone the gate would have passed while running nothing | It now runs across the module and fails if fewer than twenty isolation tests run |
+| F-5 | Governance: ADR-0022 records the editorial lifecycle superseding the pipeline state list, the nine context-local events, the route shape, the Media port and the two identifier grammars; ADR-0021 and the G0 exception scope amended to name `contracts/` and the one deployable; FN-API-16 added with its execution role and requirement IDs (P-13) | Domain document section 4 now names both state axes; section 7 records that the local events are not integration facts |
+| F-6 | `scripts/verify_artifacts.py` now skips nested git worktrees | Local verification had been failing with 106 errors from a `.claude/worktrees/` copy; CI was unaffected because it checks out clean |
+
+### Not done in this pass and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-10 | No route enforces a grant | The admission contract carries none. `TenantContext` now exposes `HasGrant` so the check has somewhere to land; widening the contract belongs to ADR-0006 |
+| N-11 | The composition root verifies no token | No authorizer is wired, so as composed it refuses every request. That is the safe direction but the deployable is not runnable end to end |
+| N-12 | Persistence is in memory | No DynamoDB adapter and no outbox relay deployable; the transactional outbox is proven against a map |
+| N-13 | Two `ContentHash` types, one per package | Unifying them is a contract change; recorded in ADR-0022 rather than attempted here |
+| N-14 | Media adapter | M7A. The port exists and is stubbed, so the consumer already proves it fails closed |
+
+### Verification performed
+
+`make verify` passes offline: gofmt, `go vet`, race tests, archcheck clean,
+repocheck clean, `go mod tidy -diff` clean, per-layer coverage floors (shared
+kernel 96.8%, domain 95.3%, application 90.4%, adapters 83.2% and 85.3%), both
+fuzz targets, 49 isolation test runs, the Arm64 cross-compile producing a
+statically linked `bootstrap`, and `verify_artifacts.py` with the manifest
+regenerated last. The dependency-admission and dependency-usage rules were
+checked by building a fixture module with an unadmitted import and confirming
+both archcheck and repocheck refuse it.

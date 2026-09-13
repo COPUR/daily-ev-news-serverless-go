@@ -168,6 +168,10 @@ def repository_files() -> list[Path]:
         parts = path.relative_to(ROOT).parts
         if ".git" in parts or "__pycache__" in parts or parts[0] == "build":
             continue
+        # Nested git worktrees are local working copies, excluded from the
+        # repository. Walking one reports every file it contains.
+        if parts[:2] == (".claude", "worktrees"):
+            continue
         if path.suffix.lower() in {".pyc", ".pyo"}:
             continue
         if path.is_symlink():
@@ -248,10 +252,10 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
     renders = sorted((package_root / "diagrams/rendered").glob("*.svg"))
     package_files = [path for path in package_root.rglob("*") if path.is_file()]
     counts = (len(package_files), len(top_level_docs), int(catalogue.is_file()), len(sources), len(renders))
-    if counts != (37, 16, 1, 10, 10):
+    if counts != (38, 17, 1, 10, 10):
         errors.append(
             "AWS package provenance count mismatch: expected "
-            "37 total / 16 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
+            "38 total / 17 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
             f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / {counts[4]}"
         )
 
@@ -261,7 +265,7 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
     for marker in (
         "initial 29-file",
         "eight architecture",
-        "current package to 37 files",
+        "current package to 38 files",
         "ten PlantUML",
         "ten rendered SVG",
     ):
