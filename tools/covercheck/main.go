@@ -29,11 +29,19 @@ type floor struct {
 // The floors. Domain packages carry the invariants, so they are held highest;
 // application packages orchestrate; adapters translate and are additionally
 // covered by golden and integration tests.
+// The patterns are by layer rather than by context, so a new bounded context
+// is gated the day it appears. Naming contexts here would mean a context
+// nobody added to this list is a context nobody covers, and the gap would be
+// silent: the gate would pass because it never looked.
+//
+// "*" matches exactly one path segment.
 var floors = []floor{
 	{"internal/sharedkernel", 85, "the scope vocabulary every context depends on"},
-	{"internal/content/domain", 85, "the aggregates and their invariants"},
-	{"internal/content/application", 75, "the use cases"},
-	{"internal/content/adapters", 70, "mapping and transport, also covered by golden and integration tests"},
+	{"internal/*/domain", 85, "the aggregates and their invariants"},
+	{"internal/*/application", 75, "the use cases"},
+	{"internal/*/adapters", 70, "mapping and transport, also covered by golden and integration tests"},
+	{"internal/platform", 70, "reusable technical adapters"},
+	{"contracts", 70, "the versioned transport contracts"},
 }
 
 // exempt packages are test support: their own coverage is meaningless because
@@ -192,14 +200,50 @@ func isExempt(pkg string) bool {
 	return false
 }
 
-// floorFor picks the most specific matching floor.
+// floorFor picks the most specific matching floor. A pattern with more
+// literal segments wins, so internal/sharedkernel beats internal/*/domain.
 func floorFor(pkg string) (float64, string, bool) {
 	best := floor{}
+	bestScore := -1
 	found := false
 	for _, f := range floors {
-		if strings.HasPrefix(pkg, f.prefix) && len(f.prefix) > len(best.prefix) {
-			best, found = f, true
+		if !matchPrefix(f.prefix, pkg) {
+			continue
+		}
+		score := specificity(f.prefix)
+		if score > bestScore {
+			best, bestScore, found = f, score, true
 		}
 	}
 	return best.minimum, best.why, found
+}
+
+// matchPrefix matches a pattern against a package path, where "*" stands for
+// exactly one segment.
+func matchPrefix(pattern, pkg string) bool {
+	pp := strings.Split(pattern, "/")
+	sp := strings.Split(pkg, "/")
+	if len(sp) < len(pp) {
+		return false
+	}
+	for i, want := range pp {
+		if want != "*" && want != sp[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// specificity counts the literal segments in a pattern, so a wildcard never
+// outranks a name.
+func specificity(pattern string) int {
+	score := 0
+	for _, segment := range strings.Split(pattern, "/") {
+		if segment != "*" {
+			score += 2
+		} else {
+			score++
+		}
+	}
+	return score
 }

@@ -82,3 +82,44 @@ func TestReportFailsBelowTheFloor(t *testing.T) {
 		t.Error("a test-support package was held to a floor")
 	}
 }
+
+// A floor is by layer, not by context, so a bounded context that nobody
+// remembered to add to a list is still gated. Naming contexts would make the
+// gap silent: the gate would pass because it never looked.
+func TestANewContextIsGatedWithoutBeingNamed(t *testing.T) {
+	cases := []struct {
+		pkg  string
+		want float64
+	}{
+		{"internal/acquisition/domain", 85},
+		{"internal/newsletter/domain", 85},
+		{"internal/publishing/application", 75},
+		{"internal/media/adapters/outbound", 70},
+		{"internal/sharedkernel", 85},
+		{"contracts/events", 70},
+	}
+	for _, tc := range cases {
+		got, why, ok := floorFor(tc.pkg)
+		if !ok {
+			t.Errorf("%s has no floor, so it would be ungated", tc.pkg)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%s floor = %.0f, want %.0f", tc.pkg, got, tc.want)
+		}
+		if why == "" {
+			t.Errorf("%s has a floor with no reason", tc.pkg)
+		}
+	}
+
+	// A name still beats a wildcard: the shared kernel is not an adapter.
+	if got, _, _ := floorFor("internal/sharedkernel"); got != 85 {
+		t.Errorf("a literal pattern lost to a wildcard: %.0f", got)
+	}
+
+	// Something outside the layered tree has no floor, and says so rather than
+	// defaulting to zero.
+	if _, _, ok := floorFor("cmd/content-editorial-api"); ok {
+		t.Error("a composition root was given a coverage floor")
+	}
+}
