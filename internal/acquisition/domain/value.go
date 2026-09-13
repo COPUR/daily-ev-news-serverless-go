@@ -373,6 +373,16 @@ func NewCompliance(rate RateLimit, agent UserAgent, robots RobotsDecision, metho
 	return Compliance{rateLimit: rate, userAgent: agent, robots: robots, requiresCredential: requiresCredential}, nil
 }
 
+// RehydrateCompliance rebuilds stored promises without re-running the
+// freshness rule.
+//
+// A stored policy may well be stale; that is what AuthoriseRun is for, and it
+// is checked at the moment a run is admitted. Refusing to load a stale policy
+// would make it unreadable, and so unfixable.
+func RehydrateCompliance(rate RateLimit, agent UserAgent, robots RobotsDecision, requiresCredential bool) Compliance {
+	return Compliance{rateLimit: rate, userAgent: agent, robots: robots, requiresCredential: requiresCredential}
+}
+
 func (c Compliance) RateLimit() RateLimit     { return c.rateLimit }
 func (c Compliance) UserAgent() UserAgent     { return c.userAgent }
 func (c Compliance) Robots() RobotsDecision   { return c.robots }

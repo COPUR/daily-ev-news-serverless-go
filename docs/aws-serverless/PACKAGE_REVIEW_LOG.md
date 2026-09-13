@@ -352,10 +352,35 @@ holds it down.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-19 | Application layer, adapters and a deployable for Acquisition | The domain is the part that carries the compliance rules. The use cases and the in-memory adapters follow the Content shape and are the next slice |
+| N-19 | A deployable for Acquisition | The use cases and adapters landed the same day (entry J below). A deployable waits for the identity decision, like Content's |
 | N-20 | An actual fetcher | An outbound HTTP client belongs to an adapter, and the egress controls it must honour are a cloud-tier concern |
 
 ### Verification performed
 
 `make verify` passes. Acquisition domain coverage is 87.6% against the 85%
 floor for a domain package.
+
+## 2026-09-13 — Acquisition use cases, storage and the two catalogued facts
+
+Completes the vertical slice begun the same day. The domain held the
+compliance rules; this is the layer that makes them reachable and the storage
+that keeps two tenants apart.
+
+| # | Action | Result |
+| --- | --- | --- |
+| J-1 | Application layer: register a private source, subscribe to a platform definition, enable, disable, revise promises, start a run, record an item, complete or fail it, list policies | `sources:read` to read and `sources:admin` to change, checked where the scope is derived so every entry point inherits it. A system principal is exempt, holding no membership |
+| J-2 | Every use case rechecks the stored aggregate's scope after loading it | Defence in depth: even an adapter that returned a foreign aggregate is refused by the use case |
+| J-3 | Key layout: tenant rows lead with `TENANT#<tenantId>`, platform definitions with `PLATFORM#SOURCE`, and a run's receipts hang under the tenant partition | The two scopes never share a partition, and a query that forgot its scope has nothing to build a key from. Asserted directly over the stored rows |
+| J-4 | Records are separate types carrying the tags the domain refuses, revalidated through the domain's own constructors on the way back | Rehydration deliberately does not re-run the robots freshness rule: a stale policy must stay readable to be fixable, and `AuthoriseRun` is where staleness is caught |
+| J-5 | Both catalogued facts are emitted: EVT-ACQ-001 `raw.item.accepted.v1` and EVT-ACQ-002 `acquisition.run.completed.v1`. Every other domain event stays local, including every policy change | Unlike Content, nothing is blocked: the aggregates hold everything the payloads name. What a tenant decided about a source is that tenant's business |
+| J-6 | The raw-item fact now names the item. It carried the run as its aggregate and never named the item itself | A fact about an item that does not name the item is not usable by a consumer |
+| J-7 | The in-memory store returns the port's own error type for not-found rather than a bespoke one | The port's contract is that a caller can test for it; an adapter inventing its own type would make that contract false |
+| J-8 | `tenanttest.FullGrants` now carries the grants every context requires | A fixture that predates a context silently stops exercising the path it was written for |
+
+### Verification performed
+
+`make verify` passes. Coverage: acquisition domain 88.4%, application 76.4%,
+adapters 78.1%, each against the per-layer floor. The end-to-end test drives
+register, enable, run, collect and complete through the real store, then
+replays the events through the integration mapper and decodes each envelope
+with the contract's own strict decoder.
