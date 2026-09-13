@@ -445,3 +445,46 @@ silent inconsistency the review process exists to prevent, so:
 `TestTenantIsolation*` tests. The end-to-end test drives a pass through the real
 store, replays the outbox through the integration mapper, and asserts that
 exactly one fact of the four recorded crosses the context boundary.
+
+## 2026-09-13 — Newsletter: immutable versions and an approval that cannot migrate (ADR-0025)
+
+The last step before content reaches readers directly. Two properties decide
+whether the record is trustworthy afterwards: whether what was approved can
+still be identified, and whether the person named on an approval saw what was
+sent.
+
+| # | Action | Result |
+| --- | --- | --- |
+| M-1 | Versions are append-only and immutable; there is no method that edits one | A revision is a new version, a rollback is a new version derived from an earlier one, and a delete is archival. Removing versions would destroy the evidence of what readers were sent |
+| M-2 | A version records the hash of exactly its content, computed by the use case at the moment of writing | The caller never supplies a hash. The body lives behind its own port addressed by that hash, so storing it is idempotent, and a body read back is re-hashed before it is returned |
+| M-3 | An approval binds one exact version, its exact content hash and its exact article revisions | All three are stated by the approver and all three are checked. An approval given against a stale view is refused rather than applied to whatever is there now |
+| M-4 | A new version after approval drops the approval and emits `newsletter.approval.superseded.v1` | Content nobody approved must not inherit somebody's name, and an audit asks when an approval stopped being true |
+| M-5 | A model may draft; only a person may approve or send | A model-written version records both the model and the person who asked, on the version, so an approver sees what they are approving. `Service.person` refuses a system principal on every path that ends with readers receiving something |
+| M-6 | Drafting and approving are separate grants | That separation is the whole value of an approval: someone other than the drafter can be required to give it. A drafter approving their own issue is refused |
+| M-7 | What was sent takes no new versions and no second send | A correction is a new issue |
+| M-8 | One fact crosses the boundary: EVT-NWS-001, carrying the version's identity, hash, item count and author, never the body | Approval, supersession, sending and archival stay local |
+| M-9 | `tenanttest.FullGrants` gained the three newsletter grants | The fixture refused the happy path until it did, which is the fixture working as documented |
+
+### The gates were broken to check they bite
+
+| Break | Failure | Reverted |
+| --- | --- | --- |
+| Drop the tenant from the newsletter partition key | `TestTenantIsolationANewsletterIsReadableOnlyInsideItsOwnTenant` | yes |
+| Let a service principal approve | `TestAModelMayDraftAnIssueButNeverApproveOne` | yes |
+| Let an approval survive a new version | `TestANewVersionAfterApprovalDropsTheApproval` | yes |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-24 | Delivery to readers | Sending is recorded, not performed. The provider integration is a cloud-tier concern excluded from the G0 exception |
+| N-25 | The model-gateway call behind `refine` | The authorship and refusal paths are proven; which model and where it runs is an ADR-0006 and cloud-tier question |
+| N-26 | An inbound adapter or deployable | Waits on the identity decision, like the three contexts before it |
+
+### Verification performed
+
+`make verify` passes. Coverage: newsletter domain 92.3%, application 85.0%,
+adapters 77.8%, each against its per-layer floor. The end-to-end test drives
+draft, revise, approve, send and read-back through the real store, then replays
+the outbox through the integration mapper and asserts that exactly two of the
+five recorded facts cross the context boundary.
