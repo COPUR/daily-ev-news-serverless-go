@@ -292,3 +292,12 @@ gives Content, and `contracts/events` had no producer at all.
 
 `make verify` passes. The isolation suite is 56 runs. Coverage floors hold with
 the shared kernel at 97.2% and the domain at 95.4%.
+
+### Follow-up closed the same day
+
+The `layers` key in `tools/config/architecture-boundaries.json` was
+documentation mirroring a hard-coded table, and it had already drifted: it
+omitted `contracts` from what an adapter may import while the analyzer allowed
+it. The table now drives the analyzer. A position with no entry is refused
+rather than left unrestricted, and a test proves that narrowing the table
+narrows what is allowed, which is the difference between a rule and a comment.

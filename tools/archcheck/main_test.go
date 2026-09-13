@@ -46,6 +46,17 @@ func fixture(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// writeRules replaces the fixture module's rule file, so a test can prove a
+// rule change reaches the analyzer.
+func writeRules(t *testing.T, root string, cfg rules) {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal rules: %v", err)
+	}
+	write(t, filepath.Join(root, "tools", "config", "architecture-boundaries.json"), string(raw))
+}
+
 func write(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -216,4 +227,71 @@ func TestShippedCodeMayNotImportTheTestPosition(t *testing.T) {
 		"internal/news/application/service.go": "package application\n\nimport _ \"" + testModule + "/test/editorial\"\n",
 	})
 	assertRule(t, found, "layer")
+}
+
+// The layers table in the config is the specification, not a description of
+// one. These prove that editing it changes what the analyzer allows, which is
+// the difference between a rule and a comment.
+func TestTheLayerTableIsTheSpecification(t *testing.T) {
+	t.Run("every position the classifier can return has a rule", func(t *testing.T) {
+		cfg := loadRealRules(t)
+		for _, dir := range []string{
+			"internal/sharedkernel", "internal/platform", "internal/news/domain",
+			"internal/news/application", "internal/news/adapters/inbound",
+			"internal/news/adapters/outbound", "cmd/news-api", "tools/archcheck",
+			"test/editorial", "contracts/events", ".",
+		} {
+			layer, _, ok := layerOf(dir)
+			if !ok {
+				t.Fatalf("%s is not a recognised position", dir)
+			}
+			if _, has := cfg.Layers[layer]; !has {
+				t.Errorf("position %q (from %s) has no entry in the layers table", layer, dir)
+			}
+		}
+	})
+
+	t.Run("a position with no rule is refused rather than left unrestricted", func(t *testing.T) {
+		root := fixture(t, map[string]string{
+			"internal/news/domain/a.go": "package domain\n\nimport _ \"" + testModule + "/internal/sharedkernel\"\n",
+		})
+		cfg := loadRealRules(t)
+		delete(cfg.Layers, "domain")
+		writeRules(t, root, cfg)
+		found, err := check(root, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRule(t, found, "layer")
+	})
+
+	t.Run("narrowing the table narrows what is allowed", func(t *testing.T) {
+		files := map[string]string{
+			"internal/news/application/a.go": "package application\n\nimport _ \"" + testModule + "/internal/news/domain\"\n",
+			"internal/news/domain/d.go":      "package domain\n",
+		}
+		cfg := loadRealRules(t)
+
+		// As shipped, an application may import its own domain.
+		root := fixture(t, files)
+		found, err := check(root, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range found {
+			if f.rule == "layer" {
+				t.Fatalf("the shipped table refused a legal import: %s", f.detail)
+			}
+		}
+
+		// Remove that permission and the same import is refused.
+		narrowed := cfg.Layers["application"]
+		narrowed.MayImport = []string{"sharedkernel"}
+		cfg.Layers["application"] = narrowed
+		found, err = check(root, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRule(t, found, "layer")
+	})
 }

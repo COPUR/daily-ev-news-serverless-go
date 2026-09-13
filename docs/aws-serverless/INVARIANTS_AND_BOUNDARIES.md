@@ -89,7 +89,7 @@ themselves.
 `tools/config/architecture-boundaries.json` — every rule carries the reason a
 reviewer reads when it fires:
 
-- `layers` — the four legal positions and what each may import.
+- `layers` — every legal position and what each may import. This table is what the analyzer reads, not a description of something it hard-codes: editing it changes what is allowed, and a position with no entry is refused rather than left unrestricted.
 - `forbiddenImports` — four named prohibitions (domain ✗ platform, application ✗
   adapters, inbound ✗ outbound, cmd ✗ domain).
 - `forbiddenPackageNames` — `utils`, `helpers`, `common`, `models`, `services`,
