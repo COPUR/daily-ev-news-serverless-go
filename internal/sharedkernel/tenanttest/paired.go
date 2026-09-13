@@ -79,7 +79,7 @@ func Paired(t testing.TB) Pair {
 
 	p := Pair{
 		Clock: sk.NewFixedClock(now),
-		Ids:   sk.NewCountingIdGenerator("3f7k29qd8m4xz6b1vn5htgprwc"),
+		Ids:   sk.NewCountingIdGenerator("9r4t6v8x2z5b7d1f3h5j7k"),
 		Now:   now,
 	}
 	p.A = tenantFixture(t, "tenant-a", TenantARaw, "sub-a-1042", decidedAt)
@@ -102,6 +102,10 @@ func tenantFixture(t testing.TB, name, raw, subject string, decidedAt time.Time)
 		t.Fatalf("tenanttest: parsing %s: %v", name, err)
 	}
 	principal := sk.Principal{Subject: subject, SessionId: "ses-" + name, Verified: true, Placement: CellPrimary}
+	grants, err := sk.NewGrantSet(FullGrants...)
+	if err != nil {
+		t.Fatalf("tenanttest: building the grant set: %v", err)
+	}
 	admission := sk.AdmissionDecision{
 		Admitted:           true,
 		Tenant:             id,
@@ -112,12 +116,37 @@ func tenantFixture(t testing.TB, name, raw, subject string, decidedAt time.Time)
 		Epochs:             sk.Epochs{Lifecycle: 2, Authority: 5, Placement: 1},
 		Placement:          CellPrimary,
 		DecidedAt:          decidedAt,
+		TenantGrants:       grants,
 	}
 	ctx, err := sk.NewTenantContext(principal, admission, decidedAt.Add(30*time.Second), AdmissionStaleness)
 	if err != nil {
 		t.Fatalf("tenanttest: admitting %s: %v", name, err)
 	}
 	return Fixture{Name: name, Tenant: id, Scope: sk.TenantScope(id), Principal: principal, Admission: admission, Context: ctx}
+}
+
+// FullGrants is what the paired fixtures' memberships carry: enough to
+// exercise every happy path. A boundary that needs to prove it refuses a
+// missing grant uses WithGrants to build a membership without it.
+var FullGrants = []sk.Grant{"news:read", "editorial:review"}
+
+// WithGrants returns the fixture's context carrying exactly these grants, so a
+// test can prove that a capability the membership does not have is refused.
+// Everything else about the admission is unchanged, which is the point: the
+// only difference between the happy path and the refusal is the grant.
+func (f Fixture) WithGrants(t testing.TB, grants ...sk.Grant) sk.TenantContext {
+	t.Helper()
+	set, err := sk.NewGrantSet(grants...)
+	if err != nil {
+		t.Fatalf("tenanttest: building the grant set: %v", err)
+	}
+	admission := f.Admission
+	admission.TenantGrants = set
+	ctx, err := sk.NewTenantContext(f.Principal, admission, admission.DecidedAt.Add(30*time.Second), AdmissionStaleness)
+	if err != nil {
+		t.Fatalf("tenanttest: admitting %s with %v: %v", f.Name, grants, err)
+	}
+	return ctx
 }
 
 // CurrentEpochs is what Tenant Management currently reports for the fixtures, so

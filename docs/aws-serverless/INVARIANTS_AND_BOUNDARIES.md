@@ -70,6 +70,7 @@ These are the rules a cross-tenant defect breaks. Start with `doc.go`.
 | T-09 | An aggregate or event is never written into a scope it does not belong to, and a row is never read under a scope it does not belong to | `adapters/outbound/record.go` `ToArticleRecord`, `ToOutboxRecord` and `FromArticleRecord`, each cross-checking the scope it was handed | `TestTenantIsolationWritingAForeignAggregateIsRefused`, `TestFromArticleRecordRefusesCorruptStorage` |
 | T-10 | Even if an adapter returned a foreign aggregate, the use case refuses it | `application/service.go` `scopeFor` and the reload in `mutate` — defence in depth | `TestTenantIsolationAForeignAggregateFromAnAdapterIsRefused` |
 | T-11 | Every admission failure produces the same refusal: the caller learns that it was refused, not which check refused it | `adapters/inbound/problem.go` `statusFor`; `handler.go` `contextFor` | `TestTenantIsolationEveryAdmissionNegativeIsRefusedIdentically` |
+| T-12 | A capability the membership does not carry is refused, and refused identically to a foreign tenant, so a caller cannot learn which tenants it belongs to by comparing errors. A system principal holds no membership and so no grant; its authority is the service allowlist | `application/service.go` `scopeFor`, from the `grants` array in `contracts/tenant-admission.v1.json` | `TestTenantIsolationAGrantTheMembershipLacksIsRefused` (read does not imply write, write does not imply read, no grants can do nothing, and the two refusals are indistinguishable); `TestTenantIsolationASystemContextNeedsNoMembershipGrant` |
 
 The paired fixtures are `internal/sharedkernel/tenanttest`. Tenant A and tenant B
 share the same article id, idempotency key and content hash, so a passing test
@@ -166,6 +167,7 @@ The gates were checked by breaking them, not by trusting them. Measured on
 | --- | --- |
 | `scopeToken` stops leading the key with the tenant | 8 — six in the storage adapter and two over HTTP |
 | `scopeFor` trusts the caller's asserted tenant instead of asserting it | 2 |
+| `scopeFor` stops checking the required grant | 1 |
 | Either break reverted | 0 |
 
 Re-measure after changing any of them. A number here that nobody has

@@ -66,8 +66,9 @@ type admissionBody struct {
 		Placement uint64 `json:"placement"`
 		Recovery  uint64 `json:"recovery"`
 	} `json:"epochs"`
-	Placement string `json:"placement"`
-	DecidedAt string `json:"decidedAt"`
+	Placement string   `json:"placement"`
+	DecidedAt string   `json:"decidedAt"`
+	Grants    []string `json:"grants"`
 }
 
 // Admit asks Tenant Management. requestedTenant says which question to ask; the
@@ -118,6 +119,17 @@ func toAdmissionDecision(body admissionBody) (sk.AdmissionDecision, error) {
 	if err != nil {
 		return sk.AdmissionDecision{}, errors.New("admission decidedAt is not RFC 3339")
 	}
+	grantNames := make([]sk.Grant, 0, len(body.Grants))
+	for _, name := range body.Grants {
+		grantNames = append(grantNames, sk.Grant(name))
+	}
+	grants, err := sk.NewGrantSet(grantNames...)
+	if err != nil {
+		// A malformed grant name is a malformed decision. Dropping it would
+		// silently widen or narrow authority depending on which name it was.
+		return sk.AdmissionDecision{}, errors.New("admission carries a malformed grant name")
+	}
+
 	return sk.AdmissionDecision{
 		Admitted:           body.Admitted,
 		Tenant:             tenant,
@@ -131,7 +143,8 @@ func toAdmissionDecision(body admissionBody) (sk.AdmissionDecision, error) {
 			Placement: body.Epochs.Placement,
 			Recovery:  body.Epochs.Recovery,
 		},
-		Placement: body.Placement,
-		DecidedAt: decidedAt.UTC(),
+		Placement:    body.Placement,
+		DecidedAt:    decidedAt.UTC(),
+		TenantGrants: grants,
 	}, nil
 }
