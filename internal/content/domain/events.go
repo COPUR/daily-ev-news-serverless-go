@@ -47,6 +47,23 @@ const (
 	EventEnrichmentProposed        = "content.article.enrichment_proposed.v1"
 )
 
+// StateChange is the transition an event announces.
+//
+// An event named for a state change that does not say which change it was
+// forces every consumer to re-derive it from the event name, and one of the
+// six transitions cannot be derived at all: ARCHIVED is reachable from DRAFT
+// and from PUBLISHED. Carrying it here keeps the transition table the single
+// specification instead of something each consumer reimplements.
+type StateChange struct {
+	From EditorialState
+	To   EditorialState
+}
+
+// Change returns the transition. It exists so the six state-change events
+// satisfy one interface a consumer can bind to, rather than each consumer
+// type-switching over six concrete types.
+func (c StateChange) Change() StateChange { return c }
+
 // ArticleDrafted records a new article in DRAFT with its first revision.
 type ArticleDrafted struct {
 	eventBase
@@ -69,6 +86,7 @@ type ArticleRevised struct {
 // ArticleSubmittedForReview records that an editor asked for review.
 type ArticleSubmittedForReview struct {
 	eventBase
+	StateChange
 	Revision RevisionNumber
 	Actor    ActorId
 }
@@ -76,6 +94,7 @@ type ArticleSubmittedForReview struct {
 // ArticleRejected records a review that sent the article back to DRAFT.
 type ArticleRejected struct {
 	eventBase
+	StateChange
 	Revision RevisionNumber
 	Actor    ActorId
 	Reason   string
@@ -86,6 +105,7 @@ type ArticleRejected struct {
 // were approved.
 type ArticleRevisionApproved struct {
 	eventBase
+	StateChange
 	Revision   RevisionNumber
 	Hash       ContentHash
 	CoverAsset MediaCorrelationId
@@ -97,6 +117,7 @@ type ArticleRevisionApproved struct {
 // was acted on.
 type ArticleApprovalWithdrawn struct {
 	eventBase
+	StateChange
 	Revision RevisionNumber
 	Actor    ActorId
 }
@@ -104,6 +125,7 @@ type ArticleApprovalWithdrawn struct {
 // ArticlePublished records an immutable, attributable public act.
 type ArticlePublished struct {
 	eventBase
+	StateChange
 	Revision    RevisionNumber
 	Hash        ContentHash
 	CoverAsset  MediaCorrelationId
@@ -114,6 +136,7 @@ type ArticlePublished struct {
 // ArticleArchived records that an article left circulation.
 type ArticleArchived struct {
 	eventBase
+	StateChange
 	Actor ActorId
 }
 
