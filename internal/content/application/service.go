@@ -15,6 +15,20 @@ const (
 	MaxPageLimit     = 100
 )
 
+// The grants this context requires, from the grant register in the tenant
+// access implementation plan. A read grant never implies a write grant.
+//
+// The register gives Content one write grant, so every editorial mutation
+// requires the same one. Whether approval and publication deserve a narrower
+// grant than drafting is a WP-0.3 question; inventing one here would add to
+// the register without its owner.
+const (
+	// GrantRead is required to read articles and listings.
+	GrantRead sk.Grant = "news:read"
+	// GrantEditorial is required for every editorial mutation.
+	GrantEditorial sk.Grant = "editorial:review"
+)
+
 // Service is the Content and editorial use-case layer. It orchestrates; the
 // decisions live in the aggregate.
 type Service struct {
@@ -41,9 +55,15 @@ func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, 
 	return &Service{articles: articles, media: media, clock: clock, ids: ids}, nil
 }
 
-// scopeFor derives the scope for one call. It is the only place a scope enters
-// the use cases, and it refuses anything but an admitted tenant context.
-func (s *Service) scopeFor(tctx sk.TenantContext, asserted string) (sk.DataScope, error) {
+// scopeFor derives the scope for one call and checks the grant it needs. It is
+// the only place a scope enters the use cases, and it refuses anything but an
+// admitted tenant context carrying that grant.
+//
+// A missing grant is refused exactly like a failed admission. The caller learns
+// that it was refused, not which check refused it: distinguishing "you are not
+// in this tenant" from "you are, but you lack this capability" tells an
+// unauthorized caller which tenants it is a member of.
+func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.Grant) (sk.DataScope, error) {
 	scope := tctx.Scope()
 	if err := scope.Validate(); err != nil {
 		return sk.DataScope{}, wrapError(CodeNotAdmitted, err, "the request carries no admitted tenant context")
@@ -55,6 +75,15 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string) (sk.DataScope
 		if err := tctx.AssertTenant(asserted); err != nil {
 			return sk.DataScope{}, wrapError(CodeNotAdmitted, err, "the tenant asserted by the caller does not match the admitted tenant")
 		}
+	}
+	// A system principal has no membership, so it has no grants. Its authority
+	// is its service allowlist and the one command family it may issue, not a
+	// grant it could never hold. It is still confined to the scope it names,
+	// which is what TestTenantIsolationSystemContextIsConfinedToTheScopeItNames
+	// proves; narrowing it to a command family is not yet implemented here.
+	if !tctx.IsSystem() && !tctx.HasGrant(required) {
+		return sk.DataScope{}, newError(CodeNotAdmitted,
+			"the admitted membership does not carry the %s grant", required)
 	}
 	return scope, nil
 }
@@ -93,7 +122,7 @@ func result(a *domain.Article) ArticleResult {
 // one from the injected generator, so the caller cannot choose an identifier
 // that collides with, or probes for, another article.
 func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCommand) (ArticleResult, error) {
-	scope, err := s.scopeFor(tctx, cmd.AssertedTenant)
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantEditorial)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -151,7 +180,7 @@ func (s *Service) mutate(
 	expected uint64,
 	apply func(a *domain.Article, scope sk.DataScope) ([]domain.Event, error),
 ) (ArticleResult, error) {
-	scope, err := s.scopeFor(tctx, asserted)
+	scope, err := s.scopeFor(tctx, asserted, GrantEditorial)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -320,7 +349,7 @@ func (s *Service) ProposeEnrichment(ctx context.Context, tctx sk.TenantContext, 
 
 // GetArticle is the single-article query.
 func (s *Service) GetArticle(ctx context.Context, tctx sk.TenantContext, assertedTenant, rawId string) (ArticleView, error) {
-	scope, err := s.scopeFor(tctx, assertedTenant)
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
 	if err != nil {
 		return ArticleView{}, err
 	}
@@ -362,7 +391,7 @@ func (s *Service) GetArticle(ctx context.Context, tctx sk.TenantContext, asserte
 // ListByState is the listing query. The limit is clamped here, not trusted from
 // the caller.
 func (s *Service) ListByState(ctx context.Context, tctx sk.TenantContext, assertedTenant, rawState string, page PageRequest) (SummaryPage, error) {
-	scope, err := s.scopeFor(tctx, assertedTenant)
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
 	if err != nil {
 		return SummaryPage{}, err
 	}

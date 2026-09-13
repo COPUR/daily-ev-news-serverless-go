@@ -83,13 +83,21 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
 
 ### Negative and accepted risks
 
-- **No route enforces a grant.** The admission contract carries none, so any
-  admitted member of a tenant can perform every editorial action in that
-  tenant. The grants named in the
-  [Tenant access implementation plan](../aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
-  (`news:read`, `editorial:review`) are not yet checked. `TenantContext` now
-  carries `HasGrant`, so the check has somewhere to land; until it does, this
-  context is not fit for more than one role per tenant.
+- **Grants are enforced, but only at two levels of granularity.** *Amended
+  2026-09-13:* the admission contract now carries a `grants` array in the
+  register's colon grammar, and `scopeFor` requires `news:read` to read and
+  `editorial:review` to change anything. A read grant does not imply a write
+  grant and a membership with no grants can do nothing. Whether approval and
+  publication deserve a narrower grant than drafting is a WP-0.3 question;
+  inventing one here would have added to the register without its owner. How a
+  **token** conveys grants remains ADR-0006's decision: this record only fixes
+  the contract between a business context and Tenant Management.
+- **A system principal is exempt from the grant check**, because it holds no
+  membership and so can hold no grant. Its authority is the service allowlist
+  and the single command family it may issue. It stays confined to the scope it
+  names, which is tested, but this context does not yet narrow it to a command
+  family: a reconciler scoped to one tenant can currently read and write that
+  tenant's editorial state.
 - **The composition root verifies no token.** It wires no authorizer, so as
   composed it refuses every request. That is the safe direction, but it means
   the deployable is not runnable end to end.

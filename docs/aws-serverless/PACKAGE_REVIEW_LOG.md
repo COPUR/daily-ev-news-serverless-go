@@ -238,3 +238,31 @@ statically linked `bootstrap`, and `verify_artifacts.py` with the manifest
 regenerated last. The dependency-admission and dependency-usage rules were
 checked by building a fixture module with an unadmitted import and confirming
 both archcheck and repocheck refuse it.
+
+## 2026-09-13 — Grant enforcement closed on the Content slice
+
+Input: the top gap recorded by ADR-0022 the same day — the Content context
+admitted a member to a tenant but enforced no capability, so any admitted
+member could perform every editorial action in that tenant.
+
+| # | Action | Result |
+| --- | --- | --- |
+| G-1 | `contracts/tenant-admission.v1.json` carries a required `grants` array in the register's colon grammar. This is the contract between a business context and Tenant Management; how a **token** conveys grants stays ADR-0006's decision | The vocabulary is settled, so ADR-0006 is left with the claim format and staleness window rather than the grammar |
+| G-2 | `scopeFor` requires `news:read` to read and `editorial:review` to change anything, at the use-case boundary rather than in the handler, so every entry point inherits it | A read grant does not imply a write grant; a membership with no grants can do nothing |
+| G-3 | A missing grant is refused identically to a foreign tenant | Distinguishing them would tell an unauthorized caller which tenants it belongs to. Proven by comparing the two error codes in a test |
+| G-4 | A system principal is exempt: it holds no membership and so can hold no grant, and its authority is the service allowlist | Surfaced by an existing test, which failed the moment the check landed: a reconciler scoped to one tenant could no longer read it |
+| G-5 | `tenanttest` fixtures carry the two grants and gained `WithGrants`, so a boundary can build the same admission minus one capability | The only difference between the happy path and the refusal is the grant |
+| G-6 | Fixed a latent fixture bug the merge introduced: the counting id generator was seeded with a 26-character tenant body, so it minted article ids no aggregate parser accepts | Seed is now a 22-character aggregate-id body |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-15 | A narrower grant for approval and publication than for drafting | The register gives Content one write grant. Inventing `editorial:approve` here would add to the register without its owner; it is a WP-0.3 question |
+| N-16 | Narrowing a system principal to one command family | The kernel has the service allowlist but no command-family check at the use-case boundary. A reconciler scoped to a tenant can currently read and write that tenant's editorial state |
+
+### Verification performed
+
+`make verify` passes. The gate was checked by breaking it: disabling the grant
+check fails one isolation test and reverts to zero. The isolation suite is now
+55 runs, up from 49.

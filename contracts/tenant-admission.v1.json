@@ -5,27 +5,101 @@
   "description": "Tenant Management's answer to whether a verified principal may act in a tenant right now. It is the only source of tenant identity in a request: a tenant value in a path, header, body, object key or model output is at most an assertion to be checked against this decision. Consumers treat every unknown field as an error; adding a field requires v2.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["admitted", "tenantId", "subject", "membershipVersion", "entitlementVersion", "lifecycle", "epochs", "placement", "decidedAt"],
+  "required": [
+    "admitted",
+    "tenantId",
+    "subject",
+    "membershipVersion",
+    "entitlementVersion",
+    "lifecycle",
+    "epochs",
+    "placement",
+    "decidedAt",
+    "grants"
+  ],
   "properties": {
-    "admitted": { "type": "boolean" },
-    "tenantId": { "type": "string", "pattern": "^tnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$", "description": "Opaque and server-generated. Never a name, domain, email or account number." },
-    "subject": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The verified subject this decision was issued for. A decision presented with a different subject is a replay." },
-    "membershipVersion": { "type": "integer", "minimum": 1, "description": "Zero means no membership was ever established." },
-    "entitlementVersion": { "type": "integer", "minimum": 0, "description": "The entitlement policy version the command is admitted under." },
-    "lifecycle": { "type": "string", "enum": ["provisioning", "active", "suspended", "offboarding"] },
+    "admitted": {
+      "type": "boolean"
+    },
+    "tenantId": {
+      "type": "string",
+      "pattern": "^tnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Opaque and server-generated. Never a name, domain, email or account number."
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "The verified subject this decision was issued for. A decision presented with a different subject is a replay."
+    },
+    "membershipVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Zero means no membership was ever established."
+    },
+    "entitlementVersion": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The entitlement policy version the command is admitted under."
+    },
+    "lifecycle": {
+      "type": "string",
+      "enum": [
+        "provisioning",
+        "active",
+        "suspended",
+        "offboarding"
+      ]
+    },
     "epochs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["lifecycle", "authority", "placement", "recovery"],
+      "required": [
+        "lifecycle",
+        "authority",
+        "placement",
+        "recovery"
+      ],
       "description": "Monotonic fences. When any of these moves, every context derived before it is stale.",
       "properties": {
-        "lifecycle": { "type": "integer", "minimum": 0 },
-        "authority": { "type": "integer", "minimum": 0 },
-        "placement": { "type": "integer", "minimum": 0 },
-        "recovery": { "type": "integer", "minimum": 0 }
+        "lifecycle": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "authority": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "placement": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recovery": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
-    "placement": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Which cell serves this tenant. Routing metadata, never business authority." },
-    "decidedAt": { "type": "string", "format": "date-time", "description": "UTC. Consumers bound how long a decision may be reused in minutes, not for a session: caching it for a session defeats revocation." }
+    "placement": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Which cell serves this tenant. Routing metadata, never business authority."
+    },
+    "decidedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC. Consumers bound how long a decision may be reused in minutes, not for a session: caching it for a session defeats revocation."
+    },
+    "grants": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(:[a-z][a-z0-9-]*){1,2}$"
+      },
+      "maxItems": 64,
+      "uniqueItems": true,
+      "description": "The grants the membership carries, in the <context>:<capability>[:<verb>] grammar of the API operation bill of materials. Authorization is stated here because only Tenant Management can state it; a claim copied into a token is a copy of this fact, not the fact. An admitted membership with no grants can read nothing and change nothing."
+    }
   }
 }
