@@ -171,10 +171,31 @@ source remains tenant-scoped.
 
 ### Article
 
+Two different state axes exist and both are real. The first is what the
+acquisition and processing pipeline did to the raw item; the second is what an
+editor decided about the article. Confusing them is how a "state" becomes
+ambiguous, so they are named separately (ADR-0022).
+
+Pipeline progress, carried by `AcquisitionRun` and `RawItemReceipt` in
+Acquisition and by the processing steps in Content:
+
 ```text
 accepted → normalized → enriched → deduped → review_needed → approved
                   ↘ rejected                 ↘ rejected
 ```
+
+Editorial decision, carried by the `Article` aggregate itself:
+
+```text
+DRAFT → UNDER_REVIEW → APPROVED → PUBLISHED → ARCHIVED
+   ↖ reject ──┘            ↖ withdraw ─┘
+```
+
+`ARCHIVED` is terminal, every self-transition is absent so a repeated command
+is refused rather than absorbed, and an approval binds an exact revision and
+its content hash: withdrawal and a new revision both discard it. The
+transition table is the specification and is tested over all twenty-five
+ordered pairs.
 
 Reprocessing creates a new revision or explicit supersession. It does not mutate
 already approved evidence invisibly.
@@ -513,6 +534,10 @@ and auditing actor, target and reason; the path value alone grants nothing.
 
 Facts are past tense and owned by the context whose transaction made them true.
 The initial catalogue is deliberately small; internal step details remain local.
+Content's nine `content.article.*.v1` domain events are local in exactly that
+sense: they commit with the state they announce and are not published to other
+contexts. EVT-CNT-001 and EVT-CNT-002 remain the only facts Content exports
+(ADR-0022).
 
 | Contract ID | Fact | Owner | Typical consumers | Ordering key |
 | --- | --- | --- | --- | --- |

@@ -32,13 +32,18 @@ in the scaffold ADR.
    path. The repository is private and the module is not published to a
    proxy or index. The toolchain is pinned by the `go` and `toolchain`
    directives in `go.mod` and by `.tool-versions`.
-3. **Scope of the first implementation slice (M1 foundation).**
+3. **Scope of the implementation slices.** The first slice (M1 foundation) is
    `internal/sharedkernel` (`TenantId`, `DataScope`, principal and tenant
    contexts, clock), the paired Tenant A / Tenant B / Platform fixtures, the
-   `test/tenantisolation` suite, `tools/archcheck`, `tools/repocheck`, the
-   Makefile and the `pr-verify` workflow. No `cmd/` deployable exists until
-   its owning work package creates it with its BOM ID, IaC function,
-   execution role and requirement IDs (P-13).
+   tenant-isolation suite, `tools/archcheck`, `tools/repocheck`,
+   `tools/covercheck`, the Makefile and the `pr-verify` workflow.
+   **Amended 2026-09-13** to add `contracts/` (versioned transport contracts,
+   which the machine check already admitted but this list did not name) and
+   the Content and Editorial slice of ADR-0022, including its one deployable
+   `cmd/content-editorial-api`. A deployable still arrives with its BOM ID,
+   IaC function, execution role and requirement IDs (P-13); FN-API-16 records
+   this one. No further deployable is created until its owning work package
+   creates it the same way.
 4. **Status of the code.** Everything built under the exception is Proposed
    code with no authority. It is candidate G1 evidence and is not evidence
    that G0 or G1 passed. The Node.js/MongoDB platform remains the sole

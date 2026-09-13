@@ -123,7 +123,7 @@ through `sources.change`.
 | --- | --- | --- | --- | --- | --- |
 | `GET /articles/page`, `GET /articles/{id}` (baseline) | port | `articles.list`, `articles.get` on `query-api`; tenant-leading `STATE#<state>#<day>` projection | T | `news:read` | WP-5.1 / G5 |
 | `GET /article-variants/page`, `/{id}` (baseline) | port | `articles.variants.list/get` on `query-api` | T | `news:read` | WP-5.1 / G5 |
-| `PATCH /articles/{id}/status` (news:write) | port | `articles.review` on `content-api`; explicit transition table, expected revision, unique review command | T | `editorial:review` | WP-5.1 / G5 |
+| `PATCH /articles/{id}/status` (news:write) | port | `articles.review` on `content-editorial-api` (FN-API-16); explicit transition table, expected revision, unique review command. **Implemented** as `/v1/tenants/{tenantId}/articles/{id}/{submit-for-review,rejection,approval,publication,archival}` under ADR-0022; the grant is not yet enforced | T | `editorial:review` | WP-5.1 / G5 |
 | `POST /articles/{id}/enrich`, `POST /articles/enrich/backfill` (news:write, X) | port | `articles.enrich` → `202`; `content-worker` (S) fetches under the source policy's compliance attributes; backfill is a bounded Workflow run | T + S | `editorial:review` | WP-5.2 / G5 |
 | MCP `search_business_news` (read-only) | retain | Business-intelligence MCP stays a local read-only adapter or is rebuilt on `articles.list` later | — | — | WP-7.4 disposition |
 | Topic `dedup.run.requested` | port | `dedup.run.requested.v1` (CMD-DED-001) to `dedup-worker` | S | — | WP-5.3 / G5 |
@@ -281,7 +281,7 @@ moves an authority or security gate.
 
 | Slice | Entry | Access classes activated | Deployables | Business functions reachable per tenant | Exit evidence |
 | --- | --- | --- | --- | --- | --- |
-| 0 Foundation (now, ADR-0021 exception) | — | none | none | none; shared kernel, contracts, Acquisition and Content domain models and in-memory adapters exist as Proposed code | `make verify`; Tenant A/B/Platform kernel fixtures |
+| 0 Foundation (now, ADR-0021 exception) | — | T for Content only, with no grant check | `content-editorial-api` (FN-API-16) | Editorial drafting, revision, review, approval, publication and archival per tenant, in memory. Every other capability is unimplemented | `make verify`; per-layer coverage floors; twenty-five paired-tenant isolation tests |
 | 1 Identity and tenancy substrate | G1 | B, P (tenant admin), S | `session-api`, `tenant-admission-api`, `tenant-api`, `query-api` health, outbox/inbox dispatchers, `pipeline-starter` | A tenant can be provisioned, given members and selected; no business data yet | G2: one scoped effect under duplicate/crash, tenant-bound auth, bootstrap token, fences, fair queues |
 | 2 Read-only pilot | G2 | R | `query-api` with `cpo.stations.*`, EPDK read ACL, `cpo-platform-sync-worker` | Station and tariff reference reads with `cpo:read` | G3: Tenant A/B/Platform serializer and security parity; latency, skew, cost targets |
 | 3 Acquisition shadow | G3 | T (`sources:*`), P (`platform:sources:admin`), S (scheduler, fetch worker) | `source-api`, `platform-source-api`, `source-scheduler`, `source-fetch-worker` | Tenant-owned source policies, probes, runs and receipts; platform source subscriptions | G4: source policy compliance, receipt parity, error classification, DLQ/replay |
@@ -320,7 +320,10 @@ mixed-scope contexts, and the paired-tenant isolation test in
 
 1. ADR-0006: identity provider and token binding (Keycloak/DPoP continuity
    versus Cognito), bootstrap and business token classes, grant claim
-   format, and the colon grant grammar including the Media rename.
+   format, and the colon grant grammar including the Media rename. It must
+   also add grants to the `TenantAccessDecision` contract: the Content slice
+   admits a member to a tenant but enforces no grant, so today every admitted
+   member can perform every editorial action in that tenant (ADR-0022).
 2. WP-0.6: confirmation that the EPDK/CPO station read is the first pilot
    (slice 2).
 3. ADR-9: external-source compliance for the X read connector.
