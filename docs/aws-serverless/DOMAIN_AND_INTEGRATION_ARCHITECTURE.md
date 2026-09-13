@@ -561,8 +561,8 @@ editorial judgement its own dependency (ADR-0025).
 | EVT-CPO-004 | `cpo.watch.removed.v1` | CPO intelligence | tenant read model/audit | watch ID |
 | EVT-CPO-005 | `cpo.station.snapshot.accepted.v1` | CPO intelligence | platform CPO fan-out planner/read model | station ID |
 | EVT-CAT-001 | `catalog.import.activated.v1` | Product catalog | read model/audit | import ID |
-| EVT-WFL-001 | `pipeline.run.progressed.v1` | Workflow operations | progress/read model | run ID |
-| EVT-WFL-002 | `pipeline.run.terminated.v1` | Workflow operations | operations/read model | run ID |
+| EVT-WFL-001 | `pipeline.run.progressed.v1` | Workflow operations | progress/read model | run ID. Names both the stage left and the stage reached, so a consumer can tell a retry from an advance (ADR-0027) |
+| EVT-WFL-002 | `pipeline.run.terminated.v1` | Workflow operations | operations/read model | run ID. Distinguishes completed, failed and abandoned: a run someone stopped on purpose is not an incident (ADR-0027) |
 | EVT-TEN-001 | `tenant.membership.changed.v1` | Tenant Management | identity/access projections, audit | tenant ID + subject ID |
 | EVT-TEN-002 | `tenant.suspending.v1` | Tenant Management | access/routing projections and audit | Semantic fact emitted from FN-WRK-29's protected transition through the metadata-only Tenant Management semantic outbox; it never enters Q-16 or commands FN-WRK-13A. Internal work uses CMD-TEN-022 |
 | EVT-TEN-003 | `tenant.context.fenced.v1` | Named mutating business context in Go or the still-authoritative legacy runtime | tenant lifecycle controller, audit | tenant ID + context + authority runtime/contract version; payload binds fence tenant epoch and context authority epoch |

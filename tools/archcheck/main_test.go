@@ -341,3 +341,17 @@ func TestOutboundMayNotBindInbound(t *testing.T) {
 	})
 	assertRule(t, found, "boundary")
 }
+
+// A context's own outbound adapter is not foreign to it. This is the positive
+// half of TestOneContextMayNotImportAnother, and it exists because a rule that
+// forbade the pair outright once stopped a process manager from persisting its
+// own runs (ADR-0027).
+func TestAContextMayImportItsOwnOutboundAdapter(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go":      "package outbound\n",
+		"internal/news/adapters/outbound/db_test.go": "package outbound_test\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+	})
+	if len(found) != 0 {
+		t.Fatalf("a context importing its own outbound adapter was refused: %v", summarise(found))
+	}
+}
