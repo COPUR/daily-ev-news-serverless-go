@@ -301,3 +301,61 @@ omitted `contracts` from what an adapter may import while the analyzer allowed
 it. The table now drives the analyzer. A position with no entry is refused
 rather than left unrestricted, and a test proves that narrowing the table
 narrows what is allowed, which is the difference between a rule and a comment.
+
+## 2026-09-13 — Acquisition context: the policy under which collection is allowed
+
+Input: the roadmap's next business context after Content (WP-4.1), and the one
+piece of backend business functionality that needs no owner decision: no cloud
+resource, no new dependency, no identity decision.
+
+The context exists to answer one question before any outbound request is made:
+is this platform allowed to collect from this source, right now, under promises
+someone can be held to. That is a business rule, so it lives in the aggregate
+where no entry point can route around it.
+
+| # | Aggregate | What it holds |
+| --- | --- | --- |
+| I-1 | `PlatformSourceDefinition` (PlatformScope) | A source the platform operates for every tenant. Tenant-immutable and versioned, so changing it never silently changes what a tenant agreed to collect |
+| I-2 | `SourcePolicy` (TenantScope) | A tenant's decision to collect, either private or a subscription binding an **exact** definition version. Starts disabled: a policy existing is not a decision to collect |
+| I-3 | `AcquisitionRun` | One bounded attempt, inheriting its scope from the policy rather than choosing one, with the batch limit fixed at acceptance |
+| I-4 | `RawItemReceipt` | Immutable evidence of one item, carrying the hash of exactly the bytes read. The hash is what later lets a context say an article came from these bytes and no others |
+
+### The compliance rules, and where they bite
+
+| Rule | Enforced at | Proven by |
+| --- | --- | --- |
+| A source whose robots.txt says no is not read | `NewCompliance` refuses it for a scrape | `TestRobotsDisallowIsRefusedForAScrape` |
+| A robots check never made and one made too long ago are the same thing | `RobotsDecision.FreshAt`, 24-hour window | `TestAScrapeNeedsAFreshRobotsDecision` |
+| A paywall or login with no issued credential is an unconfigured connector, not a workaround target | `NewCompliance` | `TestAnAccessWallIsNeverBypassed` |
+| The user agent names this platform, offers contact, and imitates no browser or crawler | `ParseUserAgent` | `TestTheUserAgentIsHonestAndContactable` |
+| The pace has a floor and cannot contradict itself | `NewRateLimit` | `TestTheRateLimitIsAPromiseNotATuningKnob` |
+| An endpoint is HTTPS, a public host, and carries no credential | `ParseEndpoint` | `TestTheEndpointIsPublicHttpsAndCarriesNoSecret` |
+| Every human spelling is an alias, so a source is never enabled twice | `ParseSourceKey` | `TestASourceKeyIsCanonical` |
+| Promises that stop holding stop the collection in the same command | `ReviseCompliance` disables | `TestRevisingPromisesThatNoLongerHoldDisablesThePolicy` |
+| A stale subscription or a disabled definition stops the subscriber | `AuthoriseRun` | `TestASubscriptionBindsAnExactDefinitionVersion`, `TestADisabledDefinitionStopsItsSubscribers` |
+| A bounded read never becomes a crawl | batch limit fixed at acceptance | `TestTheBatchLimitIsFixedAtAcceptance` |
+
+Run states are `ACCEPTED → FETCHING → COMPLETED | FAILED`, with both terminal
+and every self-transition absent, tested over all sixteen ordered pairs. A
+failed run keeps its receipts: what was read was read.
+
+### A guardrail gap this surfaced and closed
+
+`tools/covercheck` named contexts in its floors, so the new context was
+ungated and the gate passed because it never looked. The floors are now by
+layer (`internal/*/domain` 85%, `internal/*/application` 75%,
+`internal/*/adapters` 70%), with a literal pattern still beating a wildcard, so
+a bounded context is gated the day it appears. `TestANewContextIsGatedWithoutBeingNamed`
+holds it down.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-19 | Application layer, adapters and a deployable for Acquisition | The domain is the part that carries the compliance rules. The use cases and the in-memory adapters follow the Content shape and are the next slice |
+| N-20 | An actual fetcher | An outbound HTTP client belongs to an adapter, and the egress controls it must honour are a cloud-tier concern |
+
+### Verification performed
+
+`make verify` passes. Acquisition domain coverage is 87.6% against the 85%
+floor for a domain package.
