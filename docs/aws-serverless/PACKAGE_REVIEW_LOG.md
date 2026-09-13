@@ -648,11 +648,31 @@ an opinion about, and none by reading the rules.
 | --- | --- | --- |
 | N-37 | Extending the rule to other non-text content | The repository holds legitimate SVG and PNG. A general "no binary" rule would be broad enough to be waived, which is worse than a narrow one that is obeyed |
 | N-29 | Wiring the process manager to the four contexts it names | Deliberately not in the same change as defining the state machine. It records where a run is; something still has to do the work |
+
 | N-30 | A backoff policy and per-stage retry budgets | Five attempts is a bound, not a tuning. A measured policy needs production behaviour to measure |
 | N-31 | A deadline on a stalled run | Making a stalled run visible is an alarm, which is cloud-tier work |
 | N-32 | A deployable | Waits on ADR-0006, like the four contexts before it |
 
+### Driving the pipeline with it found an off-by-one
+
+`test/pipeline` now drives the whole editorial pipeline through the process
+manager, with the orchestration in the composition-root position rather than
+inside the context.
+
+Doing that found a defect the unit tests had not: a stage reached by completing
+the one before it recorded no attempt, because only `Begin` counted. Every stage
+after the first had one more execution than its budget named, and the defect was
+invisible until a stage failed repeatedly, which is exactly when a retry bound
+matters. Entering a machine stage now counts as an attempt; arriving at a stage
+that needs a person does not, because the attempt starts when somebody resumes.
+
+That is the argument for integration tests that exercise a failure path rather
+than only a happy one. The unit tests were thorough and green, and the property
+they were checking was the wrong shape.
+
 ### Verification performed
 
 `make verify` passes. Coverage: workflow domain 93.9%, application 86.0%,
-adapters 75.6%, each against its per-layer floor.
+adapters 75.6%, each against its per-layer floor. `test/pipeline` drives the
+pipeline through the process manager, including a stage that always fails and a
+stage that fails once and recovers.

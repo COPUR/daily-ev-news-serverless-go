@@ -90,6 +90,24 @@ reason is recorded in the config's own comment, and
 `TestAContextMayImportItsOwnOutboundAdapter` pins the distinction so the pair is
 not forbidden outright again.
 
+## What driving the pipeline with it found
+
+`test/pipeline` now drives the whole editorial pipeline through this process
+manager, with the orchestration in the composition-root position rather than
+inside the context: a process manager that imported the contexts it coordinates
+would make their models part of its own, and the layer table refuses it.
+Workflow Operations knows stage names; what a stage means is knowledge the
+wiring holds.
+
+Doing that immediately found an off-by-one. A stage reached by completing the
+one before it recorded no attempt, because only `Begin` counted. Every stage
+after the first therefore had one more execution than its budget named. The
+defect was invisible until a stage failed repeatedly, which is precisely when a
+retry bound matters. Entering a machine stage now counts as an attempt;
+arriving at a stage that needs a person does not, because the attempt starts
+when somebody resumes the run.
+`TestEnteringAStageCountsAsAnAttemptHoweverTheRunGotThere` holds it down.
+
 ## Consequences
 
 ### Positive

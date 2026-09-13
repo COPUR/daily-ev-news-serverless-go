@@ -227,6 +227,16 @@ func (r *PipelineRun) CompleteStage(now time.Time) ([]Event, error) {
 		}
 	}
 	r.stage = next
+	// Entering a machine stage is an attempt at it. Counting only the attempts
+	// that go through Begin would leave every stage after the first with one
+	// more execution than its budget names, which is the kind of off-by-one
+	// that is only visible when something fails repeatedly.
+	//
+	// A stage that needs a person is not attempted by arriving at it: the
+	// attempt starts when someone resumes the run.
+	if to == StateRunning {
+		r.attempts[next]++
+	}
 	r.advance(to, now)
 	return []Event{RunProgressed{
 		eventBase: r.base(EventRunProgressed, r.updatedAt),
