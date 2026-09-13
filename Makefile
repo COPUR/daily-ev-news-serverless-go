@@ -1,56 +1,66 @@
-# Repository verification targets (development plan section 2.3). Every
-# target runs without cloud credentials. `verify-fast` is the pre-integration
-# check; `verify` is everything a pull request runs.
+# Verification runs on a clean clone with no cloud credential. If something only
+# passes against a live account, the design is wrong, not the target (P-32).
 
 GO ?= go
 PKGS := ./...
-KERNEL := ./internal/sharedkernel/
 BUILD_DIR := build
-COVERAGE_MIN := 85
 
-.PHONY: verify-fast verify fmt-check vet test-unit test-fuzz test-tenant-isolation \
-	archcheck repocheck tidy-check coverage build-arm64 docs-verify clean
+.PHONY: help
+help: ## List the targets
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2}'
 
-verify-fast: fmt-check vet test-unit archcheck repocheck
+.PHONY: fmt
+fmt: ## Format the module
+	gofmt -w $(shell find . -name '*.go' -not -path './build/*' -not -path './.*')
 
-verify: verify-fast tidy-check coverage test-fuzz test-tenant-isolation build-arm64 docs-verify
-
-fmt-check:
-	@unformatted=$$(gofmt -l $$(git ls-files '*.go' 2>/dev/null || find . -name '*.go' -not -path './build/*')); \
+.PHONY: fmt-check
+fmt-check: ## Fail if anything is unformatted
+	@unformatted=$$(gofmt -l $$(git ls-files '*.go')); \
 	if [ -n "$$unformatted" ]; then echo "gofmt required:"; echo "$$unformatted"; exit 1; fi
+	@echo "gofmt: clean"
 
-vet:
+.PHONY: vet
+vet: ## Run go vet
 	$(GO) vet $(PKGS)
 
-test-unit:
+.PHONY: test-unit
+test-unit: ## Run the unit tests under the race detector
 	$(GO) test -race -count=1 $(PKGS)
 
-test-fuzz:
-	$(GO) test -run '^$$' -fuzz 'FuzzParseTenantId' -fuzztime 10s $(KERNEL)
-	$(GO) test -run '^$$' -fuzz 'FuzzTenantIdRoundTrip' -fuzztime 10s $(KERNEL)
+.PHONY: test-fuzz
+test-fuzz: ## Run the seeded fuzz targets briefly
+	$(GO) test -run '^$$' -fuzz 'FuzzParseTenantId' -fuzztime 10s ./internal/sharedkernel/
+	$(GO) test -run '^$$' -fuzz 'FuzzTenantIdRoundTrip' -fuzztime 10s ./internal/sharedkernel/
 
-test-tenant-isolation:
-	$(GO) test -count=1 -run 'TenantIsolation' ./test/tenantisolation/
+# The isolation tests live in several packages, so this runs across the module.
+# Pointing it at one directory is how the gate passes while testing nothing.
+.PHONY: test-tenant-isolation
+test-tenant-isolation: ## Run only the tenant isolation gate
+	@count=$$($(GO) test -race -count=1 -run 'TestTenantIsolation' -v $(PKGS) 2>/dev/null | grep -c '^=== RUN   TestTenantIsolation' || true); \
+	echo "tenant isolation: $$count test(s)"; \
+	if [ "$$count" -lt 20 ]; then echo "expected at least 20 isolation tests; the gate is not running what it claims"; exit 1; fi
+	$(GO) test -race -count=1 -run 'TestTenantIsolation' $(PKGS)
 
-archcheck:
-	$(GO) run ./tools/archcheck
+.PHONY: archcheck
+archcheck: ## Enforce the layer positions, the import table and dependency admission
+	$(GO) run ./tools/archcheck .
 
-repocheck:
-	$(GO) run ./tools/repocheck
+.PHONY: repocheck
+repocheck: ## Enforce repository hygiene, the branch standard and the dependency inventory
+	$(GO) run ./tools/repocheck .
 
-tidy-check:
+.PHONY: tidy-check
+tidy-check: ## Fail if go.mod or go.sum would change
 	$(GO) mod tidy -diff
 
-coverage:
+.PHONY: cover
+cover: ## Enforce the per-layer coverage floors
 	@mkdir -p $(BUILD_DIR)
-	$(GO) test -count=1 -coverprofile=$(BUILD_DIR)/coverage.out $(KERNEL)
-	@total=$$($(GO) tool cover -func=$(BUILD_DIR)/coverage.out | awk '/^total:/ {sub("%","",$$3); print $$3}'); \
-	echo "sharedkernel coverage: $$total% (minimum $(COVERAGE_MIN)%)"; \
-	awk -v t="$$total" -v m="$(COVERAGE_MIN)" 'BEGIN { exit (t+0 >= m+0) ? 0 : 1 }'
+	$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > /dev/null
+	$(GO) run ./tools/covercheck $(BUILD_DIR)/coverage.out
 
-# Cross-compile every deployable under cmd/ as a static Arm64 bootstrap.
-# No deployable exists before its owning work package creates it.
-build-arm64:
+.PHONY: build-arm64
+build-arm64: ## Build every deployable for Lambda
 	@mkdir -p $(BUILD_DIR)
 	@found=0; for dir in cmd/*/; do \
 	  [ -d "$$dir" ] || continue; found=1; name=$$(basename "$$dir"); \
@@ -60,8 +70,17 @@ build-arm64:
 	done; \
 	if [ "$$found" = 0 ]; then echo "build-arm64: no deployables yet (cmd/ is created by its owning work package)"; fi
 
-docs-verify:
+.PHONY: docs-verify
+docs-verify: ## Verify the documentation artifacts and the manifest
 	python3 scripts/verify_artifacts.py
 
-clean:
+.PHONY: verify-fast
+verify-fast: fmt-check vet test-unit archcheck repocheck ## The pre-integration gate
+
+.PHONY: verify
+verify: verify-fast tidy-check cover test-fuzz test-tenant-isolation build-arm64 docs-verify ## The pre-pull-request gate
+	@echo "verify: all gates passed"
+
+.PHONY: clean
+clean: ## Remove build output
 	rm -rf $(BUILD_DIR)

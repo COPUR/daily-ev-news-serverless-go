@@ -13,34 +13,14 @@ import (
 	"strings"
 )
 
+// The branch standard and the dependency inventory are repository rules that
+// are not about the content of a line, so they live beside the scanner rather
+// than inside it.
+
 var (
 	// Branch standard from the development plan section 3.1.
 	branchRe = regexp.MustCompile(`^(feature|bugfix|hotfix|release|chore|docs|refactor|test|codex|dependabot|infra|contract|ci|adr)/[a-z0-9]+([._/-][a-z0-9]+)*$`)
-
-	textSuffixes = map[string]bool{
-		".go": true, ".md": true, ".py": true, ".sh": true, ".yml": true, ".yaml": true,
-		".json": true, ".txt": true, ".mod": true, ".sum": true, ".toml": true, ".puml": true,
-	}
-	textNames = map[string]bool{"Makefile": true, ".tool-versions": true, ".gitignore": true, ".editorconfig": true, "CODEOWNERS": true}
-
-	hygienePatterns = []struct {
-		name string
-		re   *regexp.Regexp
-	}{
-		{"user-home path literal", regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(?:/Users|/home)/[A-Za-z][A-Za-z0-9._-]*/`)},
-		{"windows user path literal", regexp.MustCompile(`[A-Za-z]:\\Users\\`)},
-		{"private key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`)},
-		{"AWS access key id", regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
-		{"AWS secret assignment", regexp.MustCompile(`(?i)aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{30,}`)},
-		{"GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`)},
-		{"Slack token", regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{20,}\b`)},
-		{"presigned URL signature", regexp.MustCompile(`X-Amz-Signature=[0-9a-f]{16,}`)},
-	}
-	emailRe            = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
-	allowedEmailSuffix = []string{"@example.com", "@example.invalid", "@example.org", "@users.noreply.github.com"}
-	tenantIdLiteralRe  = regexp.MustCompile(`tnt_[0-7][0-9A-HJKMNP-TV-Z]{25}`)
-
-	// builtinForbiddenModules applies even when the inventory file is absent.
+	// builtinForbiddenModules apply even when the inventory file is absent.
 	builtinForbiddenModules = []string{
 		"github.com/aws/aws-sdk-go",      // v1
 		"github.com/aws/aws-xray-sdk-go", // X-Ray SDK
@@ -61,75 +41,6 @@ func CheckBranchName(name string) error {
 		return fmt.Errorf("branch %q does not match <prefix>/<lower-kebab-slug> with an allowed prefix", name)
 	}
 	return nil
-}
-
-func isTextFile(name string) bool {
-	return textNames[name] || textSuffixes[strings.ToLower(filepath.Ext(name))]
-}
-
-// CheckHygiene scans text files for anonymity, secret and hard-coded tenant
-// identifier findings. Documentation may show the tenant id grammar; Go
-// production code may not carry a concrete id.
-func CheckHygiene(root string) ([]string, error) {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-	var findings []string
-	err = filepath.WalkDir(root, func(fullPath string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, _ := filepath.Rel(root, fullPath)
-		rel = filepath.ToSlash(rel)
-		if entry.IsDir() {
-			base := entry.Name()
-			if fullPath != root && (base == ".git" || base == "build" || base == "vendor" || base == "node_modules") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !isTextFile(entry.Name()) || rel == "ARTIFACT_MANIFEST.sha256" || strings.HasPrefix(rel, "tools/repocheck/") {
-			return nil
-		}
-		content, err := os.ReadFile(fullPath)
-		if err != nil {
-			return err
-		}
-		text := string(content)
-		for _, pattern := range hygienePatterns {
-			if loc := pattern.re.FindStringIndex(text); loc != nil {
-				findings = append(findings, fmt.Sprintf("%s:%d: %s", rel, lineOf(text, loc[0]), pattern.name))
-			}
-		}
-		for _, match := range emailRe.FindAllStringIndex(text, -1) {
-			address := text[match[0]:match[1]]
-			if !allowedEmail(address) {
-				findings = append(findings, fmt.Sprintf("%s:%d: external e-mail literal", rel, lineOf(text, match[0])))
-			}
-		}
-		if strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go") && !strings.Contains(rel, "/tenanttest/") && !strings.HasPrefix(rel, "test/") {
-			if loc := tenantIdLiteralRe.FindStringIndex(text); loc != nil {
-				findings = append(findings, fmt.Sprintf("%s:%d: hard-coded tenant id in production code", rel, lineOf(text, loc[0])))
-			}
-		}
-		return nil
-	})
-	return findings, err
-}
-
-func allowedEmail(address string) bool {
-	lowered := strings.ToLower(address)
-	for _, suffix := range allowedEmailSuffix {
-		if strings.HasSuffix(lowered, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
-func lineOf(text string, offset int) int {
-	return strings.Count(text[:offset], "\n") + 1
 }
 
 // inventory mirrors tools/config/dependency-inventory.json.

@@ -82,7 +82,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	svc, err := application.NewService(articles, media, sk.SystemClock{}, sk.NewCountingIdGenerator("0000000000000000000000"))
+	svc, err := application.NewService(articles, media, sk.SystemClock{}, sk.RandomIdGenerator{})
 	if err != nil {
 		return err
 	}

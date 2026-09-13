@@ -1,0 +1,219 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A guardrail that has never been shown to fire is a comment. These build a
+// small module with each violation in it and assert that archcheck finds it.
+
+const testModule = "example.com/fixture"
+
+func loadRealRules(t *testing.T) rules {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "config", "architecture-boundaries.json"))
+	if err != nil {
+		t.Fatalf("reading the real rules: %v", err)
+	}
+	var cfg rules
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parsing the real rules: %v", err)
+	}
+	cfg.Module = testModule
+	return cfg
+}
+
+// fixture writes files into a temporary module root and returns it.
+func fixture(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+
+	cfg := loadRealRules(t)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal rules: %v", err)
+	}
+	write(t, filepath.Join(root, "tools", "config", "architecture-boundaries.json"), string(raw))
+	write(t, filepath.Join(root, "go.mod"), "module "+testModule+"\n\ngo 1.24\n")
+
+	for name, body := range files {
+		write(t, filepath.Join(root, filepath.FromSlash(name)), body)
+	}
+	return root
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func run(t *testing.T, files map[string]string) []finding {
+	t.Helper()
+	root := fixture(t, files)
+	cfg := loadRealRules(t)
+	found, err := check(root, cfg)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	return found
+}
+
+func assertRule(t *testing.T, found []finding, rule string) {
+	t.Helper()
+	for _, f := range found {
+		if f.rule == rule {
+			if f.reason == "" {
+				t.Errorf("rule %q fired with no reason; the reason is what the reviewer reads", rule)
+			}
+			return
+		}
+	}
+	t.Fatalf("rule %q did not fire; findings were %v", rule, summarise(found))
+}
+
+func summarise(found []finding) []string {
+	out := make([]string, 0, len(found))
+	for _, f := range found {
+		out = append(out, f.rule+" @ "+f.file)
+	}
+	return out
+}
+
+func TestCleanModuleProducesNoFindings(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/scope.go":        "package sharedkernel\n\ntype DataScope struct{}\n",
+		"internal/news/domain/article.go":       "package domain\n\nimport sk \"" + testModule + "/internal/sharedkernel\"\n\ntype Article struct{ scope sk.DataScope }\n",
+		"internal/news/application/service.go":  "package application\n\nimport \"" + testModule + "/internal/news/domain\"\n\ntype Service struct{ a domain.Article }\n",
+		"internal/news/adapters/outbound/db.go": "package outbound\n\nimport \"" + testModule + "/internal/news/application\"\n\ntype Repo struct{ s application.Service }\n",
+		"cmd/news-api/main.go":                  "package main\n\nimport \"" + testModule + "/internal/news/adapters/outbound\"\n\nfunc main() { _ = outbound.Repo{} }\n",
+	})
+	if len(found) != 0 {
+		t.Fatalf("a clean module produced findings: %v", summarise(found))
+	}
+}
+
+func TestDomainMayNotImportInfrastructureOrThirdParties(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/platform/aws/client.go": "package aws\n",
+		"internal/news/domain/article.go": "package domain\n\nimport (\n\t_ \"" + testModule + "/internal/platform/aws\"\n\t_ \"github.com/aws/aws-sdk-go-v2/service/dynamodb\"\n)\n",
+	})
+	assertRule(t, found, "boundary")
+	assertRule(t, found, "third-party-in-core")
+}
+
+func TestDomainTypesMayNotCarrySerializationTags(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/domain/article.go": "package domain\n\ntype Article struct {\n\tId string `json:\"id\" dynamodbav:\"id\"`\n}\n",
+	})
+	assertRule(t, found, "domain-tags")
+}
+
+func TestApplicationMayNotImportAnAdapter(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go": "package outbound\n",
+		"internal/news/application/service.go":  "package application\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+func TestInboundMayNotBindOutbound(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go":     "package outbound\n",
+		"internal/news/adapters/inbound/handler.go": "package inbound\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+func TestCompositionRootMayNotImportADomain(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/domain/article.go": "package domain\n",
+		"cmd/news-api/main.go":            "package main\n\nimport _ \"" + testModule + "/internal/news/domain\"\n\nfunc main() {}\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+func TestOneContextMayNotImportAnother(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/media/domain/asset.go":       "package domain\n",
+		"internal/news/application/service.go": "package application\n\nimport _ \"" + testModule + "/internal/media/domain\"\n",
+	})
+	assertRule(t, found, "cross-context")
+}
+
+func TestOwnerlessPackageNamesAreRefused(t *testing.T) {
+	for _, name := range []string{"utils", "helpers", "common", "models", "services", "shared"} {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{
+				"internal/news/domain/" + name + ".go": "package " + name + "\n",
+			})
+			assertRule(t, found, "package-name")
+		})
+	}
+}
+
+func TestUnknownLayerPositionsAreRefused(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/infrastructure/db.go": "package infrastructure\n",
+	})
+	assertRule(t, found, "layer-position")
+}
+
+// P-06: a tenant sentinel or a hard-coded tenant id in shipped code is either a
+// back door or a test that escaped.
+func TestTenantSentinelsAndHardCodedIdsAreRefused(t *testing.T) {
+	cases := map[string]string{
+		"global sentinel":   "package application\n\nconst scope = \"global\"\n",
+		"public sentinel":   "package application\n\nconst scope = \"public\"\n",
+		"platform sentinel": "package application\n\nconst partition = \"TENANT#platform\"\n",
+		"hard-coded id":     "package application\n\nconst tenant = \"tnt_3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{"internal/news/application/service.go": body})
+			assertRule(t, found, "tenant-sentinel")
+		})
+	}
+}
+
+// Tests and the fixtures package legitimately name tenants.
+func TestTenantLiteralsAreAllowedInTestsAndFixtures(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/application/service_test.go":  "package application\n\nconst tenant = \"tnt_3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+		"internal/sharedkernel/tenanttest/paired.go": "package tenanttest\n\nconst TenantARaw = \"tnt_3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+	})
+	for _, f := range found {
+		if f.rule == "tenant-sentinel" {
+			t.Errorf("tenant-sentinel fired in %s, where naming a tenant is the point", f.file)
+		}
+	}
+}
+
+func TestForbiddenDependenciesAreRefused(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go": "package outbound\n\nimport _ \"github.com/aws/aws-sdk-go/aws/session\"\n",
+	})
+	assertRule(t, found, "forbidden-dependency")
+	for _, f := range found {
+		if f.rule == "forbidden-dependency" && !strings.Contains(f.reason, "v1") {
+			t.Errorf("the reason does not say why v1 is refused: %q", f.reason)
+		}
+	}
+}
+
+// Nothing shipped may depend on the integration-test position.
+func TestShippedCodeMayNotImportTheTestPosition(t *testing.T) {
+	found := run(t, map[string]string{
+		"test/editorial/helpers.go":            "package editorial\n",
+		"internal/news/application/service.go": "package application\n\nimport _ \"" + testModule + "/test/editorial\"\n",
+	})
+	assertRule(t, found, "layer")
+}

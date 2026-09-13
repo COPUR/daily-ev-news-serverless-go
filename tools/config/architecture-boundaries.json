@@ -1,22 +1,144 @@
 {
+  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose.",
   "schemaVersion": 1,
-  "description": "Named cross-package import prohibitions with reasons, checked by archcheck on top of the layer table in development plan section 2.2. A '*' path segment matches one directory name. Add a rule in the pull request that introduces the boundary it protects; every rule names the principle or ADR behind it. Ported from the current platform's architecture-boundaries.json and boundary-checklist.json.",
+  "module": "github.com/COPUR/daily-ev-news-serverless-go",
+  "layers": {
+    "domain": {
+      "pattern": "internal/*/domain",
+      "mayImport": [
+        "stdlib",
+        "internal/sharedkernel"
+      ],
+      "reason": "P-12: dependencies point inward. A domain that knows about a transport or an SDK cannot be reasoned about, tested offline, or moved."
+    },
+    "application": {
+      "pattern": "internal/*/application",
+      "mayImport": [
+        "stdlib",
+        "internal/sharedkernel",
+        "own-context/domain",
+        "own-context/application"
+      ],
+      "reason": "P-11, P-12: use cases orchestrate their own domain through ports they declare. A transport or an SDK here would make the port fictional."
+    },
+    "adapters": {
+      "pattern": "internal/*/adapters/*",
+      "mayImport": [
+        "stdlib",
+        "internal/sharedkernel",
+        "internal/platform",
+        "own-context/domain",
+        "own-context/application",
+        "allowlisted-third-party"
+      ],
+      "reason": "P-12, P-14: adapters translate. They implement the application's ports and map between its types and the outside world's."
+    },
+    "cmd": {
+      "pattern": "cmd/*",
+      "mayImport": [
+        "stdlib",
+        "internal/sharedkernel",
+        "internal/platform",
+        "one-context/application",
+        "one-context/adapters",
+        "allowlisted-third-party"
+      ],
+      "reason": "P-13: a composition root wires one cohesive job and contains no business logic. It never imports a domain, because there is nothing here for a domain type to do."
+    },
+    "contracts": {
+      "pattern": "contracts/*",
+      "mayImport": [
+        "stdlib",
+        "internal/sharedkernel"
+      ],
+      "reason": "P-14: a transport contract is what two contexts agree on without sharing a model. It uses primitive and contract types so that neither side's domain leaks into the other's."
+    }
+  },
   "forbiddenImports": [
     {
-      "fromPrefix": "internal/workflowops/",
-      "toPrefix": "internal/*/adapters/outbound/",
+      "fromPrefix": "internal/*/domain",
+      "toPrefix": "internal/platform",
+      "reason": "P-12, archcheck domain-imports: platform is infrastructure. A domain that reaches it has stopped being a model of the business."
+    },
+    {
+      "fromPrefix": "internal/*/application",
+      "toPrefix": "internal/*/adapters",
+      "reason": "P-12: a port that names its own implementation is not a port. The composition root is the only place the two meet."
+    },
+    {
+      "fromPrefix": "internal/*/adapters/inbound",
+      "toPrefix": "internal/*/adapters/outbound",
+      "reason": "DDD-004: an inbound adapter that binds an outbound one has skipped the use case, and with it the scope, the invariants and the audit."
+    },
+    {
+      "fromPrefix": "cmd",
+      "toPrefix": "internal/*/domain",
+      "reason": "P-13: a composition root that touches a domain type is making a decision. Decisions live in aggregates."
+    },
+    {
+      "fromPrefix": "internal/workflowops",
+      "toPrefix": "internal/*/adapters/outbound",
       "reason": "Workflow Operations is a process manager; it coordinates through commands and never reads a foreign repository (P-11, DDD-004)."
     },
     {
-      "fromPrefix": "internal/*/adapters/inbound/",
-      "toPrefix": "internal/*/adapters/outbound/",
-      "reason": "Inbound adapters call application ports; they never bind a repository or provider adapter directly (boundary checklist: routes must not import repositories)."
-    },
-    {
-      "fromPrefix": "internal/*/",
-      "toPrefix": "internal/platform/modelgateway/providers/",
+      "fromPrefix": "internal/*",
+      "toPrefix": "internal/platform/modelgateway/providers",
       "reason": "Model providers are reached only through the governed model-gateway port; no context calls a provider strategy directly (P-23, AI-001..006)."
     }
   ],
+  "forbiddenPackageNames": {
+    "names": [
+      "utils",
+      "helpers",
+      "common",
+      "models",
+      "services",
+      "misc",
+      "shared",
+      "base",
+      "lib"
+    ],
+    "reason": "P-12: ownerless code has no contract. Every one of these becomes a place where anything may depend on anything."
+  },
+  "forbiddenDependencies": [
+    {
+      "prefix": "github.com/aws/aws-sdk-go/",
+      "reason": "P-24: AWS SDK v1 is out of support and pulls a larger binary. v2 only."
+    },
+    {
+      "prefix": "github.com/aws/aws-xray-sdk-go",
+      "reason": "P-25: tracing is configured, not instrumented by an SDK in application code."
+    },
+    {
+      "prefix": "github.com/jinzhu/gorm",
+      "reason": "P-16: access patterns before tables. An ORM hides the key, which is where tenancy is enforced."
+    }
+  ],
+  "tenantSentinels": {
+    "literals": [
+      "global",
+      "public",
+      "TENANT#platform",
+      "default-tenant"
+    ],
+    "idPrefix": "tnt_",
+    "exemptSuffixes": [
+      "_test.go"
+    ],
+    "exemptPackages": [
+      "internal/sharedkernel/tenanttest"
+    ],
+    "reason": "P-06: there is no sentinel, default or fabricated platform tenant. A hard-coded tenant id in shipped code is either a back door or a test that escaped."
+  },
+  "domainPurity": {
+    "forbiddenStructTags": [
+      "json",
+      "dynamodbav",
+      "xml",
+      "bson",
+      "yaml"
+    ],
+    "reason": "P-12, P-14: a serialization tag on a domain type couples the model to a wire or a table. Records and DTOs are separate types with explicit mappers and golden tests."
+  },
   "allowedImportCycles": []
 }
