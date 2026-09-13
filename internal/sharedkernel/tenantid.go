@@ -2,8 +2,6 @@ package sharedkernel
 
 import (
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"io"
 )
 
@@ -17,10 +15,6 @@ const (
 	crockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	maxUnixMilli      = 1<<48 - 1
 )
-
-// ErrInvalidTenantId is returned for any value that is not a canonical,
-// server-generated tenant identifier.
-var ErrInvalidTenantId = errors.New("sharedkernel: invalid tenant id")
 
 var crockfordValue = func() [256]byte {
 	var table [256]byte
@@ -53,27 +47,27 @@ type TenantId struct {
 // ("global", "public", "platform", empty) are all rejected.
 func ParseTenantId(value string) (TenantId, error) {
 	if len(value) != TenantIdLength {
-		return TenantId{}, fmt.Errorf("%w: length %d, want %d", ErrInvalidTenantId, len(value), TenantIdLength)
+		return TenantId{}, newError(CodeTenantIdInvalid, "length %d, want %d", len(value), TenantIdLength)
 	}
 	if value[:len(tenantIdPrefix)] != tenantIdPrefix {
-		return TenantId{}, fmt.Errorf("%w: missing %q prefix", ErrInvalidTenantId, tenantIdPrefix)
+		return TenantId{}, newError(CodeTenantIdInvalid, "tenant id lacks the %q prefix", tenantIdPrefix)
 	}
 	body := value[len(tenantIdPrefix):]
 	if body[0] < '0' || body[0] > '7' {
-		return TenantId{}, fmt.Errorf("%w: leading character overflows 128 bits", ErrInvalidTenantId)
+		return TenantId{}, newError(CodeTenantIdInvalid, "leading character overflows 128 bits")
 	}
 	var hi, lo uint64
 	for i := 0; i < ulidLength; i++ {
 		digit := crockfordValue[body[i]]
 		if digit == 0xFF {
-			return TenantId{}, fmt.Errorf("%w: non-canonical character at position %d", ErrInvalidTenantId, i)
+			return TenantId{}, newError(CodeTenantIdInvalid, "non-canonical character at position %d", i)
 		}
 		hi = hi<<5 | lo>>59
 		lo = lo<<5 | uint64(digit)
 	}
 	id := TenantId{hi: hi, lo: lo, set: true}
 	if id.String() != value {
-		return TenantId{}, fmt.Errorf("%w: value does not re-encode canonically", ErrInvalidTenantId)
+		return TenantId{}, newError(CodeTenantIdInvalid, "value does not re-encode canonically")
 	}
 	return id, nil
 }
@@ -93,15 +87,15 @@ func MustParseTenantId(value string) TenantId {
 // bits). Both are injected so that tests are deterministic.
 func GenerateTenantId(clock Clock, entropy io.Reader) (TenantId, error) {
 	if clock == nil || entropy == nil {
-		return TenantId{}, fmt.Errorf("%w: clock and entropy are required", ErrInvalidTenantId)
+		return TenantId{}, newError(CodeTenantIdInvalid, "clock and entropy are required")
 	}
 	millis := clock.Now().UTC().UnixMilli()
 	if millis < 0 || millis > maxUnixMilli {
-		return TenantId{}, fmt.Errorf("%w: timestamp outside the 48-bit range", ErrInvalidTenantId)
+		return TenantId{}, newError(CodeTenantIdInvalid, "timestamp outside the 48-bit range")
 	}
 	var random [10]byte
 	if _, err := io.ReadFull(entropy, random[:]); err != nil {
-		return TenantId{}, fmt.Errorf("%w: entropy: %v", ErrInvalidTenantId, err)
+		return TenantId{}, newError(CodeTenantIdInvalid, "entropy is unavailable")
 	}
 	hi := uint64(millis)<<16 | uint64(random[0])<<8 | uint64(random[1])
 	lo := binary.BigEndian.Uint64(random[2:10])

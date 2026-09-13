@@ -1,197 +1,269 @@
 package sharedkernel
 
-import (
-	"errors"
-	"fmt"
+import "time"
+
+// Lifecycle is a tenant account's state. A request for a tenant that is not
+// active stops before any business code runs.
+type Lifecycle string
+
+const (
+	LifecycleProvisioning Lifecycle = "provisioning"
+	LifecycleActive       Lifecycle = "active"
+	LifecycleSuspended    Lifecycle = "suspended"
+	LifecycleOffboarding  Lifecycle = "offboarding"
 )
 
-// CellId is platform-controlled placement metadata. It is routing
-// information, never business authority, and never client chosen.
-type CellId string
+// Epochs are monotonic fences. When lifecycle, authority, placement or identity
+// recovery changes, the corresponding epoch moves and every context derived
+// before it is stale.
+type Epochs struct {
+	Lifecycle uint64
+	Authority uint64
+	Placement uint64
+	Recovery  uint64
+}
 
-var (
-	// ErrAdmissionDenied is returned when Tenant Management did not admit the
-	// principal to the tenant.
-	ErrAdmissionDenied = errors.New("sharedkernel: tenant admission denied")
-	// ErrPrincipalMismatch is returned when an admission decision was issued
-	// for a different principal than the one presenting it.
-	ErrPrincipalMismatch = errors.New("sharedkernel: admission decision does not match principal")
-	// ErrInvalidAdmissionDecision is returned for an incomplete decision.
-	ErrInvalidAdmissionDecision = errors.New("sharedkernel: invalid admission decision")
-)
+// Principal is what authentication proved: which subject is making the request.
+// It never says which tenant the subject may act in.
+//
+// Verified is set only by the token verifier that checked the signature,
+// audience and expiry. A Principal that arrives with Verified false is
+// indistinguishable from a forgery and is treated as one.
+type Principal struct {
+	Subject   string
+	SessionId string
+	Verified  bool
+	// Placement is the cell that served this request, as observed by the
+	// runtime — not a caller-supplied value.
+	Placement string
+}
 
-// AdmissionDecision is the server-side TenantAccessDecision returned by the
-// Tenant Management admission port for one principal and one tenant. It is
-// the only source of tenant identity for a TenantContext: a body, path,
-// query, header, object key, broker payload or model output never is.
+// AdmissionDecision is Tenant Management's server-side answer that a principal
+// may act in a tenant now. It is the only source of tenant identity in a
+// request.
 type AdmissionDecision struct {
-	// DecisionId identifies the decision for audit.
-	DecisionId string
-	// Allowed is false for every denial; a zero value denies.
-	Allowed bool
-	// Subject is set on the actor branch and must equal the presenting actor.
-	Subject ActorSubjectId
-	// Service is set on the system branch and must equal the presenting
-	// service.
-	Service ServiceId
-	// TenantId is the admitted tenant.
-	TenantId TenantId
-	// MembershipVersion is present only on the actor branch and must be
-	// non-zero there.
-	MembershipVersion uint64
-	// TenantGrants are the tenant-level grants from the membership; present
-	// only on the actor branch.
+	Admitted           bool
+	Tenant             TenantId
+	Subject            string
+	MembershipVersion  uint64
+	EntitlementVersion uint64
+	Lifecycle          Lifecycle
+	Epochs             Epochs
+	Placement          string
+	DecidedAt          time.Time
+	// TenantGrants are the grants the membership carries. Authorization data
+	// belongs with the admission decision, which is the only server-side
+	// authority; a token-time grant claim is not one.
 	TenantGrants GrantSet
-	// TenantEpoch, AuthorityEpoch, PlacementEpoch and RecoveryAuthEpoch fence
-	// stale contexts after lifecycle, authority, placement or identity
-	// recovery changes.
-	TenantEpoch       uint64
-	AuthorityEpoch    uint64
-	PlacementEpoch    uint64
-	RecoveryAuthEpoch uint64
-	// EntitlementPolicyVersion selects the admission and usage policy.
-	EntitlementPolicyVersion uint64
-	// CellId is the tenant's current placement.
-	CellId CellId
 }
 
-// TenantContext is the immutable, request-local proof that a principal was
-// admitted to exactly one tenant. It is constructed only by
-// NewTenantContext or NewSystemTenantContext and is passed explicitly to
-// every tenant-owned command, query, repository method, object reference,
-// cache key and model task. The zero value IsZero and grants nothing.
+// SystemService names an allowlisted non-actor caller.
+type SystemService string
+
+const (
+	ServiceOutboxRelay      SystemService = "outbox-relay"
+	ServiceScheduler        SystemService = "scheduler"
+	ServiceReconciler       SystemService = "reconciler"
+	ServiceRetentionSweeper SystemService = "retention-sweeper"
+)
+
+var allowlistedServices = map[SystemService]struct{}{
+	ServiceOutboxRelay:      {},
+	ServiceScheduler:        {},
+	ServiceReconciler:       {},
+	ServiceRetentionSweeper: {},
+}
+
+// TenantContext is a verified, admitted request context. It is produced only by
+// [NewTenantContext] or [NewSystemTenantContext]; the zero value is unusable
+// and its scope fails Validate.
 type TenantContext struct {
-	scope                    TenantScope
-	principal                PrincipalContext
-	membershipVersion        uint64
-	tenantGrants             GrantSet
-	tenantEpoch              uint64
-	authorityEpoch           uint64
-	placementEpoch           uint64
-	recoveryAuthEpoch        uint64
-	entitlementPolicyVersion uint64
-	cell                     CellId
-	decisionId               string
+	scope              DataScope
+	subject            string
+	sessionId          string
+	membershipVersion  uint64
+	entitlementVersion uint64
+	epochs             Epochs
+	placement          string
+	admittedAt         time.Time
+	system             bool
+	grants             GrantSet
 }
 
-func validateDecision(decision AdmissionDecision) (TenantScope, error) {
-	if !decision.Allowed {
-		return TenantScope{}, ErrAdmissionDenied
+// NewTenantContext derives a request context from a verified principal and an
+// admission decision. Every check fails closed, and a rejected call returns the
+// unusable zero context so a caller that ignores the error cannot proceed with
+// a scope.
+//
+// maxStaleness bounds how long a decision may be reused. It must be positive:
+// caching an admission decision for a whole session would defeat revocation,
+// which is the reason the decision exists.
+func NewTenantContext(p Principal, d AdmissionDecision, now time.Time, maxStaleness time.Duration) (TenantContext, error) {
+	if !p.Verified {
+		return TenantContext{}, newError(CodePrincipalUnverified, "principal was not verified by the token verifier")
 	}
-	if decision.DecisionId == "" {
-		return TenantScope{}, fmt.Errorf("%w: missing decision id", ErrInvalidAdmissionDecision)
+	if p.Subject == "" {
+		return TenantContext{}, newError(CodePrincipalUnverified, "principal carries no subject")
 	}
-	if decision.CellId == "" {
-		return TenantScope{}, fmt.Errorf("%w: missing cell", ErrInvalidAdmissionDecision)
+	if !d.Admitted {
+		return TenantContext{}, newError(CodeAdmissionDenied, "tenant management did not admit the principal")
 	}
-	scope, err := NewTenantScope(decision.TenantId)
-	if err != nil {
-		return TenantScope{}, fmt.Errorf("%w: missing tenant", ErrInvalidAdmissionDecision)
+	if d.Subject == "" || d.Subject != p.Subject {
+		return TenantContext{}, newError(CodeAdmissionDenied, "admission decision was issued for a different subject")
 	}
-	return scope, nil
-}
+	if d.Tenant.IsZero() {
+		return TenantContext{}, newError(CodeAdmissionDenied, "admission decision carries no tenant")
+	}
+	switch d.Lifecycle {
+	case LifecycleActive:
+	case LifecycleSuspended, LifecycleOffboarding:
+		return TenantContext{}, newError(CodeTenantSuspended, "tenant lifecycle is %s", d.Lifecycle)
+	default:
+		return TenantContext{}, newError(CodeAdmissionDenied, "tenant lifecycle is not admissible")
+	}
+	if d.MembershipVersion == 0 {
+		return TenantContext{}, newError(CodeMembershipStale, "admission decision carries no membership version")
+	}
+	if p.Placement != "" && d.Placement != "" && p.Placement != d.Placement {
+		return TenantContext{}, newError(CodePlacementMismatch, "request was served by a cell the tenant is not placed in")
+	}
+	if maxStaleness <= 0 {
+		return TenantContext{}, newError(CodeAdmissionStale, "admission staleness bound must be positive")
+	}
+	age := now.Sub(d.DecidedAt)
+	if age < 0 {
+		return TenantContext{}, newError(CodeAdmissionStale, "admission decision is dated in the future")
+	}
+	if age > maxStaleness {
+		return TenantContext{}, newError(CodeAdmissionStale, "admission decision is older than the staleness bound")
+	}
 
-// NewTenantContext derives a tenant context for an actor from Tenant
-// Management's admission decision. The decision must be allowed, complete,
-// issued for this exact subject, and carry a non-zero membership version.
-func NewTenantContext(actor ActorPrincipal, decision AdmissionDecision) (TenantContext, error) {
-	if actor.IsZero() {
-		return TenantContext{}, ErrInvalidPrincipal
-	}
-	scope, err := validateDecision(decision)
-	if err != nil {
-		return TenantContext{}, err
-	}
-	if decision.Service != "" || decision.Subject != actor.Subject() {
-		return TenantContext{}, ErrPrincipalMismatch
-	}
-	if decision.MembershipVersion == 0 {
-		return TenantContext{}, fmt.Errorf("%w: actor admission requires a membership version", ErrInvalidAdmissionDecision)
-	}
 	return TenantContext{
-		scope:                    scope,
-		principal:                actor,
-		membershipVersion:        decision.MembershipVersion,
-		tenantGrants:             decision.TenantGrants,
-		tenantEpoch:              decision.TenantEpoch,
-		authorityEpoch:           decision.AuthorityEpoch,
-		placementEpoch:           decision.PlacementEpoch,
-		recoveryAuthEpoch:        decision.RecoveryAuthEpoch,
-		entitlementPolicyVersion: decision.EntitlementPolicyVersion,
-		cell:                     decision.CellId,
-		decisionId:               decision.DecisionId,
+		scope:              TenantScope(d.Tenant),
+		subject:            p.Subject,
+		sessionId:          p.SessionId,
+		membershipVersion:  d.MembershipVersion,
+		entitlementVersion: d.EntitlementVersion,
+		epochs:             d.Epochs,
+		placement:          d.Placement,
+		admittedAt:         d.DecidedAt.UTC(),
+		grants:             d.TenantGrants,
 	}, nil
 }
 
-// NewSystemTenantContext derives a tenant context for an allowlisted system
-// principal. A system principal has no membership and no tenant grants; it
-// is authorized by its service, policy version and command family plus the
-// current admission decision.
-func NewSystemTenantContext(system SystemPrincipal, decision AdmissionDecision) (TenantContext, error) {
-	if system.IsZero() {
-		return TenantContext{}, ErrInvalidPrincipal
+// NewSystemTenantContext builds a context for an allowlisted service that runs
+// outside any request — a relay, a scheduler, a reconciler. The service names
+// the scope it intends to act in, so a worker still cannot act scope-lessly.
+func NewSystemTenantContext(service SystemService, scope DataScope) (TenantContext, error) {
+	if _, ok := allowlistedServices[service]; !ok {
+		return TenantContext{}, newError(CodeSystemActorForbidden, "service is not on the system actor allowlist")
 	}
-	scope, err := validateDecision(decision)
-	if err != nil {
+	if err := scope.Validate(); err != nil {
 		return TenantContext{}, err
 	}
-	if decision.Subject != "" || decision.Service != system.Service() {
-		return TenantContext{}, ErrPrincipalMismatch
-	}
-	if decision.MembershipVersion != 0 || decision.TenantGrants.Len() != 0 {
-		return TenantContext{}, fmt.Errorf("%w: system admission carries no membership or tenant grants", ErrInvalidAdmissionDecision)
-	}
-	return TenantContext{
-		scope:                    scope,
-		principal:                system,
-		tenantEpoch:              decision.TenantEpoch,
-		authorityEpoch:           decision.AuthorityEpoch,
-		placementEpoch:           decision.PlacementEpoch,
-		recoveryAuthEpoch:        decision.RecoveryAuthEpoch,
-		entitlementPolicyVersion: decision.EntitlementPolicyVersion,
-		cell:                     decision.CellId,
-		decisionId:               decision.DecisionId,
-	}, nil
+	return TenantContext{scope: scope, subject: string(service), system: true}, nil
 }
 
-// IsZero reports whether the context was not constructed by a constructor.
-func (c TenantContext) IsZero() bool { return !c.scope.IsValid() }
+// Scope is the data scope every port call made under this context must carry.
+func (c TenantContext) Scope() DataScope { return c.scope }
 
-// Scope returns the tenant scope; it is invalid for a zero context.
-func (c TenantContext) Scope() TenantScope { return c.scope }
+// TenantId yields the admitted tenant, and false under the platform scope.
+func (c TenantContext) TenantId() (TenantId, bool) { return c.scope.TenantId() }
 
-// TenantId returns the admitted tenant.
-func (c TenantContext) TenantId() TenantId { return c.scope.TenantId() }
+// Subject is the verified subject, or the service name for a system context.
+func (c TenantContext) Subject() string { return c.subject }
 
-// Principal returns the acting principal.
-func (c TenantContext) Principal() PrincipalContext { return c.principal }
+// SessionId is the verified session, empty for a system context.
+func (c TenantContext) SessionId() string { return c.sessionId }
 
-// MembershipVersion returns the membership version, 0 on the system branch.
+// MembershipVersion is the version the context was admitted under.
 func (c TenantContext) MembershipVersion() uint64 { return c.membershipVersion }
 
-// TenantGrants returns the tenant-level grant set.
-func (c TenantContext) TenantGrants() GrantSet { return c.tenantGrants }
+// EntitlementVersion is the entitlement policy version the context was admitted
+// under; a command names it so a later policy change cannot be applied
+// retroactively.
+func (c TenantContext) EntitlementVersion() uint64 { return c.entitlementVersion }
 
-// HasGrant reports whether the tenant-level grant is present.
-func (c TenantContext) HasGrant(grant Grant) bool { return c.tenantGrants.Has(grant) }
+// Epochs are the fences this context was derived under.
+func (c TenantContext) Epochs() Epochs { return c.epochs }
 
-// TenantEpoch returns the lifecycle epoch.
-func (c TenantContext) TenantEpoch() uint64 { return c.tenantEpoch }
+// Placement is routing metadata, never business authority.
+func (c TenantContext) Placement() string { return c.placement }
 
-// AuthorityEpoch returns the authority epoch.
-func (c TenantContext) AuthorityEpoch() uint64 { return c.authorityEpoch }
+// AdmittedAt is when Tenant Management decided.
+func (c TenantContext) AdmittedAt() time.Time { return c.admittedAt }
 
-// PlacementEpoch returns the placement epoch.
-func (c TenantContext) PlacementEpoch() uint64 { return c.placementEpoch }
+// IsSystem reports an allowlisted service rather than an actor.
+func (c TenantContext) IsSystem() bool { return c.system }
 
-// RecoveryAuthEpoch returns the identity-recovery epoch.
-func (c TenantContext) RecoveryAuthEpoch() uint64 { return c.recoveryAuthEpoch }
+// IsZero reports the unusable zero context.
+func (c TenantContext) IsZero() bool { return c.scope.Kind() == scopeUnset && c.subject == "" }
 
-// EntitlementPolicyVersion returns the entitlement policy version.
-func (c TenantContext) EntitlementPolicyVersion() uint64 { return c.entitlementPolicyVersion }
+// TenantGrants returns the grants the admitted membership carries. A system
+// context has none.
+func (c TenantContext) TenantGrants() GrantSet { return c.grants }
 
-// CellId returns the placement cell.
-func (c TenantContext) CellId() CellId { return c.cell }
+// HasGrant reports whether the admitted membership carries the grant. A zero
+// context, and a system context, carry none.
+func (c TenantContext) HasGrant(grant Grant) bool { return c.grants.Has(grant) }
 
-// DecisionId returns the admission decision identifier for audit.
-func (c TenantContext) DecisionId() string { return c.decisionId }
+// AssertTenant checks a tenant value that arrived as data — a path segment, a
+// header, a body field, an object key, a broker attribute — against the
+// admitted context. It can only ever reject; it never grants.
+func (c TenantContext) AssertTenant(asserted string) error {
+	if asserted == "" {
+		return newError(CodeScopeMismatch, "no tenant was asserted")
+	}
+	parsed, err := ParseTenantId(asserted)
+	if err != nil {
+		return newError(CodeScopeMismatch, "asserted tenant is not a well-formed tenant id")
+	}
+	admitted, ok := c.scope.TenantId()
+	if !ok {
+		return newError(CodeScopeMismatch, "context carries no tenant to assert against")
+	}
+	if !parsed.Equal(admitted) {
+		return newError(CodeScopeMismatch, "asserted tenant does not match the admitted tenant")
+	}
+	return nil
+}
+
+// AssertScope checks that a scope carried by queued, retried or batched work
+// matches this context. An application batch never mixes scopes.
+func (c TenantContext) AssertScope(scope DataScope) error {
+	if err := scope.Validate(); err != nil {
+		return newError(CodeScopeMismatch, "work carries no usable scope")
+	}
+	if err := c.scope.Validate(); err != nil {
+		return newError(CodeScopeMismatch, "context carries no usable scope")
+	}
+	if !c.scope.Equal(scope) {
+		return newError(CodeScopeMismatch, "work scope does not match the context scope")
+	}
+	return nil
+}
+
+// EnsureMembershipCurrent rejects a context admitted under a membership version
+// that has since moved: a token that was genuine a minute ago is not authority
+// now.
+func (c TenantContext) EnsureMembershipCurrent(current uint64) error {
+	if c.membershipVersion < current {
+		return newError(CodeMembershipStale, "context was admitted under a superseded membership version")
+	}
+	return nil
+}
+
+// EnsureEpochsCurrent rejects a context derived before any fence moved.
+func (c TenantContext) EnsureEpochsCurrent(current Epochs) error {
+	switch {
+	case c.epochs.Lifecycle != current.Lifecycle:
+		return newError(CodeAdmissionStale, "lifecycle epoch has moved since admission")
+	case c.epochs.Authority != current.Authority:
+		return newError(CodeAdmissionStale, "authority epoch has moved since admission")
+	case c.epochs.Placement != current.Placement:
+		return newError(CodeAdmissionStale, "placement epoch has moved since admission")
+	case c.epochs.Recovery != current.Recovery:
+		return newError(CodeAdmissionStale, "recovery epoch has moved since admission")
+	}
+	return nil
+}

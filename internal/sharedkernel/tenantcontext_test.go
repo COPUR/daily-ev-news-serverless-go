@@ -1,173 +1,278 @@
-package sharedkernel
+package sharedkernel_test
 
 import (
 	"errors"
 	"testing"
+	"time"
+
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-func decisionFor(t *testing.T, tenant, subject string) AdmissionDecision {
-	t.Helper()
-	grants, err := NewGrantSet("content.write", "content.read", "content.read")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return AdmissionDecision{
-		DecisionId:               "dec_1",
-		Allowed:                  true,
-		Subject:                  ActorSubjectId(subject),
-		TenantId:                 MustParseTenantId(tenant),
-		MembershipVersion:        3,
-		TenantGrants:             grants,
-		TenantEpoch:              1,
-		AuthorityEpoch:           2,
-		PlacementEpoch:           3,
-		RecoveryAuthEpoch:        4,
-		EntitlementPolicyVersion: 5,
-		CellId:                   "cell-01",
+var (
+	admittedAt   = time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC)
+	requestAt    = admittedAt.Add(30 * time.Second)
+	maxStaleness = 2 * time.Minute
+)
+
+func verifiedPrincipal() sk.Principal {
+	return sk.Principal{Subject: "sub-1042", SessionId: "ses-7", Verified: true, Placement: "cell-01"}
+}
+
+func admission(tenant sk.TenantId) sk.AdmissionDecision {
+	return sk.AdmissionDecision{
+		Admitted:           true,
+		Tenant:             tenant,
+		Subject:            "sub-1042",
+		MembershipVersion:  9,
+		EntitlementVersion: 3,
+		Lifecycle:          sk.LifecycleActive,
+		Epochs:             sk.Epochs{Lifecycle: 2, Authority: 5, Placement: 1, Recovery: 0},
+		Placement:          "cell-01",
+		DecidedAt:          admittedAt,
 	}
 }
 
-func actorFor(t *testing.T, subject string) ActorPrincipal {
-	t.Helper()
-	actor, err := NewActorPrincipal(ActorSubjectId(subject), "client-web", 1, GrantSet{})
+func TestNewTenantContextAdmitsAVerifiedPrincipal(t *testing.T) {
+	a := mustTenant(t, tenantARaw)
+	ctx, err := sk.NewTenantContext(verifiedPrincipal(), admission(a), requestAt, maxStaleness)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("NewTenantContext: %v", err)
 	}
-	return actor
+	if !ctx.Scope().Equal(sk.TenantScope(a)) {
+		t.Errorf("scope = %v, want tenant scope of A", ctx.Scope())
+	}
+	if got, ok := ctx.TenantId(); !ok || got != a {
+		t.Errorf("TenantId() = %v,%v", got, ok)
+	}
+	if ctx.Subject() != "sub-1042" {
+		t.Errorf("Subject() = %q", ctx.Subject())
+	}
+	if ctx.MembershipVersion() != 9 || ctx.EntitlementVersion() != 3 {
+		t.Errorf("versions = %d,%d want 9,3", ctx.MembershipVersion(), ctx.EntitlementVersion())
+	}
+	if ctx.IsSystem() {
+		t.Error("an actor context must not report IsSystem")
+	}
 }
 
-func TestNewTenantContext(t *testing.T) {
-	t.Parallel()
-	actor := actorFor(t, "subject-a")
-	ctx, err := NewTenantContext(actor, decisionFor(t, validA, "subject-a"))
-	if err != nil {
-		t.Fatalf("valid context: %v", err)
-	}
-	if ctx.IsZero() || ctx.TenantId().String() != validA || ctx.Scope().String() != "tenant:"+validA {
-		t.Fatal("context must carry the admitted tenant")
-	}
-	if ctx.MembershipVersion() != 3 || ctx.TenantEpoch() != 1 || ctx.AuthorityEpoch() != 2 ||
-		ctx.PlacementEpoch() != 3 || ctx.RecoveryAuthEpoch() != 4 || ctx.EntitlementPolicyVersion() != 5 ||
-		ctx.CellId() != "cell-01" || ctx.DecisionId() != "dec_1" {
-		t.Fatal("epochs, cell and decision must be copied from the decision")
-	}
-	if !ctx.HasGrant("content.read") || ctx.HasGrant("media.read") || ctx.TenantGrants().Len() != 2 {
-		t.Fatal("tenant grants")
-	}
-	if ctx.Principal().PrincipalKind() != PrincipalKindActor {
-		t.Fatal("principal kind")
-	}
-	grants := ctx.TenantGrants().Grants()
-	grants[0] = "mutated"
-	if ctx.HasGrant("mutated") {
-		t.Fatal("grant set must be immutable")
-	}
+// P-07: every one of these must fail closed. They are the mandatory negatives.
+func TestNewTenantContextFailsClosed(t *testing.T) {
+	a := mustTenant(t, tenantARaw)
 
-	mutate := func(fn func(*AdmissionDecision)) AdmissionDecision {
-		d := decisionFor(t, validA, "subject-a")
-		fn(&d)
-		return d
-	}
 	cases := []struct {
-		name     string
-		actor    ActorPrincipal
-		decision AdmissionDecision
-		want     error
+		name    string
+		mutate  func(*sk.Principal, *sk.AdmissionDecision)
+		at      time.Time
+		wantErr error
 	}{
-		{"zero decision denies", actor, AdmissionDecision{}, ErrAdmissionDenied},
-		{"explicit denial", actor, mutate(func(d *AdmissionDecision) { d.Allowed = false }), ErrAdmissionDenied},
-		{"decision for another subject", actor, decisionFor(t, validA, "subject-b"), ErrPrincipalMismatch},
-		{"decision for a service", actor, mutate(func(d *AdmissionDecision) { d.Service = "svc" }), ErrPrincipalMismatch},
-		{"zero tenant", actor, mutate(func(d *AdmissionDecision) { d.TenantId = TenantId{} }), ErrInvalidAdmissionDecision},
-		{"missing cell", actor, mutate(func(d *AdmissionDecision) { d.CellId = "" }), ErrInvalidAdmissionDecision},
-		{"missing decision id", actor, mutate(func(d *AdmissionDecision) { d.DecisionId = "" }), ErrInvalidAdmissionDecision},
-		{"zero membership version", actor, mutate(func(d *AdmissionDecision) { d.MembershipVersion = 0 }), ErrInvalidAdmissionDecision},
-		{"zero actor", ActorPrincipal{}, decisionFor(t, validA, ""), ErrInvalidPrincipal},
+		{
+			name:    "missing admission",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { *d = sk.AdmissionDecision{} },
+			wantErr: sk.ErrAdmissionDenied,
+		},
+		{
+			name:    "not admitted",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.Admitted = false },
+			wantErr: sk.ErrAdmissionDenied,
+		},
+		{
+			name:    "forged: principal not verified",
+			mutate:  func(p *sk.Principal, _ *sk.AdmissionDecision) { p.Verified = false },
+			wantErr: sk.ErrPrincipalUnverified,
+		},
+		{
+			name:    "forged: anonymous subject",
+			mutate:  func(p *sk.Principal, _ *sk.AdmissionDecision) { p.Subject = "" },
+			wantErr: sk.ErrPrincipalUnverified,
+		},
+		{
+			name:    "replayed: decision belongs to another subject",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.Subject = "sub-9999" },
+			wantErr: sk.ErrAdmissionDenied,
+		},
+		{
+			name:    "decision carries no tenant",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.Tenant = sk.TenantId{} },
+			wantErr: sk.ErrAdmissionDenied,
+		},
+		{
+			name:    "suspended tenant",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.Lifecycle = sk.LifecycleSuspended },
+			wantErr: sk.ErrTenantSuspended,
+		},
+		{
+			name:    "offboarding tenant",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.Lifecycle = sk.LifecycleOffboarding },
+			wantErr: sk.ErrTenantSuspended,
+		},
+		{
+			name:    "unknown lifecycle",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.Lifecycle = sk.Lifecycle("whatever") },
+			wantErr: sk.ErrAdmissionDenied,
+		},
+		{
+			name:    "stale: membership never established",
+			mutate:  func(_ *sk.Principal, d *sk.AdmissionDecision) { d.MembershipVersion = 0 },
+			wantErr: sk.ErrMembershipStale,
+		},
+		{
+			name:    "wrong placement: token minted for another cell",
+			mutate:  func(p *sk.Principal, _ *sk.AdmissionDecision) { p.Placement = "cell-02" },
+			wantErr: sk.ErrPlacementMismatch,
+		},
+		{
+			name:    "stale: decision older than the staleness bound",
+			at:      admittedAt.Add(5 * time.Minute),
+			wantErr: sk.ErrAdmissionStale,
+		},
+		{
+			name:    "decision dated in the future",
+			at:      admittedAt.Add(-time.Minute),
+			wantErr: sk.ErrAdmissionStale,
+		},
 	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx, err := NewTenantContext(tc.actor, tc.decision)
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("got %v want %v", err, tc.want)
+			p, d := verifiedPrincipal(), admission(a)
+			if tc.mutate != nil {
+				tc.mutate(&p, &d)
 			}
-			if !ctx.IsZero() || ctx.Scope().IsValid() {
-				t.Fatal("failed construction must yield a zero context")
+			at := tc.at
+			if at.IsZero() {
+				at = requestAt
+			}
+			ctx, err := sk.NewTenantContext(p, d, at, maxStaleness)
+			if err == nil {
+				t.Fatalf("NewTenantContext succeeded, want %v", tc.wantErr)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("error = %v, want %v", err, tc.wantErr)
+			}
+			if err := ctx.Scope().Validate(); !errors.Is(err, sk.ErrScopeMissing) {
+				t.Error("a rejected context returned a usable scope")
 			}
 		})
 	}
 }
 
-func TestNewSystemTenantContext(t *testing.T) {
-	t.Parallel()
-	system, err := NewSystemPrincipal("outbox-dispatcher", 2, "outbox.dispatch")
+func TestNewTenantContextRequiresABoundedStaleness(t *testing.T) {
+	a := mustTenant(t, tenantARaw)
+	for _, bound := range []time.Duration{0, -time.Second} {
+		if _, err := sk.NewTenantContext(verifiedPrincipal(), admission(a), requestAt, bound); !errors.Is(err, sk.ErrAdmissionStale) {
+			t.Errorf("staleness bound %v: error = %v, want ErrAdmissionStale", bound, err)
+		}
+	}
+}
+
+func TestZeroTenantContextIsUnusable(t *testing.T) {
+	var zero sk.TenantContext
+	if !zero.IsZero() {
+		t.Error("zero context does not report IsZero")
+	}
+	if err := zero.Scope().Validate(); !errors.Is(err, sk.ErrScopeMissing) {
+		t.Errorf("zero context scope Validate() = %v, want ErrScopeMissing", err)
+	}
+	if _, ok := zero.TenantId(); ok {
+		t.Error("zero context yielded a TenantId")
+	}
+}
+
+// A tenant value in a path or header is an assertion, never a source of truth.
+func TestAssertTenantChecksTheAssertionAgainstTheAdmittedContext(t *testing.T) {
+	a := mustTenant(t, tenantARaw)
+	ctx, err := sk.NewTenantContext(verifiedPrincipal(), admission(a), requestAt, maxStaleness)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("NewTenantContext: %v", err)
 	}
-	base := AdmissionDecision{DecisionId: "dec_s", Allowed: true, Service: "outbox-dispatcher", TenantId: MustParseTenantId(validA), CellId: "cell-01"}
-	ctx, err := NewSystemTenantContext(system, base)
-	if err != nil || ctx.IsZero() || ctx.Principal().PrincipalKind() != PrincipalKindSystem || ctx.MembershipVersion() != 0 {
-		t.Fatalf("system context: %v", err)
+
+	if err := ctx.AssertTenant(tenantARaw); err != nil {
+		t.Errorf("matching assertion rejected: %v", err)
 	}
-	withMembership := base
-	withMembership.MembershipVersion = 1
-	if _, err := NewSystemTenantContext(system, withMembership); !errors.Is(err, ErrInvalidAdmissionDecision) {
-		t.Fatal("system principal cannot inherit a membership")
-	}
-	withGrants := base
-	withGrants.TenantGrants, _ = NewGrantSet("content.write")
-	if _, err := NewSystemTenantContext(system, withGrants); !errors.Is(err, ErrInvalidAdmissionDecision) {
-		t.Fatal("system principal cannot carry tenant grants")
-	}
-	otherService := base
-	otherService.Service = "projection-worker"
-	if _, err := NewSystemTenantContext(system, otherService); !errors.Is(err, ErrPrincipalMismatch) {
-		t.Fatal("decision for another service must be rejected")
-	}
-	actorDecision := base
-	actorDecision.Subject = "subject-a"
-	if _, err := NewSystemTenantContext(system, actorDecision); !errors.Is(err, ErrPrincipalMismatch) {
-		t.Fatal("actor decision must not admit a service")
-	}
-	if _, err := NewSystemTenantContext(SystemPrincipal{}, base); !errors.Is(err, ErrInvalidPrincipal) {
-		t.Fatal("zero system principal")
+	for _, bad := range []string{tenantBRaw, "", "global", "tnt_notarealtenantidentifier", "TENANT#" + tenantARaw} {
+		if err := ctx.AssertTenant(bad); !errors.Is(err, sk.ErrScopeMismatch) {
+			t.Errorf("AssertTenant(%q) = %v, want ErrScopeMismatch", bad, err)
+		}
 	}
 }
 
-func TestPrincipals(t *testing.T) {
-	t.Parallel()
-	if _, err := NewActorPrincipal("", "client", 1, GrantSet{}); !errors.Is(err, ErrInvalidPrincipal) {
-		t.Fatal("empty subject")
+// Mixed scope: work carrying one tenant's scope must not run in another's context.
+func TestAssertScopeRejectsMixedScope(t *testing.T) {
+	a, b := mustTenant(t, tenantARaw), mustTenant(t, tenantBRaw)
+	ctx, err := sk.NewTenantContext(verifiedPrincipal(), admission(a), requestAt, maxStaleness)
+	if err != nil {
+		t.Fatalf("NewTenantContext: %v", err)
 	}
-	if _, err := NewActorPrincipal("sub", "", 1, GrantSet{}); !errors.Is(err, ErrInvalidPrincipal) {
-		t.Fatal("empty client")
+	if err := ctx.AssertScope(sk.TenantScope(a)); err != nil {
+		t.Errorf("own scope rejected: %v", err)
 	}
-	if _, err := NewSystemPrincipal("", 1, "family"); !errors.Is(err, ErrInvalidPrincipal) {
-		t.Fatal("empty service")
-	}
-	if _, err := NewSystemPrincipal("svc", 1, ""); !errors.Is(err, ErrInvalidPrincipal) {
-		t.Fatal("empty command family")
-	}
-	if _, err := NewGrantSet("a", ""); !errors.Is(err, ErrInvalidPrincipal) {
-		t.Fatal("empty grant")
-	}
-	grants, _ := NewGrantSet("b", "a", "b")
-	if got := grants.Grants(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("sorted unique grants: %v", got)
-	}
-	actor, _ := NewActorPrincipal("sub", "client", 7, grants)
-	if actor.Subject() != "sub" || actor.Client() != "client" || actor.AuthnVersion() != 7 || !actor.Grants().Has("a") {
-		t.Fatal("actor accessors")
-	}
-	system, _ := NewSystemPrincipal("svc", 3, "family")
-	if system.Service() != "svc" || system.PolicyVersion() != 3 || system.CommandFamily() != "family" {
-		t.Fatal("system accessors")
+	for name, scope := range map[string]sk.DataScope{
+		"other tenant": sk.TenantScope(b),
+		"platform":     sk.PlatformScope(),
+		"unset":        {},
+	} {
+		if err := ctx.AssertScope(scope); !errors.Is(err, sk.ErrScopeMismatch) {
+			t.Errorf("AssertScope(%s) = %v, want ErrScopeMismatch", name, err)
+		}
 	}
 }
 
-func TestClocks(t *testing.T) {
-	t.Parallel()
-	if loc := (SystemClock{}).Now().Location(); loc != nil && loc.String() != "UTC" {
-		t.Fatalf("system clock must be UTC, got %s", loc)
+// Revocation: a token that was genuine a minute ago is not authority now.
+func TestEnsureMembershipCurrentRejectsARevokedMembership(t *testing.T) {
+	a := mustTenant(t, tenantARaw)
+	ctx, err := sk.NewTenantContext(verifiedPrincipal(), admission(a), requestAt, maxStaleness)
+	if err != nil {
+		t.Fatalf("NewTenantContext: %v", err)
+	}
+	if err := ctx.EnsureMembershipCurrent(9); err != nil {
+		t.Errorf("current membership rejected: %v", err)
+	}
+	if err := ctx.EnsureMembershipCurrent(10); !errors.Is(err, sk.ErrMembershipStale) {
+		t.Errorf("revoked membership = %v, want ErrMembershipStale", err)
+	}
+}
+
+// Any epoch moving fences every context derived before it.
+func TestEnsureEpochsCurrentFencesOnEveryEpoch(t *testing.T) {
+	a := mustTenant(t, tenantARaw)
+	ctx, err := sk.NewTenantContext(verifiedPrincipal(), admission(a), requestAt, maxStaleness)
+	if err != nil {
+		t.Fatalf("NewTenantContext: %v", err)
+	}
+	current := sk.Epochs{Lifecycle: 2, Authority: 5, Placement: 1, Recovery: 0}
+	if err := ctx.EnsureEpochsCurrent(current); err != nil {
+		t.Errorf("matching epochs rejected: %v", err)
+	}
+	for name, moved := range map[string]sk.Epochs{
+		"lifecycle": {Lifecycle: 3, Authority: 5, Placement: 1, Recovery: 0},
+		"authority": {Lifecycle: 2, Authority: 6, Placement: 1, Recovery: 0},
+		"placement": {Lifecycle: 2, Authority: 5, Placement: 2, Recovery: 0},
+		"recovery":  {Lifecycle: 2, Authority: 5, Placement: 1, Recovery: 1},
+	} {
+		if err := ctx.EnsureEpochsCurrent(moved); !errors.Is(err, sk.ErrAdmissionStale) {
+			t.Errorf("%s epoch moved: err = %v, want ErrAdmissionStale", name, err)
+		}
+	}
+}
+
+func TestNewSystemTenantContextIsAllowlisted(t *testing.T) {
+	ctx, err := sk.NewSystemTenantContext(sk.ServiceOutboxRelay, sk.PlatformScope())
+	if err != nil {
+		t.Fatalf("NewSystemTenantContext: %v", err)
+	}
+	if !ctx.IsSystem() || !ctx.Scope().IsPlatform() {
+		t.Errorf("system context = system:%v scope:%v", ctx.IsSystem(), ctx.Scope())
+	}
+	if ctx.Subject() != string(sk.ServiceOutboxRelay) {
+		t.Errorf("Subject() = %q", ctx.Subject())
+	}
+}
+
+func TestNewSystemTenantContextRefusesUnknownServicesAndUnsetScope(t *testing.T) {
+	if _, err := sk.NewSystemTenantContext(sk.SystemService("whatever"), sk.PlatformScope()); !errors.Is(err, sk.ErrSystemActorForbidden) {
+		t.Errorf("unknown service accepted: %v", err)
+	}
+	if _, err := sk.NewSystemTenantContext(sk.ServiceOutboxRelay, sk.DataScope{}); !errors.Is(err, sk.ErrScopeMissing) {
+		t.Errorf("unset scope accepted: %v", err)
 	}
 }

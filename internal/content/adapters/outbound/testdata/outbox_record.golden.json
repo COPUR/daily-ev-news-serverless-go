@@ -1,0 +1,12 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#OUTBOX",
+  "sk": "SEQ#00000000000000000001#content.article.drafted.v1",
+  "schemaVersion": 1,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "eventName": "content.article.drafted.v1",
+  "aggregateId": "art_2m9q4x7k3b8vn5htgpr61z",
+  "aggregateVersion": 1,
+  "occurredAt": "2026-09-12T08:00:00Z",
+  "sequence": 1,
+  "delivered": false
+}
