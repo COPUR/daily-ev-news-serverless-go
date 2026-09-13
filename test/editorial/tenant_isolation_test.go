@@ -21,7 +21,7 @@ func TestTenantIsolationPathTenantCannotSelectAnotherTenant(t *testing.T) {
 	id := created["articleId"].(string)
 
 	// The principal stays tenant A's. The caller writes tenant B in the path.
-	resp, raw := r.do(http.MethodGet, "/tenants/"+tenanttest.TenantBRaw+"/articles/"+id, nil)
+	resp, raw := r.do(http.MethodGet, "/v1/tenants/"+tenanttest.TenantBRaw+"/articles/"+id, nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status %d, want 403 (%s)", resp.StatusCode, raw)
 	}
@@ -31,7 +31,7 @@ func TestTenantIsolationPathTenantCannotSelectAnotherTenant(t *testing.T) {
 
 	// A malformed or sentinel tenant in the path is refused the same way.
 	for _, bogus := range []string{"global", "public", "platform", "tnt_notarealtenantidentifier"} {
-		resp, raw := r.do(http.MethodGet, "/tenants/"+bogus+"/articles/"+id, nil)
+		resp, raw := r.do(http.MethodGet, "/v1/tenants/"+bogus+"/articles/"+id, nil)
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("path tenant %q: status %d, want 403 (%s)", bogus, resp.StatusCode, raw)
 		}
