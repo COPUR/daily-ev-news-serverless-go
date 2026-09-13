@@ -13,14 +13,14 @@ import (
 func TestRequestContextPrincipalsReadsOnlyWhatTheVerifierEstablished(t *testing.T) {
 	source := inbound.RequestContextPrincipals{}
 
-	bare := httptest.NewRequest(http.MethodGet, "/tenants/x/articles", nil)
+	bare := httptest.NewRequest(http.MethodGet, "/v1/tenants/x/articles", nil)
 	if _, err := source.Principal(bare); err == nil {
 		t.Error("a request with no verified principal was accepted")
 	}
 
 	// A header cannot put a principal in the context: only the transport that
 	// verified the token can, through WithVerifiedPrincipal.
-	spoofed := httptest.NewRequest(http.MethodGet, "/tenants/x/articles", nil)
+	spoofed := httptest.NewRequest(http.MethodGet, "/v1/tenants/x/articles", nil)
 	spoofed.Header.Set("X-Subject", "sub-1042")
 	spoofed.Header.Set("X-Verified", "true")
 	if _, err := source.Principal(spoofed); err == nil {

@@ -92,7 +92,7 @@ func NewHandler(svc *application.Service, principals PrincipalSource, admission 
 // context, never the thing that selects the tenant.
 func (h *Handler) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
-	const base = "/tenants/{tenantId}/articles"
+	const base = "/v1/tenants/{tenantId}/articles"
 
 	mux.HandleFunc("POST "+base, h.draft)
 	mux.HandleFunc("GET "+base, h.list)

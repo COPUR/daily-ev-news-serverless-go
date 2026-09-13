@@ -135,7 +135,7 @@ func (r *rig) do(method, path string, body any, headers ...[2]string) (*http.Res
 	return resp, raw
 }
 
-func (r *rig) articlesPath(tenant string) string { return "/tenants/" + tenant + "/articles" }
+func (r *rig) articlesPath(tenant string) string { return "/v1/tenants/" + tenant + "/articles" }
 
 func (r *rig) draft(tenant string) map[string]any {
 	r.t.Helper()
