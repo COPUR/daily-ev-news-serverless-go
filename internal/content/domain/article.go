@@ -83,6 +83,7 @@ type Article struct {
 	revisions   []Revision
 	approval    *EditorialApproval
 	publication *Publication
+	origin      Origin
 	createdAt   time.Time
 	updatedAt   time.Time
 }
@@ -92,6 +93,16 @@ type Article struct {
 // Provenance may be a model: a model is allowed to populate a draft. It is the
 // transitions that require a human.
 func DraftArticle(scope sk.DataScope, id ArticleId, headline Headline, body Body, locale Locale, provenance Provenance, now time.Time) (*Article, []Event, error) {
+	return DraftArticleFrom(scope, id, headline, body, locale, provenance, Origin{}, now)
+}
+
+// DraftArticleFrom creates an article that was normalized from a collected raw
+// item, recording where it came from.
+//
+// The origin is fixed here and has no setter. An article that could be told
+// afterwards where it came from would be making a claim on behalf of whoever
+// told it.
+func DraftArticleFrom(scope sk.DataScope, id ArticleId, headline Headline, body Body, locale Locale, provenance Provenance, origin Origin, now time.Time) (*Article, []Event, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, nil, err
 	}
@@ -121,6 +132,7 @@ func DraftArticle(scope sk.DataScope, id ArticleId, headline Headline, body Body
 		state:     StateDraft,
 		version:   1,
 		revisions: []Revision{rev},
+		origin:    origin,
 		createdAt: at,
 		updatedAt: at,
 	}
@@ -130,6 +142,7 @@ func DraftArticle(scope sk.DataScope, id ArticleId, headline Headline, body Body
 		Locale:     locale,
 		Hash:       rev.hash,
 		Provenance: provenance,
+		Origin:     origin,
 	}}, nil
 }
 
@@ -137,6 +150,13 @@ func DraftArticle(scope sk.DataScope, id ArticleId, headline Headline, body Body
 // outbound adapters only, and it validates the invariants a record must satisfy
 // so corrupt or hand-edited storage cannot produce an impossible article.
 func RehydrateArticle(scope sk.DataScope, id ArticleId, state EditorialState, version Version, revisions []Revision, approval *EditorialApproval, publication *Publication, createdAt, updatedAt time.Time) (*Article, error) {
+	return RehydrateArticleFrom(scope, id, state, version, revisions, approval, publication, Origin{}, createdAt, updatedAt)
+}
+
+// RehydrateArticleFrom rebuilds an article that records where it came from.
+// It is the form outbound adapters use; the origin-less form above means an
+// article with no recorded origin, not an unknown one.
+func RehydrateArticleFrom(scope sk.DataScope, id ArticleId, state EditorialState, version Version, revisions []Revision, approval *EditorialApproval, publication *Publication, origin Origin, createdAt, updatedAt time.Time) (*Article, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, err
 	}
@@ -168,11 +188,16 @@ func RehydrateArticle(scope sk.DataScope, id ArticleId, state EditorialState, ve
 		revisions:   append([]Revision(nil), revisions...),
 		approval:    approval,
 		publication: publication,
+		origin:      origin,
 		createdAt:   createdAt.UTC(),
 		updatedAt:   updatedAt.UTC(),
 	}
 	return a, nil
 }
+
+// Origin is where this article was normalized from, zero for one a person
+// typed.
+func (a *Article) Origin() Origin { return a.origin }
 
 func requireTenantScope(scope sk.DataScope) error {
 	if err := scope.Validate(); err != nil {

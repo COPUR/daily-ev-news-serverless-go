@@ -295,3 +295,49 @@ func TestTheLayerTableIsTheSpecification(t *testing.T) {
 		assertRule(t, found, "layer")
 	})
 }
+
+// The analyzer must scan when the root is given as ".", which is how the
+// Makefile and CI invoke it.
+//
+// This test exists because it did not, and nothing noticed. The dot-directory
+// skip that keeps the analyzer out of .git and .claude also matched the root
+// entry itself, so the walk stopped before it started and every run reported a
+// clean tree over zero files. Every other test here passes an absolute
+// temporary directory, which is exactly why none of them caught it: a guardrail
+// is only proven by the invocation that is actually used.
+func TestTheAnalyzerScansWhenTheRootIsADot(t *testing.T) {
+	root := fixture(t, map[string]string{
+		"internal/news/adapters/outbound/db.go": "package outbound\n",
+		"internal/news/application/service.go":  "package application\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+		// A dot-directory inside the tree must still be skipped.
+		".claude/worktrees/copy/internal/news/domain/x.go": "package domain\n\nimport _ \"" + testModule + "/internal/platform\"\n",
+	})
+	// The rules are loaded before changing directory, because loadRealRules
+	// reads the repository's own config by a path relative to this package.
+	cfg := loadRealRules(t)
+	t.Chdir(root)
+
+	found, err := check(".", cfg)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) == 0 {
+		t.Fatal("the analyzer reported a clean tree from \".\"; it scanned nothing")
+	}
+	assertRule(t, found, "boundary")
+	for _, f := range found {
+		if strings.HasPrefix(f.file, ".claude/") {
+			t.Errorf("the analyzer walked into a dot-directory: %s", f.file)
+		}
+	}
+}
+
+// An outbound adapter binding an inbound one is the same defect as the reverse,
+// so the rule exists in both directions.
+func TestOutboundMayNotBindInbound(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/inbound/handler.go": "package inbound\n",
+		"internal/news/adapters/outbound/db.go":     "package outbound\n\nimport _ \"" + testModule + "/internal/news/adapters/inbound\"\n",
+	})
+	assertRule(t, found, "boundary")
+}

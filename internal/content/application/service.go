@@ -154,6 +154,78 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 	return result(article), nil
 }
 
+// NormalizeRawItem turns one collected raw item into an article.
+//
+// It is idempotent on the raw item: delivery of the collection fact is at least
+// once, and an article per delivery would give a tenant three copies of one
+// story. Rather than a de-duplication table, the article's identity is derived
+// from the raw item's, so the second attempt collides on a key that already
+// exists and the existing article is returned.
+func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, cmd NormalizeRawItemCommand) (ArticleResult, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantEditorial)
+	if err != nil {
+		return ArticleResult{}, err
+	}
+	sourceHash, err := sk.ParseContentHash(cmd.SourceHash)
+	if err != nil {
+		return ArticleResult{}, wrapError(CodeInvalidCommand, err, "the command carries no usable source hash")
+	}
+	origin, err := domain.NewOrigin(cmd.RawItemId, cmd.SourcePolicyId, sourceHash)
+	if err != nil {
+		return ArticleResult{}, wrapError(CodeInvalidCommand, err, "the command does not say where the article came from")
+	}
+	id, err := domain.ParseArticleId(articleIdFor(cmd.RawItemId))
+	if err != nil {
+		return ArticleResult{}, wrapError(CodeInvalidCommand, err, "the raw item id does not derive a valid article id")
+	}
+	headline, body, locale, err := parseContent(cmd.Headline, cmd.Body, cmd.Locale)
+	if err != nil {
+		return ArticleResult{}, err
+	}
+	provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+	if err != nil {
+		return ArticleResult{}, err
+	}
+
+	article, events, err := domain.DraftArticleFrom(scope, id, headline, body, locale, provenance, origin, s.clock.Now())
+	if err != nil {
+		return ArticleResult{}, err
+	}
+	err = s.articles.Create(ctx, scope, article, events)
+	if err == nil {
+		return result(article), nil
+	}
+	if !errors.Is(err, ErrAlreadyExists) {
+		return ArticleResult{}, err
+	}
+	// The item was already normalized. Return what exists rather than a
+	// refusal: the caller asked for this raw item to be an article, and it is.
+	existing, loadErr := s.articles.Load(ctx, scope, id)
+	if loadErr != nil {
+		return ArticleResult{}, loadErr
+	}
+	if !existing.Origin().Equal(origin) {
+		// The article derived from this raw item exists but came from somewhere
+		// else. That is a collision, not a redelivery, and returning the other
+		// article would attribute it to the wrong source.
+		return ArticleResult{}, newError(CodeAlreadyExists,
+			"an article already exists at the identity this raw item derives, with a different origin")
+	}
+	return result(existing), nil
+}
+
+// articleIdFor derives an article identity from a raw item identity.
+//
+// Both grammars are a three-letter prefix over the same 22-character body, so
+// the derivation is a prefix substitution and nothing else: it is total,
+// reversible by inspection, and cannot collide for two different raw items.
+func articleIdFor(rawItemId string) string {
+	if len(rawItemId) < 4 || rawItemId[:4] != "raw_" {
+		return rawItemId
+	}
+	return "art_" + rawItemId[4:]
+}
+
 func parseContent(rawHeadline, rawBody, rawLocale string) (domain.Headline, domain.Body, domain.Locale, error) {
 	headline, err := domain.ParseHeadline(rawHeadline)
 	if err != nil {

@@ -27,8 +27,17 @@ type ArticleRecord struct {
 	Revisions     []RevisionRecord   `json:"revisions" dynamodbav:"revisions"`
 	Approval      *ApprovalRecord    `json:"approval,omitempty" dynamodbav:"approval,omitempty"`
 	Publication   *PublicationRecord `json:"publication,omitempty" dynamodbav:"publication,omitempty"`
+	Origin        *OriginRecord      `json:"origin,omitempty" dynamodbav:"origin,omitempty"`
 	CreatedAt     string             `json:"createdAt" dynamodbav:"createdAt"`
 	UpdatedAt     string             `json:"updatedAt" dynamodbav:"updatedAt"`
+}
+
+// OriginRecord is where a stored article was normalized from. It is absent for
+// an article a person typed, which is a legitimate state rather than a gap.
+type OriginRecord struct {
+	RawItemId      string `json:"rawItemId" dynamodbav:"rawItemId"`
+	SourcePolicyId string `json:"sourcePolicyId" dynamodbav:"sourcePolicyId"`
+	SourceHash     string `json:"sourceHash" dynamodbav:"sourceHash"`
 }
 
 // RevisionRecord is one stored revision.
@@ -68,17 +77,28 @@ type PublicationRecord struct {
 
 // OutboxRecord is one pending integration fact, written in the same atomic
 // commit as the aggregate that produced it.
+//
+// Event is the domain event the row announces, carried in memory only. A relay
+// needs it to build the message: a row that records that a fact happened but
+// cannot reproduce the fact is a log line, not an outbox.
+//
+// Holding it in memory is a stand-in, and a known one. A durable outbox stores
+// the rendered envelope and payload at commit time, so that what is sent is
+// decided by the transaction rather than by whichever version of the mapper the
+// relay happens to be running. That change belongs with the storage adapter
+// (ADR-0003/0004), which is cloud-tier work.
 type OutboxRecord struct {
-	PK               string `json:"pk" dynamodbav:"pk"`
-	SK               string `json:"sk" dynamodbav:"sk"`
-	SchemaVersion    int    `json:"schemaVersion" dynamodbav:"schemaVersion"`
-	TenantId         string `json:"tenantId" dynamodbav:"tenantId"`
-	EventName        string `json:"eventName" dynamodbav:"eventName"`
-	AggregateId      string `json:"aggregateId" dynamodbav:"aggregateId"`
-	AggregateVersion uint64 `json:"aggregateVersion" dynamodbav:"aggregateVersion"`
-	OccurredAt       string `json:"occurredAt" dynamodbav:"occurredAt"`
-	Sequence         uint64 `json:"sequence" dynamodbav:"sequence"`
-	Delivered        bool   `json:"delivered" dynamodbav:"delivered"`
+	Event            domain.Event `json:"-" dynamodbav:"-"`
+	PK               string       `json:"pk" dynamodbav:"pk"`
+	SK               string       `json:"sk" dynamodbav:"sk"`
+	SchemaVersion    int          `json:"schemaVersion" dynamodbav:"schemaVersion"`
+	TenantId         string       `json:"tenantId" dynamodbav:"tenantId"`
+	EventName        string       `json:"eventName" dynamodbav:"eventName"`
+	AggregateId      string       `json:"aggregateId" dynamodbav:"aggregateId"`
+	AggregateVersion uint64       `json:"aggregateVersion" dynamodbav:"aggregateVersion"`
+	OccurredAt       string       `json:"occurredAt" dynamodbav:"occurredAt"`
+	Sequence         uint64       `json:"sequence" dynamodbav:"sequence"`
+	Delivered        bool         `json:"delivered" dynamodbav:"delivered"`
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -148,6 +168,12 @@ func ToArticleRecord(scope sk.DataScope, a *domain.Article) (ArticleRecord, erro
 			Revision: pub.Revision().Uint(), ContentHash: pub.ContentHash().String(),
 			CoverAsset: pub.CoverAsset().String(), Actor: pub.Actor().String(),
 			PublishedAt: formatTime(pub.PublishedAt()),
+		}
+	}
+	if origin := a.Origin(); !origin.IsZero() {
+		rec.Origin = &OriginRecord{
+			RawItemId: origin.RawItemId(), SourcePolicyId: origin.SourcePolicyId(),
+			SourceHash: origin.SourceHash().String(),
 		}
 	}
 	return rec, nil
@@ -228,7 +254,18 @@ func FromArticleRecord(scope sk.DataScope, rec ArticleRecord) (*domain.Article, 
 		publication = &p
 	}
 
-	return domain.RehydrateArticle(scope, id, state, domain.Version(rec.Version), revisions, approval, publication, createdAt, updatedAt)
+	var origin domain.Origin
+	if rec.Origin != nil {
+		hash, err := sk.ParseContentHash(rec.Origin.SourceHash)
+		if err != nil {
+			return nil, err
+		}
+		origin, err = domain.NewOrigin(rec.Origin.RawItemId, rec.Origin.SourcePolicyId, hash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return domain.RehydrateArticleFrom(scope, id, state, domain.Version(rec.Version), revisions, approval, publication, origin, createdAt, updatedAt)
 }
 
 func fromRevisionRecord(rr RevisionRecord) (domain.Revision, error) {
@@ -344,7 +381,8 @@ func ToOutboxRecord(scope sk.DataScope, sequence uint64, e domain.Event) (Outbox
 	}
 	tenant, _ := scope.TenantId()
 	return OutboxRecord{
-		PK: pk, SK: sortKey, SchemaVersion: schemaVersion,
+		Event: e,
+		PK:    pk, SK: sortKey, SchemaVersion: schemaVersion,
 		TenantId: tenant.String(), EventName: e.EventName(),
 		AggregateId: e.AggregateId().String(), AggregateVersion: e.AggregateVersion().Uint(),
 		OccurredAt: formatTime(e.OccurredAt()), Sequence: sequence,

@@ -488,3 +488,74 @@ adapters 77.8%, each against its per-layer floor. The end-to-end test drives
 draft, revise, approve, send and read-back through the real store, then replays
 the outbox through the integration mapper and asserts that exactly two of the
 five recorded facts cross the context boundary.
+
+## 2026-09-13 — The pipeline seams, and a guardrail that was never running (ADR-0026)
+
+Four contexts existed and none was connected to another. This entry closes the
+seams and records the defect that closing them uncovered.
+
+### N. The seams
+
+| # | Action | Result |
+| --- | --- | --- |
+| P-1 | An article records its origin: the raw item, the source policy, and the hash of exactly the bytes collected. Set at creation, no setter | EVT-CNT-001 is emittable, closing the gap ADR-0022 recorded. An article a person typed has no origin and produces no such fact |
+| P-2 | Normalization is idempotent through identity: the article id is derived from the raw item id by prefix substitution | Redelivery collides on an existing key instead of producing a second article. No de-duplication table to keep consistent |
+| P-3 | The fetched body is re-hashed against the receipt before anything is built from it | Without it the recorded origin would assert a link nobody verified, and the receipt would stop being evidence |
+| P-4 | Both new inbound handlers take their scope from the admitted context and check the envelope's tenant against it | A fact is data. A handler taking its scope from the payload would let a fact choose whose data it becomes |
+| P-5 | Duplicate resolution keeps its own candidate projection, fed by EVT-CNT-001 | It never queries Content. A candidate is dated by when the platform learned of it, not by a source's claim, so a back-dated story cannot take over every cluster |
+| P-6 | The candidate pool port moved to `application` | An inbound projection writes it and an outbound store implements it; declaring it in either adapter made the two import each other |
+| P-7 | Content's and Acquisition's outbox rows now carry the event they announce | A row that records that a fact happened but cannot rebuild the fact is a log line, not an outbox. Recorded as a stand-in: a durable outbox stores the rendered envelope at commit time |
+| P-8 | `test/pipeline` drives source → collection → article → dedup → newsletter through real adapters and real facts, delivering every fact twice | The first test that proves the contexts compose rather than that each works alone |
+
+### O. A guardrail that was never running
+
+`tools/archcheck` skipped any directory whose name starts with a dot, so it
+would not walk `.git` or a stray `.claude/worktrees` copy. The root is passed as
+`.`, and `.` starts with a dot. The analyzer skipped the root on its first step
+and reported **a clean tree over zero files, on every run, including in CI**.
+
+Every test in its own suite passed an absolute temporary directory. That is
+precisely why none caught it: the analyzer was proven against an invocation
+nobody uses. `tools/repocheck` guards its root explicitly and was unaffected.
+
+With the walk repaired the analyzer immediately found two real violations:
+
+| Violation | Disposition |
+| --- | --- |
+| `internal/dedup/adapters/outbound` imported `internal/dedup/adapters/inbound` | Introduced by this work. Fixed by moving the port to `application` |
+| `internal/content/application/grant_test.go` imported `internal/content/adapters/outbound` | Pre-existing. The layer table already names `test/` as the only position allowed to wire real adapters to real use cases, so the file moved to `test/editorial` |
+
+A rule forbidding the mirrored direction was added, and
+`TestTheAnalyzerScansWhenTheRootIsADot` now runs the analyzer from `.` and fails
+if it reports a clean tree. It fails against the previous behaviour.
+
+This is the second vacuous gate found in this repository, after
+`test-tenant-isolation` pointed at a directory a merge had emptied. Both were
+green. The lesson recorded in both: a gate must be proven against the invocation
+that is actually used, and the way to prove it is to break the thing it guards
+and watch it go red.
+
+### The seams were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Mint a fresh article id per delivery instead of deriving it | `TestAStoryTravelsFromSourceToNewsletter`, `TestRedeliveryOfOneCollectedItemProducesOneArticle` | yes |
+| Skip the body hash check in the normalizer | `TestASubstitutedCollectedItemIsRefused` | yes |
+
+A first attempt at the identity break substituted one deterministic derivation
+for another and the suite stayed green. That is recorded because it is the
+failure mode of mutation testing: a mutation that preserves the property proves
+nothing, and reading it as "the test does not bite" would have been wrong.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-27 | An outbox relay deployable | Ordering, retries, poison messages and delivery marking are a cloud-tier concern. The test relay delivers each fact twice and is not adversarial |
+| N-28 | A durable outbox storing the rendered envelope | Belongs with the storage adapter (ADR-0003/0004). Until then pending facts are lost on restart |
+
+### Verification performed
+
+`make verify` passes, now for the first time with `archcheck` actually scanning.
+Coverage holds against every per-layer floor, with the two new inbound adapters
+at 81.9% (content) and 100% (dedup).

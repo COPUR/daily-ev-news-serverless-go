@@ -152,6 +152,12 @@ func check(root string, cfg rules) ([]finding, error) {
 			return err
 		}
 		if d.IsDir() {
+			// The root is never skipped. It is commonly passed as "." or as a
+			// path ending in one, and a dot-directory rule that also matched it
+			// would skip the whole tree and report a clean run over nothing.
+			if path == root {
+				return nil
+			}
 			name := d.Name()
 			if strings.HasPrefix(name, ".") || name == "build" || name == "testdata" || name == "vendor" || name == "node_modules" {
 				return filepath.SkipDir

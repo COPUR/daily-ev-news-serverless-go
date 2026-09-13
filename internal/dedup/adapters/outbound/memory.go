@@ -17,12 +17,13 @@ import (
 // about the thing that actually separates tenants.
 
 type row struct {
-	pk, sk   string
-	run      *runRecord
-	cluster  *clusterRecord
-	member   *string
-	proposal *proposalRecord
-	outbox   *OutboxRecord
+	pk, sk    string
+	run       *runRecord
+	cluster   *clusterRecord
+	member    *string
+	proposal  *proposalRecord
+	candidate *domain.Candidate
+	outbox    *OutboxRecord
 }
 
 func rowKey(pk, sk string) string { return pk + "\x00" + sk }

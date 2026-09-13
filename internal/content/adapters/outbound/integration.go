@@ -18,11 +18,11 @@ import (
 // context's dependency, which is the coupling the small catalogue exists to
 // prevent.
 //
-// Mapping the other direction is not possible yet and the reason is recorded
-// rather than worked around: EVT-CNT-001 `article.normalized.v1` carries the
-// raw item and source hash the article was normalized from, and the Article
-// aggregate holds no reference to either. It gains one when Acquisition exists
-// and a raw item becomes an article (ADR-0022, WP-4.x).
+// EVT-CNT-001 `article.normalized.v1` is now emittable for an article that was
+// normalized from a collected raw item: the aggregate carries that origin from
+// the moment it is drafted (ADR-0026). An article a person typed has no origin
+// and produces no such fact, because there is nothing it was normalized from.
+// Its drafting stays local, as it always did.
 
 // Publication is one fact ready for the bus: the envelope and its payload.
 type Publication struct {
@@ -69,11 +69,15 @@ func ToIntegrationEvent(scope sk.DataScope, origin Origin, eventId string, e dom
 		return Publication{}, false, &KeyError{detail: "an integration fact names the cell that produced it"}
 	}
 
+	if drafted, ok := e.(domain.ArticleDrafted); ok {
+		return normalizedFact(tenant, origin, eventId, drafted)
+	}
+
 	change, ok := e.(interface{ Change() domain.StateChange })
 	if !ok {
-		// Drafted, revised and enrichment-proposed stay local: the first two
-		// become EVT-CNT-001 once an article carries its raw-item provenance,
-		// and a model proposal is advisory and authorises nothing.
+		// Revision and enrichment-proposal stay local. A revision of an article
+		// is not a new normalization of a raw item, and a model proposal is
+		// advisory and authorises nothing.
 		return Publication{}, false, nil
 	}
 	transition := change.Change()
@@ -143,4 +147,44 @@ func reasonOf(e domain.Event) string {
 		return v.Reason
 	}
 	return ""
+}
+
+// normalizedFact renders EVT-CNT-001 for an article that came from a collected
+// item. An article with no origin was typed by a person: there is nothing it
+// was normalized from, so no such fact exists and none is invented.
+func normalizedFact(tenant sk.TenantId, origin Origin, eventId string, drafted domain.ArticleDrafted) (Publication, bool, error) {
+	articleOrigin := drafted.Origin
+	if articleOrigin.IsZero() {
+		return Publication{}, false, nil
+	}
+	return Publication{
+		Envelope: events.Envelope{
+			EventId:       eventId,
+			EventType:     events.ArticleNormalized,
+			SchemaVersion: events.SchemaVersion,
+			Scope: events.Scope{
+				Kind: "tenant", TenantId: tenant.String(), TenantEpoch: origin.TenantEpoch,
+			},
+			Authority:        events.Authority{Context: "content", Epoch: origin.AuthorityEpoch},
+			Routing:          events.Routing{ProducerCellId: origin.Placement},
+			AggregateType:    "Article",
+			AggregateId:      drafted.AggregateId().String(),
+			AggregateVersion: uint64(drafted.AggregateVersion()),
+			OccurredAt:       drafted.OccurredAt().UTC(),
+			Producer:         "content",
+			// One raw item normalizes to one article, so the raw item id
+			// identifies the fact: a redelivery is the same fact, not a second
+			// article.
+			IdempotencyKey:     articleOrigin.RawItemId(),
+			DataClassification: "internal",
+		},
+		Payload: events.ArticleNormalizedV1{
+			ArticleId:      drafted.AggregateId().String(),
+			Revision:       drafted.Revision.Uint(),
+			RawItemId:      articleOrigin.RawItemId(),
+			SourceHash:     articleOrigin.SourceHash().String(),
+			NormalizedHash: drafted.Hash.String(),
+			Locale:         drafted.Locale.String(),
+		},
+	}, true, nil
 }
