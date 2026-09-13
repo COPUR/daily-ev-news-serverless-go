@@ -266,3 +266,29 @@ member could perform every editorial action in that tenant.
 `make verify` passes. The gate was checked by breaking it: disabling the grant
 check fails one isolation test and reverts to zero. The isolation suite is now
 55 runs, up from 49.
+
+## 2026-09-13 — Integration facts mapped out of the Content context
+
+Input: the follow-up ADR-0022 recorded the same day — nine context-local domain
+events existed with no mapping onto the two facts the integration catalogue
+gives Content, and `contracts/events` had no producer at all.
+
+| # | Action | Result |
+| --- | --- | --- |
+| H-1 | The six events that announce an editorial transition now carry a `StateChange{From, To}` | An event named for a state change that does not say which change it was makes every consumer re-derive it from the event name, and `ARCHIVED` cannot be derived: it is reachable from `DRAFT` and from `PUBLISHED`. Proven by two archival cases |
+| H-2 | `adapters/outbound/integration.go` maps those six onto EVT-CNT-002 `article.review.state.changed.v1`, and only those | Drafted, revised and enrichment-proposed stay local. Exporting an internal step would make it another context's dependency, which is what the deliberately small catalogue prevents |
+| H-3 | The mapper checks the event's own scope against the scope it is being published under, and refuses an unset or platform scope | A fact published into the wrong tenant is the defect the whole layer exists to prevent, so the scope is checked rather than trusted |
+| H-4 | The idempotency key is the aggregate id and the version that produced the fact | A redelivery of the same transition carries the same key, so a consumer drops it without reading a clock; two different transitions never share one |
+| H-5 | The envelope round-trips through the contract's own strict decoder, and the payload is asserted to carry no field the contract does not name | `contracts/events` now has a producer and a consumer in the same test |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-17 | EVT-CNT-001 `article.normalized.v1` | Its payload names the raw item and source hash the article was normalized from, and the `Article` aggregate holds neither. It gains them when Acquisition exists (WP-4.x). Publishing the fact with those fields empty would assert provenance the context does not have, so it is not published at all |
+| N-18 | A relay deployable that puts these on the bus | Publishing to EventBridge needs the AWS SDK, which needs an inventory entry and ADR-0003/0004. The mapping is transport-free and waits behind that decision rather than for it |
+
+### Verification performed
+
+`make verify` passes. The isolation suite is 56 runs. Coverage floors hold with
+the shared kernel at 97.2% and the domain at 95.4%.

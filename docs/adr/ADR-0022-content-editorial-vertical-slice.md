@@ -40,8 +40,22 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
    same transaction as the state they announce. They are **not** integration
    events: the catalogue's `article.normalized.v1` (EVT-CNT-001) and
    `article.review.state.changed.v1` (EVT-CNT-002) remain the only facts this
-   context publishes to other contexts. Mapping the local events onto those two
-   at the outbox relay is follow-up work, and there is no relay deployable yet.
+   context publishes to other contexts.
+
+   *Amended 2026-09-13:* the mapping onto EVT-CNT-002 is implemented in
+   `adapters/outbound/integration.go`. Six of the nine events announce an
+   editorial transition and become that fact; the other three stay local. The
+   six now carry a `StateChange`, because an event named for a state change
+   that does not say which change it was forces every consumer to re-derive it
+   from the event name, and one transition cannot be derived at all: `ARCHIVED`
+   is reachable from both `DRAFT` and `PUBLISHED`.
+
+   **EVT-CNT-001 cannot be emitted yet, and the reason is a modelling gap, not
+   an omission.** Its payload names the raw item and the source hash the
+   article was normalized from, and the `Article` aggregate holds neither. It
+   gains them when Acquisition exists and a raw item becomes an article
+   (WP-4.x). Publishing the fact with those fields empty would assert
+   provenance the context does not have, so it is not published at all.
 3. **Routes are `/v1/tenants/{tenantId}/articles/...`**, matching the canonical
    `/v1/...` rule in [Naming and guardrails](../NAMING_AND_GUARDRAILS.md) and
    the shape the Media architecture already uses. The tenant in the path is a

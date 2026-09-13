@@ -44,6 +44,7 @@ entry point can skip it.
 | B-10 | Model output is advisory: a model may populate a draft, every transition names a human `ActorId`, and an approved article takes no further proposals | `value.go` — `Provenance` is human or model; `article.go` refuses enrichment outside `DRAFT`/`UNDER_REVIEW` | `TestModelProvenanceMayDraftButNeverDecide`, `TestEnrichmentIsRefusedOnceApproved`, `TestAModelMayDraftButTransitionsNameAHuman` |
 | B-11 | A variant is bound to one exact revision and locale and is never re-pointed — there is deliberately no method to move its source | `variant.go` | `TestVariantIsBoundToItsSourceRevision`, `TestNewVariantRefusesAMismatchedSourceOrForeignScope` |
 | B-12 | Stored content must still match the hash an approval was bound to | `article.go` — `RehydrateRevision` recomputes and compares | `TestFromArticleRecordRefusesContentThatDoesNotMatchItsHash` |
+| B-13 | Every event that announces a state change says which change it was, and the change is legal by the table | `article.go` captures the state before each commit; `events.go` `StateChange` carries it | `TestEveryStateChangeEventCarriesItsTransition`, whose two archival cases prove the one transition that cannot be derived from the event name |
 
 The value objects are where "a headline is not a string" is enforced:
 `value.go` — `ArticleId`, `Headline`, `Body`, `Locale`, `ContentHash`,
@@ -71,6 +72,7 @@ These are the rules a cross-tenant defect breaks. Start with `doc.go`.
 | T-10 | Even if an adapter returned a foreign aggregate, the use case refuses it | `application/service.go` `scopeFor` and the reload in `mutate` — defence in depth | `TestTenantIsolationAForeignAggregateFromAnAdapterIsRefused` |
 | T-11 | Every admission failure produces the same refusal: the caller learns that it was refused, not which check refused it | `adapters/inbound/problem.go` `statusFor`; `handler.go` `contextFor` | `TestTenantIsolationEveryAdmissionNegativeIsRefusedIdentically` |
 | T-12 | A capability the membership does not carry is refused, and refused identically to a foreign tenant, so a caller cannot learn which tenants it belongs to by comparing errors. A system principal holds no membership and so no grant; its authority is the service allowlist | `application/service.go` `scopeFor`, from the `grants` array in `contracts/tenant-admission.v1.json` | `TestTenantIsolationAGrantTheMembershipLacksIsRefused` (read does not imply write, write does not imply read, no grants can do nothing, and the two refusals are indistinguishable); `TestTenantIsolationASystemContextNeedsNoMembershipGrant` |
+| T-13 | A fact is never published under a scope it does not belong to, and only the catalogued facts leave the context | `adapters/outbound/integration.go` `ToIntegrationEvent`, which checks the event's own scope against the one it is being published under rather than trusting it | `TestTenantIsolationAFactIsNeverPublishedUnderAForeignScope`, `TestOnlyCataloguedFactsAreExported` |
 
 The paired fixtures are `internal/sharedkernel/tenanttest`. Tenant A and tenant B
 share the same article id, idempotency key and content hash, so a passing test

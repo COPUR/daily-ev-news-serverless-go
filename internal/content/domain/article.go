@@ -299,11 +299,13 @@ func (a *Article) SubmitForReview(actor ActorId, expected Version, now time.Time
 	}
 	at := now.UTC()
 	rev := a.CurrentRevision().number
+	change := StateChange{From: a.state, To: StateUnderReview}
 	a.commit(StateUnderReview, at)
 	return []Event{ArticleSubmittedForReview{
-		eventBase: a.base(EventArticleSubmittedForReview, at),
-		Revision:  rev,
-		Actor:     actor,
+		eventBase:   a.base(EventArticleSubmittedForReview, at),
+		StateChange: change,
+		Revision:    rev,
+		Actor:       actor,
 	}}, nil
 }
 
@@ -317,13 +319,15 @@ func (a *Article) Reject(actor ActorId, reason string, expected Version, now tim
 	}
 	at := now.UTC()
 	rev := a.CurrentRevision().number
+	change := StateChange{From: a.state, To: StateDraft}
 	a.approval = nil
 	a.commit(StateDraft, at)
 	return []Event{ArticleRejected{
-		eventBase: a.base(EventArticleRejected, at),
-		Revision:  rev,
-		Actor:     actor,
-		Reason:    reason,
+		eventBase:   a.base(EventArticleRejected, at),
+		StateChange: change,
+		Revision:    rev,
+		Actor:       actor,
+		Reason:      reason,
 	}}, nil
 }
 
@@ -357,15 +361,17 @@ func (a *Article) Approve(actor ActorId, revision RevisionNumber, hash ContentHa
 	at := now.UTC()
 	approval := EditorialApproval{revision: revision, hash: hash, coverAsset: cover, actor: actor, decidedAt: at}
 	a.approval = &approval
+	change := StateChange{From: a.state, To: StateApproved}
 	a.commit(StateApproved, at)
 
 	return []Event{ArticleRevisionApproved{
-		eventBase:  a.base(EventArticleRevisionApproved, at),
-		Revision:   revision,
-		Hash:       hash,
-		CoverAsset: cover,
-		Actor:      actor,
-		DecidedAt:  at,
+		eventBase:   a.base(EventArticleRevisionApproved, at),
+		StateChange: change,
+		Revision:    revision,
+		Hash:        hash,
+		CoverAsset:  cover,
+		Actor:       actor,
+		DecidedAt:   at,
 	}}, nil
 }
 
@@ -380,12 +386,14 @@ func (a *Article) WithdrawApproval(actor ActorId, expected Version, now time.Tim
 	}
 	at := now.UTC()
 	rev := a.CurrentRevision().number
+	change := StateChange{From: a.state, To: StateDraft}
 	a.approval = nil
 	a.commit(StateDraft, at)
 	return []Event{ArticleApprovalWithdrawn{
-		eventBase: a.base(EventArticleApprovalWithdrawn, at),
-		Revision:  rev,
-		Actor:     actor,
+		eventBase:   a.base(EventArticleApprovalWithdrawn, at),
+		StateChange: change,
+		Revision:    rev,
+		Actor:       actor,
 	}}, nil
 }
 
@@ -418,10 +426,12 @@ func (a *Article) Publish(actor ActorId, publishAt time.Time, expected Version, 
 		publishedAt: publishAt.UTC(),
 	}
 	a.publication = &pub
+	change := StateChange{From: a.state, To: StatePublished}
 	a.commit(StatePublished, at)
 
 	return []Event{ArticlePublished{
 		eventBase:   a.base(EventArticlePublished, at),
+		StateChange: change,
 		Revision:    pub.revision,
 		Hash:        pub.hash,
 		CoverAsset:  pub.coverAsset,
@@ -439,8 +449,13 @@ func (a *Article) Archive(actor ActorId, expected Version, now time.Time) ([]Eve
 		return nil, newError(CodeInvalidActor, "archiving names the human who did it")
 	}
 	at := now.UTC()
+	change := StateChange{From: a.state, To: StateArchived}
 	a.commit(StateArchived, at)
-	return []Event{ArticleArchived{eventBase: a.base(EventArticleArchived, at), Actor: actor}}, nil
+	return []Event{ArticleArchived{
+		eventBase:   a.base(EventArticleArchived, at),
+		StateChange: change,
+		Actor:       actor,
+	}}, nil
 }
 
 // ProposeEnrichment records an advisory model proposal against the current
