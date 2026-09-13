@@ -158,6 +158,23 @@ SECRET_PATTERNS = (
 )
 
 
+# Paths that exist in a working copy but never in a clean checkout: per-machine
+# settings and nested git worktrees. The walk is over the filesystem rather
+# than over git, so a file like this would otherwise be pinned in the manifest
+# and then fail verification in CI, which cannot have it.
+MACHINE_LOCAL_DIRS = ((".claude", "worktrees"),)
+MACHINE_LOCAL_NAMES = ("settings.local.json",)
+
+
+def is_machine_local(parts: tuple[str, ...]) -> bool:
+    """Report whether a repository-relative path is a per-machine artifact."""
+
+    for prefix in MACHINE_LOCAL_DIRS:
+        if parts[: len(prefix)] == prefix:
+            return True
+    return parts[0] == ".claude" and parts[-1] in MACHINE_LOCAL_NAMES
+
+
 def relative(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
@@ -168,9 +185,7 @@ def repository_files() -> list[Path]:
         parts = path.relative_to(ROOT).parts
         if ".git" in parts or "__pycache__" in parts or parts[0] == "build":
             continue
-        # Nested git worktrees are local working copies, excluded from the
-        # repository. Walking one reports every file it contains.
-        if parts[:2] == (".claude", "worktrees"):
+        if is_machine_local(parts):
             continue
         if path.suffix.lower() in {".pyc", ".pyo"}:
             continue
