@@ -184,7 +184,7 @@ func (r *AcquisitionRun) AcceptItem(
 	r.commit("", at)
 	return []Event{RawItemAccepted{
 		eventBase: r.base(EventRawItemAccepted, at),
-		RunId:     r.id, PolicyId: r.policyId, SourceItemId: sourceItemId,
+		RawItemId: id, RunId: r.id, PolicyId: r.policyId, SourceItemId: sourceItemId,
 		ContentHash: hash, ObjectClass: objectClass, FetchedAt: receipt.fetchedAt,
 	}}, nil
 }

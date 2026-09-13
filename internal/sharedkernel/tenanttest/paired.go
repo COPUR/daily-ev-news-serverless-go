@@ -125,10 +125,17 @@ func tenantFixture(t testing.TB, name, raw, subject string, decidedAt time.Time)
 	return Fixture{Name: name, Tenant: id, Scope: sk.TenantScope(id), Principal: principal, Admission: admission, Context: ctx}
 }
 
-// FullGrants is what the paired fixtures' memberships carry: enough to
-// exercise every happy path. A boundary that needs to prove it refuses a
-// missing grant uses WithGrants to build a membership without it.
-var FullGrants = []sk.Grant{"news:read", "editorial:review"}
+// FullGrants is what the paired fixtures' memberships carry: every grant the
+// platform's contexts require, so a happy path is not blocked by a fixture.
+// A boundary that needs to prove it refuses a missing grant uses WithGrants to
+// build a membership without it.
+//
+// A context that adds a grant adds it here too. The alternative is a fixture
+// that silently stops exercising the path it was written for.
+var FullGrants = []sk.Grant{
+	"news:read", "editorial:review",
+	"sources:read", "sources:admin",
+}
 
 // WithGrants returns the fixture's context carrying exactly these grants, so a
 // test can prove that a capability the membership does not have is refused.

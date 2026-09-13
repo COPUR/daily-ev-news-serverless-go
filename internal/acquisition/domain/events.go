@@ -121,6 +121,9 @@ type RunFinished struct {
 // it holds came from these bytes and no others.
 type RawItemAccepted struct {
 	eventBase
+	// The aggregate is the run; the item is named here, because a fact about
+	// an item that does not name the item is not usable by a consumer.
+	RawItemId    RawItemId
 	RunId        RunId
 	PolicyId     SourcePolicyId
 	SourceItemId string
