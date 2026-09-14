@@ -137,6 +137,7 @@ var FullGrants = []sk.Grant{
 	"sources:read", "sources:admin",
 	"pipeline:read", "pipeline:run", "pipeline:recover",
 	"newsletter:read", "newsletter:edit", "newsletter:approve",
+	"catalog:read", "catalog:admin",
 }
 
 // WithGrants returns the fixture's context carrying exactly these grants, so a

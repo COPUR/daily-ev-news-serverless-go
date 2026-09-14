@@ -106,3 +106,24 @@ type PipelineRunTerminatedV1 struct {
 	Reason    string `json:"reason,omitempty"`
 	EndedBy   string `json:"endedBy,omitempty"`
 }
+
+// CatalogImportActivatedV1 is EVT-CAT-001: this import is now what a tenant's
+// catalogue says.
+//
+// It carries counts and the version it replaced, never the products. Putting a
+// whole catalogue on the bus would make an unbounded payload out of a fact
+// whose purpose is to say that the catalogue changed; a consumer that needs the
+// products reads them.
+//
+// Rollback distinguishes restoring an earlier version from promoting a new one.
+// The two mean opposite things to anyone watching, and a consumer that could
+// not tell them apart would treat a recovery as a release.
+type CatalogImportActivatedV1 struct {
+	ImportId     string `json:"importId"`
+	Vendor       string `json:"vendor,omitempty"`
+	ProductCount int    `json:"productCount"`
+	SourceHash   string `json:"sourceHash,omitempty"`
+	Replaced     string `json:"replaced,omitempty"`
+	ActivatedBy  string `json:"activatedBy"`
+	Rollback     bool   `json:"rollback"`
+}

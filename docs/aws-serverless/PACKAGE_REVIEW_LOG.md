@@ -676,3 +676,60 @@ they were checking was the wrong shape.
 adapters 75.6%, each against its per-layer floor. `test/pipeline` drives the
 pipeline through the process manager, including a stage that always fails and a
 stage that fails once and recovers.
+
+## 2026-09-14 — Product catalog, and a contradiction between two package documents (ADR-0028)
+
+The domain document states three invariants for `CatalogImport` in one sentence.
+Each fails differently if taken loosely, so each is made checkable here rather
+than promised.
+
+| # | Action | Result |
+| --- | --- | --- |
+| R-1 | An import's retry identity is the hash of the file, not a caller-supplied key | A hash of the bytes cannot disagree with the bytes. The source row commits with the import, so a second offer collides. Keys are per tenant |
+| R-2 | An import declares its chunk count up front | Without it completeness is unanswerable: a file that stopped early looks finished. A missing chunk and a failed chunk fail the same check |
+| R-3 | A chunk is accounted for once | Re-reading one lets a second attempt change what an earlier check approved: the immutability defect, one step earlier |
+| R-4 | The active-version pointer lives on the `Catalog`, not the import | Switching it is one write. An import that could mark itself active makes activation two writes, with a no-active or two-active state between them. The repository commits both aggregates together, checking both expected versions first |
+| R-5 | An activated import is terminal | It takes no more chunks and cannot be rejected. That is exactly what makes it a rollback target: a target that could change is not one |
+| R-6 | A rollback target must be a version this catalogue actually served | Rolling back to something merely validated would point at a version nobody saw and which is not frozen |
+| R-7 | Product rows are keyed import-first | A newer version writes different rows rather than overwriting older ones. The immutability rule is a key layout, not a promise |
+| R-8 | A reclassification derives a new validated version and does not activate it | A migration is two decisions, and the version it came from is untouched |
+| R-9 | Governed commands preview, then require a phrase derived from that preview's digest | A phrase cannot be learned once and reused, nor replayed once the catalogue has moved on. A migration that would change nothing is refused rather than run |
+| R-10 | A service principal is refused every path that changes what readers see | A worker doing that unattended is how a bad vendor file becomes everybody's problem at three in the morning |
+
+### A contradiction between two package documents
+
+The tenant access plan §3.7 ports the current platform's `catalog.product.changed`
+topic to a `catalog.product.changed.v1` tenant fact. The integration event
+catalogue in §7 of the domain document lists only EVT-CAT-001 for this context,
+and its own preamble says internal step details stay local.
+
+The domain document wins. A fact per product for a whole import is an unbounded
+fan-out of internal steps, and an activation already tells a read model that
+everything it holds for this tenant is superseded. The plan's row is amended in
+the same change, so the two documents agree rather than one silently losing.
+
+This is the second documented contradiction resolved by amending rather than
+by choosing silently; the first was the editorial lifecycle against the pipeline
+state list in ADR-0022.
+
+### The gates were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Drop the tenant from the catalogue partition | `TestTenantIsolationACatalogueIsReadableOnlyInsideItsOwnTenant` | yes |
+| Remove the chunk completeness check | `TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked`, `TestNothingIsVisibleUntilEveryChunkHasBeenChecked`, `TestStoredStateIsRecheckedWhenItIsReadBack` | yes |
+| Skip the confirmation comparison | `TestAnEarlierVersionIsUnchangedAndRollingBackRestoresIt` | yes |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-33 | Chunked derivation for a reclassification | It restates the live version into one chunk, capping a reclassifiable catalogue at the per-chunk product bound. A larger catalogue needs chunked derivation |
+| N-34 | Reading a superseded version's products | The rows remain and are addressable, but no use case exposes them. What that should be for is a product question, not a storage one |
+| N-35 | Rate limiting on confirmation phrases | The phrase prevents mistakes and replay, not a determined operator. Rate limiting is an edge concern |
+| N-36 | A deployable | Waits on ADR-0006, like the five contexts before it |
+
+### Verification performed
+
+`make verify` passes. Coverage: catalog domain 95.0%, application 82.3%,
+adapters 76.7%, each against its per-layer floor.
