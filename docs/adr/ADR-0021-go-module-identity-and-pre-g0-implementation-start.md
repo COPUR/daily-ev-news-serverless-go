@@ -55,7 +55,11 @@ in the scaffold ADR.
    That client makes no outbound call without an explicit policy naming the
    exact host, path prefix and media types; it permits GET and HEAD only, and
    its loopback relaxation is refused outside `go test`. It holds no
-   credential, which is what keeps it inside the exception (P-32).
+   credential, which is what keeps it inside the exception (P-32). The same
+   amendment adds the Product catalog context of ADR-0028, which has no
+   deployable and reaches no network: it holds an object reference and a
+   content hash, and the upload flow that produced them is not part of this
+   slice.
 4. **Status of the code.** Everything built under the exception is Proposed
    code with no authority. It is candidate G1 evidence and is not evidence
    that G0 or G1 passed. The Node.js/MongoDB platform remains the sole

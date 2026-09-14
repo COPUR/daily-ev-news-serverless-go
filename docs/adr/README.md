@@ -59,6 +59,7 @@ sections, and a row in the index below.
 | 0025 | Newsletter: immutable versions, an approval bound to exact bytes and revisions, and drafting separated from approving | Proposed | WP-6.1 | [ADR-0025](ADR-0025-newsletter-context.md) |
 | 0026 | The pipeline seams: article origin, idempotent normalization, fact-driven projections, and the archcheck defect this uncovered | Proposed | WP-4.x, WP-5.3 | [ADR-0026](ADR-0026-pipeline-seams.md) |
 | 0027 | Workflow operations: caller-supplied idempotency, monotonic stages, a bounded retry that ends the run, and recovery as its own grant | Proposed | WP-2.4 | [ADR-0027](ADR-0027-workflow-operations-context.md) |
+| 0028 | Product catalog: governed bulk reclassification, an exact rollback, and an actor a caller cannot name | Proposed | WP-7.2 | [ADR-0028](ADR-0028-product-catalog-context.md) |
 
 `Not yet recorded` means the decision is required by the register and its
 context already exists in the package documents, but no record has been
