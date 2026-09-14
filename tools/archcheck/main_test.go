@@ -355,3 +355,173 @@ func TestAContextMayImportItsOwnOutboundAdapter(t *testing.T) {
 		t.Fatalf("a context importing its own outbound adapter was refused: %v", summarise(found))
 	}
 }
+
+// The scope-first rule: an application function that serves a request says
+// which scope it serves it in. These prove it fires, and — just as important —
+// prove the shapes that must not fire do not.
+func TestScopeParameterRuleFires(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/application/service.go": `package application
+
+import "context"
+
+type Service struct{}
+
+func (Service) Read(ctx context.Context, id string) error { return nil }
+`,
+	})
+	assertRule(t, found, "scope-parameter")
+}
+
+func TestScopeParameterRuleFiresOnAPortMethod(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/application/ports.go": `package application
+
+import "context"
+
+type Repository interface {
+	Load(ctx context.Context, id string) error
+}
+`,
+	})
+	assertRule(t, found, "scope-parameter")
+}
+
+func TestScopeParameterRuleIsQuietWhenTheScopeIsThere(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/content/application/service.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type Service struct{}
+
+func (Service) Read(ctx context.Context, scope sk.DataScope, id string) error { return nil }
+
+type Repository interface {
+	Load(ctx context.Context, caller sk.TenantContext, id string) error
+}
+
+func Describe(id string) string { return id }
+`,
+	})
+	for _, f := range found {
+		if f.rule == "scope-parameter" {
+			t.Fatalf("rule fired on a compliant signature: %+v", f)
+		}
+	}
+}
+
+// Admission is the one function that may take a context without already
+// holding a scope, because it is what produces one. The exemption is narrow:
+// returning a scope while taking none is a lookup that crosses tenants.
+func TestScopeParameterRuleExemptsAdmissionOnly(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/tenantmanagement/application/admission.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type Service struct{}
+
+func (Service) Admit(ctx context.Context, subject string) (sk.AdmissionDecision, error) {
+	return sk.AdmissionDecision{}, nil
+}
+`,
+	})
+	for _, f := range found {
+		if f.rule == "scope-parameter" {
+			t.Fatalf("admission must be exempt: %+v", f)
+		}
+	}
+
+	found = run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/content/application/lookup.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+func ScopeFor(ctx context.Context, id string) (sk.DataScope, error) {
+	return sk.DataScope{}, nil
+}
+`,
+	})
+	assertRule(t, found, "scope-parameter")
+}
+
+// Scope travels as a parameter, never as a context value.
+func TestContextValueRuleFires(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a read in application": {
+			"internal/sharedkernel/k.go": "package sharedkernel\n",
+			"internal/content/application/service.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+func Read(ctx context.Context, scope sk.DataScope) any { return ctx.Value("tenant") }
+`,
+		},
+		"a write in application": {
+			"internal/sharedkernel/k.go": "package sharedkernel\n",
+			"internal/content/application/with.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+func With(parent context.Context, scope sk.DataScope) context.Context {
+	return context.WithValue(parent, "k", 1)
+}
+`,
+		},
+		"a read in domain": {
+			"internal/content/domain/read.go": `package domain
+
+import "context"
+
+func Read(ctx context.Context) any { return ctx.Value("tenant") }
+`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRule(t, run(t, files), "context-value")
+		})
+	}
+}
+
+// A Value method on something that is not a context is not a context read.
+func TestContextValueRuleIsQuietOnUnrelatedValueMethods(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/domain/money.go": `package domain
+
+type Money struct{}
+
+func (Money) Value() int { return 0 }
+
+func Read(m Money) int { return m.Value() }
+`,
+	})
+	for _, f := range found {
+		if f.rule == "context-value" {
+			t.Fatalf("rule fired on an unrelated Value method: %+v", f)
+		}
+	}
+}

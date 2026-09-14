@@ -197,6 +197,13 @@ func check(root string, cfg rules) ([]finding, error) {
 		if layer == "domain" {
 			out = append(out, checkDomainPurity(rel, cfg, file, line)...)
 		}
+		isTest := strings.HasSuffix(rel, "_test.go")
+		if layer == "application" && !isTest {
+			out = append(out, checkScopeParameters(rel, file, line)...)
+		}
+		if (layer == "domain" || layer == "application") && !isTest {
+			out = append(out, checkContextValues(rel, file, line)...)
+		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
 		return nil
 	})

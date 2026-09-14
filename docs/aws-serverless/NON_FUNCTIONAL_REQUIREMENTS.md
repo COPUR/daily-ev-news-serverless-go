@@ -69,6 +69,7 @@ exist; the [Development plan](DEVELOPMENT_PLAN.md) explains how they are tested.
 | NFR-CAP-006 | Tenant cardinality per cell | Design one cell for up to 500 active tenants and 2,000 total (trial, suspended, offboarding included) before a cell-sizing review; `PER_TENANT` environment forecast keeps ≥30% headroom under 2,500 environments per 1,000 configured concurrency | WP-0.2 tenant population; G0 cell-sizing record; FN-WRK-21 preflight | G0, G9 | Tenant platform owner | Proposed | Pool §1; Security §15 (limits stated, cell target not) |
 | NFR-CAP-007 | Data growth and skew | 24-month per-tenant, per-context item and byte projection from WP-0.2; hot-key and partition tests at 10× the top-tenant share | Key/load plan; skew test | G2, G9 | Data owner | Proposed | DATA-004 (test stated, horizon not) |
 | NFR-CAP-008 | Workflow bounds | Step Functions Standard workflows ≤2,000 transitions with explicit task/execution timeouts and heartbeats; no indefinite approval wait | Workflow tests; IaC assertions | G2 | Workflow owner | Stated | Security §15 |
+| NFR-CAP-009 | Page and result-set bounds | Every list operation bounds `limit` to 1–100 and returns an opaque signed cursor; an unbounded list, an unsigned or caller-forgeable cursor, and a caller-chosen page size above the maximum are each a violation | Contract test per list operation; route-catalogue rule in `repocheck` once one operation inventory exists on `main` | G1, G2 | Domain architecture owner | Proposed | WP-0.3 intake; the API conventions specify the limit but nothing makes exceeding it a violation, and NFR-CAP-001 bounds bytes, never records |
 
 ## 4. Tenant isolation and fairness (TEN)
 
@@ -170,6 +171,7 @@ snapshot schedules and export windows are not application guarantees.
 | NFR-MNT-006 | Documentation parity | Architecture sources, renders, manifest and contract files are verified in CI; generated output never hand-edited | `verify_artifacts.py`, contract drift check | G1 | Architecture owner | Stated | AGENTS.md; CI/CD §3 |
 | NFR-MNT-007 | Binary budget | Every ZIP ≤25 MB (stated); API and dispatcher functions target ≤15 MB compressed to protect cold start | Package gate | G1 | Platform owner | Stated / Proposed (15 MB) | Security §15 |
 | NFR-MNT-008 | Conventions | Package, deployable, resource, command and event names follow `NAMING_AND_GUARDRAILS.md`; no `utils`, `helpers`, `common`, `models` or `services` dumping grounds | Analyzer and review | G1 | Engineering lead | Stated | Naming and guardrails |
+| NFR-MNT-009 | Route and operation coverage | Every `/v1` route resolves to exactly one operation in the generated inventory and one OpenAPI path entry; a route with no operation, an operation with no route and a duplicate mapping each fail the check | Route-catalogue coverage rule in `repocheck` against the generated inventory | G1 | Domain architecture owner | Proposed | WP-0.3 intake; NFR-MNT-003 requires traceability to a BOM ID, IaC unit and requirement, which is not enumeration, so the coverage rule enforces a rule no row states |
 
 ## 11. Cost efficiency (CST)
 
@@ -231,16 +233,16 @@ package before the benchmark or drill that measures them:
 
 | Gate | NFR areas verified | Blocking rows |
 | --- | --- | --- |
-| G0 | Thresholds recorded; CAP-006, CST-001/002, CMP-001 classification, REC-009 decision | Any missing threshold or owner |
-| G1 | MNT-001..008, DEP-001/005/006, OBS-001/002/004/009, SEC-003/010, CAP-001, AVL-008 contract shape, CMP-006 | Analyzer, coverage, package, OIDC, clean fixtures |
-| G2 | AVL-003/005/006/007/008/010/012, CAP-002/004/005/008, TEN-001/003/004/005, SEC-001..007/012/014, DAT-001..005, REC-001/005/006/007/008, OBS-003/005/006/008, DEP-002/003/004/007/008 | One-effect, isolation, fences, restore, promotion |
-| G3 | AVL-001/002/009/011, SEC-005/008, CST-004 | Cloud-measured latency, skew and cost |
-| G4–G5 | AVL-004/012, CMP-002/005/007, CST-005 | Parity, source compliance, model budgets, DLP |
-| G6 | SEC-013, AVL-012, REC-008 | Zero duplicate publication |
-| G7A | MED-001..007, CAP-005, SEC-006/008/009/012/014, DAT-004/007, CMP-004/005 | Media isolation, credentials, drift |
-| G7 | TEN-006, DAT-006, CMP-003/004 | Lifecycle and disposition |
-| G8 | DAT-001/005/007, REC-007, TEN-008 | Reconciliation and single writer |
-| G9 | AVL-001/006, CAP-002/003/006/007, TEN-002/006/007/008, SEC-011, REC-001..006, OBS-005/007, CST-001/002/003, CMP-003 | Soak, drills, cost and quota approval |
+| G0 | Thresholds recorded; NFR-CAP-006, NFR-CST-001/002, NFR-CMP-001 classification, NFR-REC-009 decision | Any missing threshold or owner |
+| G1 | NFR-MNT-001..009, NFR-DEP-001/005/006, NFR-OBS-001/002/004/009, NFR-SEC-003/010, NFR-CAP-001/009, NFR-AVL-008 contract shape, NFR-CMP-006 | Analyzer, coverage, package, OIDC, route coverage, clean fixtures |
+| G2 | NFR-AVL-003/005/006/007/008/010/012, NFR-CAP-002/004/005/008/009, NFR-TEN-001/003/004/005, NFR-SEC-001..007/012/014, NFR-DAT-001..005, NFR-REC-001/005/006/007/008, NFR-OBS-003/005/006/008, NFR-DEP-002/003/004/007/008 | One-effect, isolation, fences, restore, promotion |
+| G3 | NFR-AVL-001/002/009/011, NFR-SEC-005/008, NFR-CST-004 | Cloud-measured latency, skew and cost |
+| G4–G5 | NFR-AVL-004/012, NFR-CMP-002/005/007, NFR-CST-005 | Parity, source compliance, model budgets, DLP |
+| G6 | NFR-SEC-013, NFR-AVL-012, NFR-REC-008 | Zero duplicate publication |
+| G7A | NFR-MED-001..007, NFR-CAP-005, NFR-SEC-006/008/009/012/014, NFR-DAT-004/007, NFR-CMP-004/005 | Media isolation, credentials, drift |
+| G7 | NFR-TEN-006, NFR-DAT-006, NFR-CMP-003/004 | Lifecycle and disposition |
+| G8 | NFR-DAT-001/005/007, NFR-REC-007, NFR-TEN-008 | Reconciliation and single writer |
+| G9 | NFR-AVL-001/006, NFR-CAP-002/003/006/007, NFR-TEN-002/006/007/008, NFR-SEC-011, NFR-REC-001..006, NFR-OBS-005/007, NFR-CST-001/002/003, NFR-CMP-003 | Soak, drills, cost and quota approval |
 
 ## 16. Change control
 

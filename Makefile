@@ -49,6 +49,14 @@ archcheck: ## Enforce the layer positions, the import table and dependency admis
 repocheck: ## Enforce repository hygiene, the branch standard and the dependency inventory
 	$(GO) run ./tools/repocheck .
 
+.PHONY: tracecheck
+tracecheck: ## Resolve every cited BOM, NFR and requirement identifier
+	$(GO) run ./tools/tracecheck
+
+.PHONY: tracecheck-registers
+tracecheck-registers: ## The subset that is clean today, so a regression is caught
+	$(GO) run ./tools/tracecheck -exclude bom
+
 .PHONY: tidy-check
 tidy-check: ## Fail if go.mod or go.sum would change
 	$(GO) mod tidy -diff
@@ -78,7 +86,7 @@ docs-verify: ## Verify the documentation artifacts and the manifest
 verify-fast: fmt-check vet test-unit archcheck repocheck ## The pre-integration gate
 
 .PHONY: verify
-verify: verify-fast tidy-check cover test-fuzz test-tenant-isolation build-arm64 docs-verify ## The pre-pull-request gate
+verify: verify-fast tidy-check cover test-fuzz test-tenant-isolation tracecheck-registers build-arm64 docs-verify ## The pre-pull-request gate
 	@echo "verify: all gates passed"
 
 .PHONY: clean
