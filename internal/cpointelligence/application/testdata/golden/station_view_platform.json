@@ -1,0 +1,141 @@
+{
+  "kind": "cpo.station.view.v1",
+  "scope": "platform",
+  "station": {
+    "id": "epdk:4242",
+    "revision": 1,
+    "title": "Example Charge — Sultanahmet",
+    "address": "Binbirdirek Mh., Fatih, İstanbul",
+    "phone": "+90 850 000 00 00",
+    "brand": "Example Charge",
+    "operatorId": "epdk:op-example",
+    "coordinates": {
+      "latitude": 41.008238,
+      "longitude": 28.978359,
+      "latitudeMicroDegrees": 41008238,
+      "longitudeMicroDegrees": 28978359
+    },
+    "green": true,
+    "smart": true,
+    "reservationUrl": "https://reservations.example/stations/4242",
+    "reportUrl": "",
+    "paymentOptions": [
+      "Credit card",
+      "Mobile app"
+    ],
+    "available": true,
+    "marker": "available-green",
+    "socketTypes": [
+      "ac_type2",
+      "dc_ccs",
+      "dc_chademo"
+    ],
+    "sockets": [
+      {
+        "id": "1",
+        "socketType": {
+          "code": "dc_ccs",
+          "label": "DC CCS",
+          "image": "dc_ccs.png"
+        },
+        "powerWatts": 180000,
+        "powerLabel": "180 kW",
+        "prices": [
+          {
+            "price": {
+              "currency": "TRY",
+              "microUnits": 8456700,
+              "display": "8.4567"
+            },
+            "start": "2026-09-07T00:00:00Z",
+            "end": "2026-09-08T00:00:00Z"
+          }
+        ],
+        "availability": [
+          {
+            "status": "free",
+            "label": "free",
+            "tone": "success",
+            "start": "2026-09-07T00:00:00Z",
+            "end": "2026-09-08T00:00:00Z"
+          }
+        ],
+        "currentPrice": {
+          "currency": "TRY",
+          "microUnits": 8456700,
+          "display": "8.4567"
+        },
+        "currentStatus": {
+          "status": "free",
+          "label": "free",
+          "tone": "success",
+          "start": "2026-09-07T00:00:00Z",
+          "end": "2026-09-08T00:00:00Z"
+        }
+      },
+      {
+        "id": "2",
+        "socketType": {
+          "code": "ac_type2",
+          "label": "AC Type 2",
+          "image": "ac_type2.png"
+        },
+        "powerWatts": 22000,
+        "powerLabel": "22 kW",
+        "prices": [
+          {
+            "price": {
+              "currency": "TRY",
+              "microUnits": 6250000,
+              "display": "6.25"
+            },
+            "start": "2026-09-07T00:00:00Z",
+            "end": "2026-09-08T00:00:00Z"
+          }
+        ],
+        "availability": [
+          {
+            "status": "in_use",
+            "label": "in_use",
+            "tone": "warning",
+            "start": "2026-09-07T00:00:00Z",
+            "end": "2026-09-08T00:00:00Z"
+          }
+        ],
+        "currentPrice": {
+          "currency": "TRY",
+          "microUnits": 6250000,
+          "display": "6.25"
+        },
+        "currentStatus": {
+          "status": "in_use",
+          "label": "in_use",
+          "tone": "warning",
+          "start": "2026-09-07T00:00:00Z",
+          "end": "2026-09-08T00:00:00Z"
+        }
+      },
+      {
+        "id": "3",
+        "socketType": {
+          "code": "dc_chademo",
+          "label": "DC CHAdeMO",
+          "image": "dc_chademo.png"
+        },
+        "powerWatts": 50000,
+        "powerLabel": "50 kW",
+        "prices": [],
+        "availability": [],
+        "currentPrice": null,
+        "currentStatus": null
+      }
+    ]
+  },
+  "overlay": null,
+  "freshness": {
+    "observedAt": "2026-09-07T09:30:00Z",
+    "projectedAt": "2026-09-07T09:31:00Z",
+    "sourceRevision": "2026-09-07 12:30:00",
+    "ageSeconds": 9000
+  }
+}

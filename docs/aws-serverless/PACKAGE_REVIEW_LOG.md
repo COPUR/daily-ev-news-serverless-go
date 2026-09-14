@@ -932,6 +932,37 @@ WP-0.4 ADRs, `tools/tracecheck` and two archcheck rules (PR #11).
 | C-11 | ADR-0012's "Exists today" section described the kernel that lost: `sealedScope()`, `ValidateScope`, `SameScope`, `ErrInvalidTenantId`, archcheck rule names that no longer exist, a `SharedEventId` fixture that does not exist, and a `test/tenantisolation` directory that the isolation gate no longer reads from. | Rewritten against the tree that exists, including the epoch field names and the analyzer's real gap: key builders and `dynamodbav` records exist, a rule enforcing them does not, and the stores behind them are in-memory. |
 | C-12 | `docs/wp-0.0-package-consolidation` is PR #13's base but has no open pull request of its own, and its content already reached `main` through PR #3. PR #13 is stacked on an orphan. PR #12 duplicates a branch-prefix change already carried elsewhere. | Recorded here for the owner; no branch is deleted by this consolidation. |
 
+### A sixth context found late
+
+`feature/cpointelligence-epdk-read-pilot` was not in the original consolidation
+plan and turned out to be a whole sixth bounded context: forty-one files, the
+CPO intelligence domain, application and EPDK anti-corruption adapter, a
+governed egress client at `internal/platform/httpclient`, `sharedkernel.Money`,
+and a tenant-isolation suite. It is included.
+
+It cost far less to port than Tenant Management did, because it touches the
+kernel in only a few places. Three decisions were not mechanical:
+
+| # | Finding | Action |
+| --- | --- | --- |
+| C-13 | The context used a distinct `PlatformScope` **type**, so a parameter or a fake said "platform" by itself. Under the adopted kernel both scopes are one type, and a straight substitution would have left `platformScopeFor`, both platform-reader fakes and two isolation assertions accepting a tenant scope on a platform-owned read while still passing. | Each of them now asserts `IsPlatform` and not merely validity. The guarantee the type used to give for free is now stated explicitly, in the five places that depended on it. |
+| C-14 | `ScopeKind` had no `String`, and the view serializer needs the kind alone — a tenant view must not repeat the tenant identity in its body. | `ScopeKind.String` added to the kernel, failing test first. The unset and any unknown kind render as `"unset"` rather than defaulting to a named kind, so a forgotten scope is never labelled as a platform read. |
+| C-15 | `TestDoTimesOut` in the egress client was genuinely flaky under a loaded `-race` run of the whole module, and failed once here. Its handler blocked on the **request** context, so the client's own timeout cancelled the request, the handler returned, and the server wrote an implicit empty 200 that could reach the client before its deadline error surfaced — reported as a schema failure instead of a timeout. | The handler now blocks on a channel the test releases on the way out, so the server never responds and the only reachable outcome is the timeout. Not a re-run: the race was in the test. |
+
+The adapter was checked against the standing EPDK constraint before being
+taken. It is read-only by policy: GET and HEAD are the only methods the policy
+validator accepts, the host, port, path prefix and media types are exact, the
+User-Agent is required and honest, there is no credential anywhere in it, and
+the only TLS relaxation is a loopback test pool refused unless `testing.Testing()`
+is true and the policy host is itself loopback. Nothing imitates a client
+identity and nothing bypasses TLS.
+
+One structural change: the adapter lived at `adapters/outbound/epdk/`, a
+nesting the adopted line's new `layer-position` rule does not allow, and the
+rule's own reasoning is that an unfamiliar directory is a design question. The
+other five contexts keep their outbound adapters flat, so this one was
+flattened to match rather than the rule widened. Nothing imported it yet.
+
 ### Ported into the consolidated line
 
 ADR-0001..ADR-0015 with their index rows; the WP-0.8 client scope migration
@@ -960,6 +991,10 @@ are left where they are and the gap is recorded for whoever raises them.
 `make tracecheck` still reports 117 unresolved BOM citations, all pre-existing.
 `make verify` runs `tracecheck-registers`, the subset that is clean, so a
 regression is caught while the backlog stays visible.
+
+`claude/sweet-bassi-1e982b` carries only the `claude/` branch-prefix change,
+which is already in this line by another route, so it is consolidated by
+content and nothing of it is lost.
 
 ### Verification
 

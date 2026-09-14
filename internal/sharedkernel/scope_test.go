@@ -203,3 +203,29 @@ func mustTenant(t *testing.T, raw string) sk.TenantId {
 	}
 	return id
 }
+
+// A scope kind needs a rendering of its own, separate from DataScope.String.
+// A view that labels which kind of scope produced it must not repeat the
+// tenant identity in its body, so it cannot render the scope itself; and the
+// unset kind must render as neither tenant nor platform, or a forgotten scope
+// would be labelled as a platform read.
+func TestScopeKindStringNamesEachKindAndNeverGuessesTheUnsetOne(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		kind sk.ScopeKind
+		want string
+	}{
+		"a tenant scope":  {sk.TenantScope(sk.MustParseTenantId("tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H")).Kind(), "tenant"},
+		"the platform":    {sk.PlatformScope().Kind(), "platform"},
+		"the zero scope":  {sk.DataScope{}.Kind(), "unset"},
+		"an unknown kind": {sk.ScopeKind(9), "unset"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.kind.String(); got != tc.want {
+				t.Fatalf("want %q, got %q", tc.want, got)
+			}
+		})
+	}
+}

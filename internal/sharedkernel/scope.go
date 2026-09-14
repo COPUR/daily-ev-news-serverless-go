@@ -14,6 +14,24 @@ const (
 	ScopePlatform
 )
 
+// String renders the kind alone, without any tenant identity.
+//
+// It is separate from DataScope.String because a caller that wants to label
+// which kind of scope produced something must be able to do so without
+// repeating the tenant in the label. The unset and any unknown kind both render
+// as "unset" rather than defaulting to a named kind, so a forgotten scope is
+// never presented as a platform read.
+func (k ScopeKind) String() string {
+	switch k {
+	case ScopeTenant:
+		return "tenant"
+	case ScopePlatform:
+		return "platform"
+	default:
+		return "unset"
+	}
+}
+
 // DataScope is the sealed sum type TenantScope(TenantId) | PlatformScope.
 //
 // It is a value, not an interface, so no package outside the shared kernel can

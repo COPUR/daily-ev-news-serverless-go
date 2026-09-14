@@ -1,0 +1,5 @@
+[
+  { "id": 4242, "lat": 41.0082376, "lng": 28.9783589, "available": true, "green": "1", "title": "Example Charge — Sultanahmet", "brand": "Example Charge" },
+  { "id": 4243, "lat": 39.925533, "lng": 32.866287, "available": false, "green": "0", "title": null, "brand": null },
+  { "id": 4244, "lat": 38.4237, "lng": 27.1428, "available": true, "green": "yes", "title": "Example Charge — Alsancak", "brand": "Example Charge", "extra": 1 }
+]

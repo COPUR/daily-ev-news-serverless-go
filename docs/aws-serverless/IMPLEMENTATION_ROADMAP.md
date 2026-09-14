@@ -213,6 +213,15 @@ Entry: G2. Order: WP-3.1 → WP-3.2 → WP-3.3 → WP-3.4. Unchanged by Media. E
 latency/skew/cost/availability targets. G3 is the first point at which the
 Lambda/Pool decision is re-validated with cloud measurements.
 
+Code status (Proposed, under the ADR-0021 owner exception): the cloud-free
+parts of WP-3.1 and WP-3.2 are in the repository as `internal/cpointelligence`
+(domain, application ports and queries, EPDK anti-corruption adapter) over
+`internal/platform/httpclient` and `sharedkernel.Money`, with paired Tenant
+A/B/Platform golden fixtures. The entry gate, ADR-0009 (egress and
+external-source compliance), the persistence adapters (ADR-0003/0004/0012),
+the query API deployable and the cloud benchmark are untouched; none of this
+is evidence that G2 or G3 passed.
+
 ### M4 — Acquisition shadow
 
 Entry: G3. Order: WP-4.1 → WP-4.2 → WP-4.3 → WP-4.4 → WP-4.5 observation window.
