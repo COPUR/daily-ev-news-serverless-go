@@ -834,3 +834,75 @@ no Go, tool or workflow file was touched.
     ban, and the two positions cannot both survive into G1.
 14. Decide whether the landing-zone control set is a package document or
     stays skill material (N-20).
+## 2026-09-09 — Route-to-operation disposition for the current API inventory (WP-0.1)
+
+Input: the owner's `API_CATALOGUE_BY_BOUNDED_CONTEXT.md` (evidence date
+2026-09-08, `daily-ev-news-agent` at `07fc717`) — 129 REST endpoints, 6
+auxiliary listeners, 11 MCP tools with 2 prompts and 1 resource, 16 broker
+topics, 48 collections, 3 scheduled jobs and 30 outbound adapters — with a
+request to rework the inventory against the target architecture, assess it,
+and plan the refactor and migration. Rule applied:
+`DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §6 requires WP-0.1 to give every
+current route one of `port`, `edge-alias`, `retain`, `companion`, `defer` or
+`retire`, and §12 adds that omission is not a disposition; the six words are
+used as given rather than extended.
+
+### Findings
+
+| # | Finding | Action |
+| --- | --- | --- |
+| H-1 | The inventory had never been cut by *target* context. Six of thirteen current contexts map cleanly, but seven surfaces belong to a different owner than the router file they live in, and three target contexts — Tenant Management, Media and Documents, Recovery Safety Evidence — have no current surface at all | `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` re-cuts all 129 endpoints by owning context: 99 `port`, 22 `retire`, 7 `retain`, 1 `edge-alias`, with per-context tables and a change column |
+| H-2 | Five authority patterns would be unsafe to carry into a pooled cell: identity from the `X-Catalog-Actor-Id` header; authorization from network position on 88 of 129 endpoints; approval and irreversible X delivery in one call; an AI proposal that queues an implementation command; HTTP-mutable runtime configuration and secrets | Findings A-1, A-6, A-8, A-9 and section 6.3, each bound to the principle it breaks (P-07, P-21, P-23, P-20) and to what the target does instead |
+| H-3 | The current platform has no tenant model anywhere. The only occurrences of the word are CPO worker partitioning, which REC-14 and R-19 fix as `CpoExecutionShardId` | A-2; every ported operation acquires an admission step and every migrated record a scope; `/cpo-pricing-engine/pipeline/tenants/run` is the matrix's only `edge-alias`, with a required removal date |
+| H-4 | The target API operation BOM is rich in commands and thin in queries: 47 operation families needed by ported routes do not exist in §6, and 32 of them are reads | Gap register G-01..G-47 by context (section 8); open decision 2 asks the owners to allocate them before the contract freeze |
+| H-5 | Eight EPDK reads carry `Effect: X` — a GET that performs a live upstream call, coupling the platform's read availability to a third party's | A-7; the target answers from a projection refreshed by CMD-CPO-001, with egress in a governed worker (P-22, NET-08) |
+| H-6 | Nine refactor items inside the current platform gate the migration, and four of them are already on that platform's backlog under roadmap risk R-26 | RF-1..RF-9 (section 9), each with what it blocks |
+| H-7 | A first draft claimed the waves W-2..W-7 were parallelisable. Roadmap §3.1 keeps the path linear at the gate level and §3.2 admits exactly one milestone overlap (M6 with M7A after G5) | Corrected: the waves are gate-serialised and parallelism belongs inside a wave, one agent per context slice with contracts agreed first |
+
+### Verification performed
+
+The document was checked twice by an adversarial reviewer subagent working
+from the evidence file and the package, with instructions to report defects
+only. The first pass returned 33 defects and the second returned 9 more after
+the fixes; all 42 are corrected. They were overwhelmingly arithmetic and
+citation errors in prose rather than in tables — miscounted scope totals (60
+claimed against 46 actual for `baseline`; 96 against 88 for the
+private-network rows), a wave table that omitted the CPO platform reference
+lane's 16 endpoints, a `news:write` split that did not cover the routes it
+claimed to, an event ID pointing at `EVT-CPO-004` where the fact is
+`EVT-CPO-002`, `EVT-TEN-016` cited in a range where no such contract exists,
+and three principle citations that did not say what they were used to say.
+Endpoint coverage is byte-exact against the evidence in both directions: 129
+rows, none missing, none invented, none duplicated, parameters matching the
+route registrations. The disposition tally (99/22/7/1), the per-context
+counts, the wave coverage (122 in exactly one wave plus 7 retained in none)
+and the gap sequence G-01..G-47 all reconcile.
+
+`python3 scripts/verify_artifacts.py` passes after `--write-manifest`. The
+two frozen current-platform snapshots are byte-unchanged, the rendered SVGs
+are untouched, and no Go, tool or workflow file was modified. The new
+inventory enters the repository byte-identical to the evidence it came from.
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-15 | Promoting the disposition matrix into `docs/aws-serverless/` as a package document | The package is count-checked at 36 files / 15 documents by `scripts/verify_artifacts.py`, with matching prose markers in `docs/SOURCE_PROVENANCE.md`; raising those counts is a tooling change that should land on its own | Decide at G0 whether WP-0.1's output is a package document |
+| N-16 | Allocating the 47 missing operation families into the §6 BOM | Identifier allocation happens from `main` immediately before a pull request, and 47 operations across nine contexts is not one reviewable change | Open decision 2; one pull request per context |
+| N-17 | The ADR amendment adopting the five ownership assignments | An assignment proposed by a catalogue is not authoritative until a decision record adopts it | RF-8; open decision 1 |
+| N-18 | Fixing the two current-platform drift items (eventing catalogue two topics short, 47 against 48 collections) | Different repository | RF-7 |
+
+### Open items for the owners
+
+9. Adopt or reject the five ownership assignments (A-4) and confirm the
+   published window and removal date for the single `edge-alias`.
+10. Decide the Streamable HTTP MCP companion (App Runner or Fargate) or
+    accept that the Grok custom-MCP integration ends at cutover; three of the
+    six auxiliary listeners depend on it and it currently has no date.
+11. Confirm the ten retirements in Identity and administration. Each is a
+    capability an operator uses today, and the replacement is a different
+    tool rather than a different route.
+12. Sequence RF-9 (REL-001..003) against waves W-7 and W-8 explicitly. A
+    cutover whose rollback depends on unproven MongoDB PITR has no rollback,
+    and the current backlog ranks those items P0 while G0 is P2 on the same
+    team.
