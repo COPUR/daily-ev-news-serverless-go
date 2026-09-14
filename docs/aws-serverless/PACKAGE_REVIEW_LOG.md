@@ -636,3 +636,90 @@ they were checking was the wrong shape.
 adapters 75.6%, each against its per-layer floor. `test/pipeline` drives the
 pipeline through the process manager, including a stage that always fails and a
 stage that fails once and recovers.
+## 2026-09-10 — API inventory rework: reconciling two parallel inventories
+
+Input: the owner's request to rework the current API inventory, assess it and
+plan the refactor and migration. Rule applied: the work had already been done
+twice, on two unmerged branches, so the pass reconciles them rather than
+producing a third answer; where the two disagree, the artefact with the
+executable generator wins the naming and the artefact with the fresher evidence
+wins the facts.
+
+### Findings
+
+| # | Class | Finding | Action |
+| --- | --- | --- | --- |
+| H-1 | process | The API contract diverged into two inventories — `docs/api/API_CATALOGUE.md` (pull request #5, 139 operations, OpenAPI skeleton and generator) and `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` (pull request #7) — because both were cut from `03e24def` with no serialization point. 69 of 129 endpoints are catalogued differently; 43 substantively | Conflict register with a resolution per endpoint; a contract-lands-alone rule proposed for the rest of the programme |
+| H-2 | evidence | Pull request #5's disposition covers 123 of the 129 current endpoints. Six are absent because its frozen snapshot was reviewed twelve days earlier: the four `/pipeline/operations/*` governed-operator-command routes, `GET /ready` and `GET /metrics` | Recorded as class D with target operations; `runs.prepare`'s digest-bound confirmation phrase is named as the thing that must not be lost |
+| H-3 | evidence | Pull request #7's "47 missing operation families" is stale; pull request #5 had allocated 67 new operations a day earlier under different names | Precedence rule recorded so WP-0.1 does not allocate against the stale list |
+| H-4 | authority | Seven endpoints are assigned to different owning contexts by the two documents, and `POST /newsletter/{id}/manual-posted` is owned by two at once — it moves a newsletter lifecycle *and* records an irreversible external effect | Resolutions recorded; the ADR amendment for unowned surfaces grows from five to twelve |
+| H-5 | shape | Four CPO reads are mapped to operations about a different aggregate: reviews read as operators, results read as comparisons, EPDK brands collapsed into the local CPO registry. Each loses the provenance an anti-corruption facade exists to keep | Resolved to separate operations |
+| H-6 | authority | No closed grant registry exists in either document; more than forty distinct grants live inline, in two spellings | Registry proposed as data with a `repocheck` rule (repeated-failure rule: a check, not a reminder) |
+| H-7 | shape | Roughly fifty read operations land on one `query-api` across eleven contexts. The fence is written correctly but is not checkable without a projection owner per read, and evidence reads are not distinguished from projection reads | Projection-owner column proposed for the generator inventory |
+| H-8 | evidence | No client-to-route usage map exists, so no retirement has a caller check and no cutover cohort has a blast radius; and 46 of 129 endpoints move from `baseline` to a named read grant with no work package owning the client and identity-provider change | Both recorded as refactor items with owners; the scope migration blocks G3 |
+
+### Verification performed
+
+Class totals reconcile to 129 endpoints (22 disposition conflicts, 7 ownership,
+8 semantic, 6 absent, 26 naming, 60 in agreement); every conflict identifier
+K-01..K-43 resolves; every Markdown table is well formed; the reconstruction of
+`main`'s review log used for this branch hashes byte-exactly to the manifest
+entry. `python3 scripts/verify_artifacts.py` passes after `--write-manifest`;
+no `.puml` or rendered SVG path is touched and the current-platform snapshots
+are byte-unchanged; no Go, tool or workflow file changed.
+
+### Open items for the owners
+
+9. Answer the twelve judgement calls in the conflict register; four of them are
+   context-ownership decisions and belong in the ADR amendment with the five
+   already recorded.
+10. Confirm the merge order: #7, then #6 and #8, then this reconciliation, then
+    #5 last with the resolutions applied. Merging the contract first puts the
+    divergence on `main`.
+11. Own the client scope migration. It is the only item here that blocks a
+    gate — G3, the first tenant-facing read — and has no work package.
+
+## 2026-09-10 — Architecture views, sprint model and the API rework revision 2
+
+Input: the owner's request to refactor the API inventory rework against the
+current skillset and the multi-tenant NFR register, and to produce C4, sequence
+and flow views plus a sprint and squad model. Rule applied: the WP-0.4 freeze
+holds, so every new view is a source-only Mermaid proposal and no `.puml` or
+rendered SVG path is touched; the roadmap's existing workstreams S1..S6 are the
+ownership model, so squads instantiate them rather than introducing a second
+taxonomy.
+
+### Findings
+
+| # | Class | Finding | Action |
+| --- | --- | --- | --- |
+| I-1 | evidence | The rework document contained six internal inconsistencies against its own tables: class E counted 25 in two places and 26 in a third, the snapshot age read eleven days in one section and twelve in another, the grant count read 30 against 40, the read-operation count read 40 across nine contexts against 50 across eleven, RW-3 said eight judgement decisions and listed twelve, and the RF-4′ row was garbled and named the wrong method for `/x/api-request` | All six corrected; the substantive count of 43 conflicting endpoints is unchanged |
+| I-2 | shape | The conflict register records where each route goes but not what porting it costs. Ninety-nine ports each acquire an admission step, an explicit `DataScope`, a usage reservation, paired isolation fixtures and — for a `→202` — a durable intent, a status resource and a claiming worker | New section 6A states the tenancy and data-design obligations per operation, bound to NFR-TEN-001/003/004/005/006, NFR-SEC-001/012/013/014, NFR-DAT-001/002/003 and NFR-CAP-001 |
+| I-3 | evidence | Two rules the reconciled contract relies on have no requirement to cite: nothing in the register bounds page size, and nothing is named route coverage — `NFR-MNT-003` is traceability, not enumeration. W-0's "one contract" criterion is therefore not mechanically checkable as it stands | Recorded as C-12 and as two new rows to raise in WP-0.3 |
+| I-4 | process | The roadmap defines six workstreams while the project plan sizes the programme at one cross-functional team. Read as six teams, the plan reproduces the failure that produced two API contracts | The squad model states explicitly that a squad is a role assignment at current capacity, and names one holder for each of the five serialization points |
+| I-5 | shape | Thirteen architecture views (DIA-040..052) did not exist in any form: no C4 level, no sequence view of admission, the outbox, the publication receipt path, provisioning or object promotion, and no flow view of the pipeline, a cutover wave or the scaling ladder | Added as source-only Mermaid under `docs/architecture/`; every block parses and renders under the pinned mermaid-cli |
+| I-6 | evidence | Four sequence diagrams failed to parse because a semicolon inside a message terminates the statement in Mermaid — a silent failure that would have shipped as a broken render | Corrected, and the whole set is now validated mechanically rather than by eye |
+
+### Verification performed
+
+All 13 Mermaid blocks parse and render under `@mermaid-js/mermaid-cli` 11.14.0
+with the pinned Chromium; 54 cited NFR and SLO identifiers and 12 principle
+identifiers resolve against the register and the principles document; DIA-040
+to DIA-052 are allocated from the first free block after DIA-039 and collide
+with nothing in the diagram catalogue; every Markdown table in the three
+documents is well formed; no local Markdown link points at an unmerged file.
+No file was added under `docs/aws-serverless/`, so the verifier's 36-file
+package count is unchanged; no `.puml` or `rendered/` path is touched and the
+two SHA-pinned current-platform snapshots are byte-unchanged; the manifest was
+regenerated last.
+
+### Open items for the owners
+
+12. Confirm that the thirteen views are wanted as Mermaid, or direct them into
+    PlantUML once ADR-0020 is accepted — WP-0.7 is where they would become
+    rendered artifacts rather than gate input.
+13. Decide whether the squad model is a role assignment over one team or a
+    funding request for six. The plan is written for the first reading.
+14. Raise the two missing requirement rows (page bounds and route coverage) in
+    WP-0.3, or accept that the `repocheck` route-coverage rule enforces a rule
+    no requirement states.
