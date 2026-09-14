@@ -1,0 +1,145 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-008
+' View: Sequence
+@startuml PoolUcTen008TenantOffboardingSequence
+title UC-TEN-008 - Offboard, erase, verify, and tombstone a tenant
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Platform operator" as Operator
+participant "tenant-api\nplatform operator adapter" as Api
+database "DATA-11 ORCH\nrun, frozen manifest, result claims" as Orch
+database "DATA-22\ndecision and participant command lanes" as CommandOutbox
+participant "FN-EVT-13/14\nfixed-lane dispatch / reconcile" as Dispatch
+queue "Q-23\ndecision, participant result, absence lanes" as Q23
+participant "FN-WRK-18A\noffboarding controller" as Controller
+participant "FN-WRK-29\nmutation broker aliases" as Broker
+database "Protected DATA-11 AUTH / ERASURE\nDATA-16 erasure + DATA-18 security journal" as ProtectedState
+queue "Q-30\naction-specific safety lane" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as SafetyWriter
+database "S3-02 Object Lock\n+ DATA-20" as SafetyEvidence
+queue "Q-31\naction-specific receipt lane" as Q31
+participant "FN-WRK-18B\nerasure-start continuation" as StartContinuation
+participant "FN-WRK-18B\nterminal continuation" as TerminalContinuation
+participant "FN-WRK-30\nfrozen-manifest pager" as Pager
+queue "Q-22\nparticipant erasure / cleanup lanes" as Q22
+participant "FN-EVT-06B\nparticipant erasure worker" as ErasureWorker
+participant "FN-EVT-06C\nresidual cleanup worker" as CleanupWorker
+queue "Q-25\nparticipant-specific absence verification lane" as Q25
+participant "Read-only absence verifier\nper participant/holding" as Verifier
+database "DATA-23\nholding and erasure fact lanes" as FactLane
+participant "Access, audit, and\nerasure projections" as Projections
+
+Operator -> Api : POST /v1/platform/tenants/{tenantId}/offboarding-decisions\ndecision kind, reason, approval, legal-hold/retention/deletion policy versions, idempotency
+Api -> Api : Verify ActorContext and platform grant;\nresolve TenantScope and current protected state
+Api -> Orch : Atomic CMD-TEN-020 ORCH pending
+Api -> CommandOutbox : Same transaction: producer-bound decision intent
+Api --> Operator : 202 Accepted + run status reference
+
+CommandOutbox -> Dispatch : Stream wake or bounded overdue query
+Dispatch -> Q23 : Fixed offboarding-decision lane
+Q23 -> Controller : CMD-TEN-020 erasure decision
+Controller -> Broker : Invoke named nonterminal decision alias only
+Broker -> ProtectedState : Append sequence-conditioned DATA-16 decision\nand matching DATA-18 entry
+Broker -> Orch : Same transaction: apply decision and advance run
+Controller -> Orch : ORCH-only freeze of holdings, participants, runtimes,\nlanes, retention and legal-hold dispositions
+Controller -> Orch : Resolve legal hold, retention/deletion policy, export and\ncustomer-verification evidence against the frozen manifest
+
+alt Legal hold, retention disposition or prerequisite blocks deletion
+  Controller -> Orch : Record retained/blocked disposition; keep tenant fenced
+  Controller --> Operator : No ERASURE_START_FENCE intent or erasure leaf exists
+else Every destructive prerequisite is explicitly satisfied
+
+Controller -> Orch : Persist start_receipt_pending with frozen-set hash\nand exact expected protected versions
+Controller -> Q30 : CMD-TEN-021 ERASURE_START_FENCE\nwith run, frozen set and expected versions
+Q30 -> SafetyWriter : Fixed start-action SafetyLaneId
+SafetyWriter -> SafetyEvidence : Persist WORM intent, then advance DATA-20
+SafetyWriter -> Q31 : Signed RES-TEN-002
+Q31 -> StartContinuation : Exact erasure-start receipt
+StartContinuation -> StartContinuation : Verify lane, SEC-32, run, epochs,\nfrozen set and expected versions
+StartContinuation -> Broker : Invoke erasure-start alias only
+Broker -> ProtectedState : Claim exact receipt and enter protected deleting phase
+Broker -> Orch : Same transaction: advance ORCH run
+Broker -> CommandOutbox : Same transaction: one frozen-manifest\nDATA-22 erasure fan-out control
+
+CommandOutbox -> Pager : Broker-created erasure fan-out control stream
+loop Bounded deterministic pages of the frozen participant set
+  Pager -> Orch : Strong-read exact frozen manifest
+  Pager -> CommandOutbox : Condition-materialize stable CMD-TEN-012 leaves;\nadvance count/hash/high-water coverage
+end
+
+loop Each stable erasure leaf
+  CommandOutbox -> Dispatch : Exact erasure leaf stream or overdue query
+  Dispatch -> Q22 : Producer-bound erasure lane
+  Q22 -> ErasureWorker : Receipt-gated staged erasure command
+  ErasureWorker -> ErasureWorker : Independently verify full receipt and phase;\ndelete only participant allowlist, retain bounded marker
+  ErasureWorker -> Q23 : EVT-TEN-013 with tenant/run/holding, participant kind, runtime/contract,\nstart receipt, deleted counts and residual marker hash
+  Q23 -> Controller : Participant-bound staged result
+  Controller -> Orch : Idempotently claim staged acknowledgement in ORCH
+end
+
+Controller -> CommandOutbox : Strong-read complete erasure-leaf planner coverage
+Controller -> Orch : Condition-require every staged claim plus exact\ncount/hash/high-water coverage; enter one cleanup wave
+Controller -> CommandOutbox : Same transaction: exactly one frozen-manifest\ncleanup fan-out control
+CommandOutbox -> Pager : Cleanup control stream or bounded overdue wake
+loop Bounded deterministic pages of the complete cleanup set
+  Pager -> Orch : Strong-read cleanup manifest
+  Pager -> CommandOutbox : Condition-materialize stable CMD-TEN-015 leaves;\nadvance count/hash/high-water coverage
+end
+
+loop Each stable cleanup leaf
+  CommandOutbox -> Dispatch : Exact cleanup leaf stream or overdue query
+  Dispatch -> Q22 : Dedicated cleanup lane and role
+  Q22 -> CleanupWorker : Delete only enumerated inbox/outbox/marker rows
+  CleanupWorker -> CleanupWorker : Idempotent bounded cleanup; emit no\nparticipant-local acknowledgement
+end
+
+Controller -> CommandOutbox : Require complete cleanup-leaf materialization/delivery\ncount/hash/high-water coverage
+Controller -> Orch : Condition-advance the one cleanup wave to verifying
+loop Each frozen holding after cleanup-wave completion
+  Controller -> Q25 : CMD-TEN-016 with tenant/run/holding/participant/location\nand frozen runtime/version on the exact participant lane
+  Q25 -> Verifier : ARN-bound read-only verification command
+  Verifier -> Verifier : Prove stable-empty registered inventory;\napply retention and legal-hold policy
+  Verifier -> Q23 : deterministic SEC-27 RES-TEN-001 binding result/round, run, tenant,\nholding, participant, location, verifier policy/version and stable-empty hash
+  Q23 -> Controller : Verifier-bound absence lane
+  Controller -> Orch : Idempotently claim absence result in ORCH
+  Controller -> Broker : Invoke holding-closure alias only
+  Broker -> ProtectedState : Close holding or retain explicitly; append DATA-18
+  Broker -> Orch : Same transaction: record holding coverage
+  Broker -> FactLane : EVT-TEN-017 holding disposition changed
+end
+
+Controller -> Orch : ORCH-only complete stable-empty count/hash coverage;\nbind immutable aggregate deletion manifest and terminal pending state
+Controller -> Q30 : CMD-TEN-021 ERASURE_TERMINAL_INTENT\nwith exact next DATA-11/16/18 versions
+Q30 -> SafetyWriter : Distinct terminal-action lane
+SafetyWriter -> SafetyEvidence : Durable terminal WORM intent + index
+SafetyWriter -> Q31 : Signed RES-TEN-002
+Q31 -> TerminalContinuation : Exact terminal receipt
+TerminalContinuation -> Broker : Invoke terminal alias only
+Broker -> ProtectedState : One bounded conditional transaction:\nverifying -> tombstoned; append never-reuse record\nand DATA-18 closures
+Broker -> Orch : Same transaction: complete run and ORCH
+Broker -> FactLane : Same transaction: EVT-TEN-014 with tenant/run, signed deletion manifest\nand exact terminal receipt, evidence-object and DATA-20 index references
+FactLane -> Projections : tenant.erasure.completed.v1
+end
+
+note over Controller,Projections
+  FN-WRK-18A freezes manifests and claims results only in DATA-11 ORCH.
+  After complete staged-erasure count/hash/high-water coverage it may
+  co-write exactly one cleanup DATA-22 control in that ORCH transaction.
+  FN-WRK-30 alone pages erasure or cleanup leaves; FN-EVT-13/14 only
+  deliver fixed leaves to fixed Q-22 lanes. FN-WRK-18A cannot raw-write
+  protected DATA-11/16/18 or send Q-22 directly. FN-WRK-29 alone creates
+  the receipt-gated erasure DATA-22 control and applies protected decisions,
+  holding closures, or terminal state.
+
+  No delete is eligible before the ERASURE_START_FENCE receipt.
+  Independent absence verification starts only after the single cleanup
+  wave has complete leaf count/hash/high-water coverage. No tombstone or completion
+  fact is possible before full absence coverage and the distinct
+  ERASURE_TERMINAL_INTENT receipt.
+  Missing or conflicting evidence leaves the tenant fenced and non-serving.
+end note
+
+@enduml

@@ -1,0 +1,118 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-005
+' View: Sequence
+@startuml PoolUcTen005LifecycleSequence
+title UC-TEN-005 - Tenant suspension and reactivation
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Platform administrator" as Admin
+participant "tenant-api\nFN-API-09" as Api
+database "DATA-11 ORCH" as Orch
+database "DATA-21\nlifecycle safety lane" as SafetyOutbox
+participant "FN-EVT-10/11\ndispatch / reconcile" as SafetyDispatch
+queue "Q-30\naction-specific intent lanes" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as EvidenceWriter
+database "S3-02 Object Lock\n+ DATA-20" as Evidence
+queue "Q-31\naction-specific receipt lanes" as Q31
+participant "FN-WRK-13B\nstart / final continuations" as Continuation
+participant "FN-WRK-29\nmutation broker" as Broker
+database "DATA-11 AUTH\n+ DATA-18 journal" as ProtectedState
+database "DATA-22\nlifecycle control and leaves" as CommandOutbox
+participant "FN-EVT-13/14\ncommand dispatch / reconcile" as CommandDispatch
+queue "Q-16\nlifecycle-start and context-ack lanes" as Q16
+queue "Q-15\ndeployment-fixed context fence lanes" as Q15
+participant "FN-WRK-13A\nlifecycle controller" as LifecycleController
+participant "FN-WRK-30\nfan-out planner" as FanoutPlanner
+participant "Required Go and Node\ncontext fence controllers" as Contexts
+database "DATA-23\nlifecycle fact lanes" as FactLanes
+participant "FN-EVT-15/16\nfact dispatch / reconcile" as FactDispatch
+participant "Access, routing and\naudit projections" as Projections
+
+group Suspend tenant
+  Admin -> Api : POST /v1/platform/tenants/{tenantId}/lifecycle\nCMD-TEN-002 suspend + expected versions/epochs
+  Api -> Orch : Atomic requested suspension + expected\ntenant version/epoch and idempotency inputs
+  Api -> SafetyOutbox : Same transaction: stable CMD-TEN-021\nLIFECYCLE_START_FENCE intent
+  Api --> Admin : 202 Accepted + status reference
+
+  SafetyOutbox -> SafetyDispatch : Stream wake or overdue query
+  SafetyDispatch -> Q30 : Send fixed start intent
+  Q30 -> EvidenceWriter : At-least-once start intent
+  EvidenceWriter -> Evidence : Deterministic WORM object + DATA-20 advance
+  EvidenceWriter -> Q31 : Signed RES-TEN-002 on fixed start receipt lane
+  Q31 -> Continuation : Start receipt
+  Continuation -> Continuation : Verify lane, signature, tenant and\nexpected lifecycle/version/epoch inputs
+  Continuation -> Broker : Invoke lifecycle-start alias only
+  Broker -> ProtectedState : Strong reload current protected lifecycle/epochs\nand authoritative required-context registry
+  Broker -> ProtectedState : Atomic active -> suspending with new fence epoch\n+ freeze authoritative required-context set/hash
+  Broker -> CommandOutbox : Same transaction: CMD-TEN-022 Q-16 control\nbound to that frozen set/hash
+  Broker -> FactLanes : Same transaction: EVT-TEN-002 tenant.suspending
+
+  CommandOutbox -> CommandDispatch : Fixed Q-16 stream or overdue query
+  CommandDispatch -> Q16 : CMD-TEN-022 on exact lifecycle-start lane
+  Q16 -> LifecycleController : Receipted lifecycle wave start
+  LifecycleController -> LifecycleController : Independently verify start receipt\nand current protected suspending phase
+  LifecycleController -> CommandOutbox : Commit one frozen-manifest fan-out control
+  CommandOutbox -> FanoutPlanner : Control wake
+  loop Bounded pages until count/hash/high-water coverage is complete
+    FanoutPlanner -> CommandOutbox : Materialize stable per-context CMD-TEN-007 leaves
+    CommandOutbox -> CommandDispatch : Fixed context lane wake or overdue query
+    CommandDispatch -> Q15 : Deliver exact deployment-fixed context/runtime leaf
+    Q15 -> Contexts : Fence command with tenant, context/runtime/contract, receipt,\nwave, fence tenant epoch and context authority epoch
+    Contexts -> Contexts : Verify protected phase; close new leases, drain,\nreconcile effects and commit local fence + ack outbox
+    Contexts -> Q16 : EVT-TEN-003 binding tenant, context/runtime/contract,\nfence tenant epoch, context authority epoch and continuation watermark
+    Q16 -> LifecycleController : Exact ARN-bound context acknowledgement
+  end
+
+  LifecycleController -> Q30 : Persist/send stable final SECURITY_NEGATIVE\nonly after complete acknowledgement coverage
+  Q30 -> EvidenceWriter : At-least-once final intent
+  EvidenceWriter -> Evidence : Distinct WORM object + DATA-20 advance
+  EvidenceWriter -> Q31 : Signed RES-TEN-002 on fixed final receipt lane
+  Q31 -> Continuation : Final-security receipt
+  Continuation -> Broker : Verify/claim and invoke final alias only
+  Broker -> ProtectedState : Atomic suspending -> suspended,\nadvance tenant epoch and append DATA-18
+  Broker -> FactLanes : Same transaction: EVT-TEN-004
+  FactLanes -> FactDispatch : Stream wake or overdue fixed-fact query
+  FactDispatch -> Projections : Suspended lifecycle and epoch facts
+end
+
+group Explicit reactivation
+  Admin -> Api : POST /v1/platform/tenants/{tenantId}/lifecycle\nCMD-TEN-002 reactivate + expected versions
+  Api -> Orch : Persist idempotent reactivation request
+  Api -> Broker : Invoke immutable monotonic-increase alias only
+  Broker -> ProtectedState : Strongly verify suspended state, current fences,\nreadiness, epochs and no offboarding start
+  alt Every required context is ready
+    Broker -> ProtectedState : Atomic suspended -> reactivating -> active\nwith current epoch bindings + DATA-18
+    Broker -> Orch : Same transaction: complete request
+    Broker -> FactLanes : Same transaction: EVT-TEN-004
+    Broker --> Api : Reactivation committed
+    Api --> Admin : Reactivated
+    FactLanes -> FactDispatch : Publish stable lifecycle fact
+    FactDispatch -> Projections : Active lifecycle and routing eligibility
+  else Readiness, epoch, or lifecycle check fails
+    Broker --> Api : Conflict or rejected; tenant remains non-serving
+    Api --> Admin : Explicit failure
+  end
+end
+
+note over Contexts,Projections
+  Old tokens, queued work and effect leases cannot cross the new
+  fence epoch. Paused accepted intents are rematerialized only after
+  reactivation with current command IDs/epochs and the same semantic ID.
+end note
+
+note over Q30,Broker
+  Start and final receipts use distinct lanes and actions. Missing,
+  mismatched or duplicate evidence cannot skip a phase. Redelivery is
+  idempotent; disagreement leaves a non-serving intermediate state.
+end note
+
+note over Api,Broker
+  The API persists requested lifecycle inputs only. It cannot select,
+  enumerate or freeze required contexts. FN-WRK-29 alone derives and
+  freezes the authoritative set in the receipt-gated suspending commit.
+end note
+
+@enduml

@@ -1,0 +1,59 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-003
+' View: Sequence
+' Requirements: TEN-001, TEN-003, TEN-004, DATA-001, DATA-002, EVT-001, EVT-002
+@startuml PoolUcPool003PlatformFactFanoutSequence
+title Pool UC-003 - Immutable platform fact fan-out into tenant work
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor "Platform reference source" as Source
+boundary "Platform context adapter" as PlatformApi
+database "Platform authority table\naggregate and outbox" as PlatformAuthority
+control "Platform outbox dispatcher" as Dispatcher
+queue "Custom EventBridge bus" as Bus
+control "Platform fan-out planner" as Planner
+database "Bounded cell subscription index" as Subscriptions
+control "tenant-admission-api" as Admission
+queue "Tenant-fair command queue" as TenantQueue
+control "Owning tenant worker" as TenantWorker
+database "Platform replica" as Replica
+database "Tenant context table\naggregate, inbox and outbox" as TenantTable
+
+Source -> PlatformApi : submit observed platform reference revision
+PlatformApi -> PlatformApi : validate origin, schema, authority epoch and idempotency
+PlatformApi -> PlatformAuthority : commit platform aggregate and immutable fact outbox
+PlatformAuthority --> Source : accepted revision and stable fact ID
+Dispatcher -> PlatformAuthority : claim pending platform fact
+Dispatcher -> Bus : publish exact source, type and schema
+Bus -> Planner : deliver immutable platform fact reference
+Planner -> Subscriptions : bounded fixed-shard subscriber pages for cell/reference
+Subscriptions --> Planner : candidate subscription ID, version and tenant scope
+Planner -> Planner : verify current subscription index entry, reference binding\nand fair lease; subscription remains context-owned
+
+loop each candidate tenant under a fair lease
+  Planner -> Admission : verify lifecycle, placement, entitlement, budget\nand current target-context authority
+  alt tenant is current and admitted
+    Planner -> TenantQueue : stable tenant command with fact ID/revision, subscription ID/version,\ntenant epoch, target context/cell, authority epoch and placement epoch
+    TenantQueue -> TenantWorker : at-least-once delivery
+    TenantWorker -> TenantTable : strong pre-read of owning-context subscription/version, tenant epoch,\ntarget context/cell authority, placement fence and prior outcome; no mutation
+    alt pre-read is current
+      TenantWorker -> Replica : verify referenced platform revision is available
+      TenantWorker -> TenantTable : one local atomic transaction: condition-create exact inbox claim;\ncondition-check subscription/version, tenant epoch, target context/cell,\nauthority epoch and placement epoch; apply effect and append semantic outbox
+    else subscription or authority is stale at pre-read
+      TenantWorker -> TenantTable : one local atomic transaction: condition-create exact inbox claim,\ncondition-check stale/no-effect predicate and record terminal no-effect outcome
+    end
+  else stale, moved, suspended or unsubscribed
+    Admission --> Planner : skip without tenant mutation
+  end
+end
+
+note over PlatformAuthority,TenantTable
+  No transaction mixes PlatformScope and TenantScope.
+  A platform fact is immutable input, never tenant authority.
+  A failed transaction condition writes no inbox, effect, outcome or outbox;
+  retry re-reads authority. An existing exact inbox claim returns its outcome.
+end note
+@enduml

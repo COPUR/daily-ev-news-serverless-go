@@ -1,0 +1,81 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-005
+' View: Sequence
+' Contracts: CMD-PUB-001, CMD-PUB-002, CMD-PUB-003, EVT-PUB-001, EVT-PUB-002
+' Requirements: SEC-PUB-001, DATA-001, EVT-001, OPS-001
+@startuml PoolUcPool005ReceiptGatedPublicationSequence
+title Pool UC-005 - Receipt-gated publication external effect
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor "Tenant publisher operator" as Operator
+boundary "publishing-api" as PublishingApi
+database "DATA-04\npublication authority and outbox" as PublishingData
+control "Publishing outbox dispatcher" as Dispatcher
+queue "Custom EventBridge bus" as Bus
+queue "Q-32 durable router input" as RouterInput
+control "FN-EVT-12 publication router" as Router
+queue "Q-10 publication FIFO" as PublicationQueue
+control "FN-WRK-11A intent producer" as IntentProducer
+queue "Q-30 external-effect safety lane" as SafetyIntentQueue
+control "FN-WRK-26 recovery safety" as RecoverySafety
+queue "Q-31 receipt continuation lane" as ReceiptQueue
+control "FN-WRK-11B effect continuation" as EffectContinuation
+database "DATA-19\nexternal-effect checkpoints" as EffectJournal
+participant "X or approved publisher provider" as Provider
+
+Operator -> PublishingApi : prepare immutable text, locale, source and content hash
+PublishingApi -> PublishingData : create pending_approval publication
+Operator -> PublishingApi : approve exact publication version and hash
+PublishingApi -> PublishingData : commit approval plus EVT-PUB-001 outbox
+PublishingApi --> Operator : accepted; delivery remains non-posting
+
+Dispatcher -> PublishingData : claim approved fact
+Dispatcher -> Bus : publish stable publication.approved.v1
+Bus -> RouterInput : durable encrypted target delivery
+RouterInput -> Router : at-least-once approved fact
+Router -> Router : validate owner/schema and derive canonical group\nplus deterministic CMD-PUB-003 deduplication ID
+Router -> PublicationQueue : send delivery request; acknowledge Q-32 after acceptance
+PublicationQueue -> IntentProducer : ordered delivery command
+IntentProducer -> PublishingData : reload approval; reserve attempt and next connection sequence
+IntentProducer -> SafetyIntentQueue : send EXTERNAL_EFFECT with TenantScope/lifecycle, source context/cell authority,\nexpected placement/source versions, action/lane version, effect ID, content hash, group and sequence
+SafetyIntentQueue -> RecoverySafety : immutable intent
+RecoverySafety -> RecoverySafety : persist evidence and sign SEC-32 receipt
+RecoverySafety -> ReceiptQueue : signed RES-TEN-002 with identical full binding, group and sequence
+ReceiptQueue -> EffectContinuation : receipt continuation
+EffectContinuation -> PublishingData : condition-claim exact next sequence, approval and source versions;\nrecord receipt, lease and posting in one transaction
+EffectContinuation -> EffectJournal : append pre-provider checkpoint in same authority transition
+EffectContinuation -> Provider : exactly one create attempt; provider retries disabled
+
+alt verified provider identifier
+  Provider --> EffectContinuation : definitive success
+  group One atomic Publishing transaction
+    EffectContinuation -> PublishingData : settle posted and EVT-PUB-002 outbox
+    EffectContinuation -> EffectJournal : same transaction: terminal success checkpoint
+  end
+else deterministic rejection
+  Provider --> EffectContinuation : definitive failure
+  group One atomic Publishing transaction
+    EffectContinuation -> PublishingData : settle failed and EVT-PUB-002 outbox
+    EffectContinuation -> EffectJournal : same transaction: terminal failure checkpoint
+  end
+else timeout or ambiguous provider result
+  Provider --> EffectContinuation : ambiguous outcome
+  group One atomic Publishing transaction
+    EffectContinuation -> PublishingData : settle uncertain; block blind retry
+    EffectContinuation -> EffectJournal : same transaction: reconciliation-required checkpoint
+  end
+end
+
+note over IntentProducer,EffectContinuation
+  The producer cannot call the provider or consume receipts.
+  The continuation cannot create intents or skip the next sequence.
+end note
+
+note over PublishingData,EffectJournal
+  Receipt claim, pre-provider lease/checkpoint and every provider-outcome
+  settlement are cross-table writes in one context-owned transaction.
+end note
+@enduml

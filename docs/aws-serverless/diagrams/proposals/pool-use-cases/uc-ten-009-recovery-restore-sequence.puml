@@ -1,0 +1,98 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-009
+' View: Sequence
+@startuml PoolUcTen009RecoveryRestoreSequence
+title UC-TEN-009 - Fenced recovery, restore, and authorization advance
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Recovery operator" as Operator
+participant "Approved incident/change\nSEC-07 role" as Approval
+participant "Restore orchestrator\nno public route" as Restore
+database "Isolated quarantine\ntables and object copies" as Quarantine
+participant "ORG-11 read-only\nrecovery-audit role" as AuditRole
+database "S3-02 Object Lock\nDATA-20 + SEC-32" as SafetyEvidence
+database "DATA-16 / DATA-18 / DATA-19\nindependent checkpoints" as Journals
+queue "Q-27\ntenant-recovery" as Q27
+participant "FN-OPS-03A\nrestore safety-intent producer" as Producer
+database "Recovery ORCH\npending state" as RecoveryOrch
+queue "Q-30\nrecovery-epoch safety lane" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as SafetyWriter
+queue "Q-31\nrecovery-epoch receipt lane" as Q31
+participant "FN-OPS-03B\nreceipt-only continuation" as Continuation
+participant "FN-WRK-29\nrecovery-epoch broker alias" as Broker
+database "Restored DATA-11 / DATA-18\nprotected control state" as ControlState
+participant "Holding, lane, and\neffect reconciler" as Reconciler
+participant "SEC-33 identity-DR\nvalidation" as IdentityDr
+participant "Tenant Management recovery\noutcome-transition role" as OutcomeRole
+participant "Ordered authority and\ntraffic activation" as Activation
+database "DATA-23\ntenant.recovery.reconciled lane" as FactLane
+participant "FN-EVT-15/16\nrecovery-fact dispatch / reconcile" as FactDispatch
+
+Operator -> Approval : Open approved recovery run, scope, reason, checkpoints
+Approval -> Restore : Authorize CMD-TEN-019 workflow only
+Restore -> Restore : Fence former writers, ingress, mappings, schedules,\nstate-machine starts and relevant concurrency
+alt Former writer cannot be proven fenced
+  Restore --> Operator : Block activation and extend RTO
+else Exclusive fence is proven
+  Restore -> Quarantine : Restore tables and objects to isolated names;\nkeep streams, TTL, schedules and serving disabled
+  Restore -> AuditRole : Open exact read-only audit session
+  AuditRole -> SafetyEvidence : Load DATA-20 first; enumerate WORM objects;\nverify retention, hashes and SEC-32 receipts
+  AuditRole -> Journals : Replay DATA-16 erasure and DATA-18 security/holding deltas;\nenumerate DATA-19 effect gap
+  Restore -> Quarantine : Apply deny/fence meanings; prove TenantScope only;\nreconcile references, counts and schema versions
+
+  Restore -> Q27 : CMD-TEN-019 exact recovery run, scope and checkpoints
+  Q27 -> Producer : Disabled-by-default recovery invocation
+  Producer -> Producer : Verify safety head and checkpoint continuity;\ncompute next RecoveryAuthEpoch and expected versions
+  Producer -> RecoveryOrch : Persist recovery_epoch_receipt_pending
+  Producer -> Q30 : CMD-TEN-021 stable SECURITY_NEGATIVE intent
+  Producer --> Q27 : Acknowledge only after Q-30 accepts
+  Q30 -> SafetyWriter : Fixed recovery action and SafetyLaneId
+  SafetyWriter -> SafetyEvidence : Create deterministic WORM object;\nadvance DATA-20
+  SafetyWriter -> Q31 : Signed RES-TEN-002
+  Q31 -> Continuation : Exact recovery-epoch receipt
+  Continuation -> Continuation : Verify lane, signature, run, scope,\nversions, object and index evidence
+  Continuation -> Broker : Invoke recovery-epoch alias only
+  Broker -> ControlState : One conditional transaction: claim exact receipt,\nadvance RecoveryAuthEpoch and append DATA-18
+  Broker -> RecoveryOrch : Same transaction: complete the receipt-bound\nrecovery-epoch ORCH step
+
+  Restore -> Reconciler : Rebuild holdings from journals, manifests and live inventories
+  Reconciler -> Quarantine : Reconcile DATA-21 source/outbox, DATA-22 control,\nDATA-23 fact lanes in both directions
+  Reconciler -> Journals : Mark gap-crossing non-idempotent effects uncertain;\nrequire provider or human reconciliation
+  Restore -> IdentityDr : Prove issuer, subject links, M2M, passkey/MFA,\nbusiness RecoveryAuthEpoch and bootstrap generation
+
+  Restore -> OutcomeRole : Submit exact run, checkpoints, epoch, holding/effect\nmanifests and bounded blocked-or-ready proposal
+  OutcomeRole -> OutcomeRole : Strong-reload Recovery ORCH and validate\nexclusive fence, sequence, scope and evidence completeness
+  alt Any sequence, holding, lane, effect, scope, or identity mismatch
+    OutcomeRole -> RecoveryOrch : One transaction: condition RecoveryRun to blocked
+    OutcomeRole -> FactLane : Same transaction: exact EVT-TEN-019 blocked item binding\nrun/scope, DATA-16/18/19 checkpoints, RecoveryAuthEpoch and manifests
+  else Reconciliation and recovery tests pass
+    OutcomeRole -> RecoveryOrch : One transaction: condition RecoveryRun to ready
+    OutcomeRole -> FactLane : Same transaction: exact EVT-TEN-019 ready item binding\nrun/scope, DATA-16/18/19 checkpoints, RecoveryAuthEpoch and manifests
+  end
+  FactLane -> FactDispatch : One physical fact stream or bounded overdue query
+  FactDispatch -> Restore : Publish stable EVT-TEN-019 to exact custom bus\nfor restore workflow and audit only
+
+  alt Committed outcome is blocked
+    Restore --> Operator : Keep affected tenant and routes non-serving
+  else Committed outcome is ready
+    Restore -> Activation : Submit reviewed ordered change set
+    Activation -> Activation : Advance business authority epoch; then enable\nselected mappings, schedules, adapters and routes
+    Activation --> Operator : Canary evidence; recovery serving only after activation
+  end
+end
+
+note over FactLane,Activation
+  EVT-TEN-019 is audit/workflow evidence and never enables traffic by
+  itself. Old tokens fail after RecoveryAuthEpoch advances. Identity
+  continuity and safety reconciliation are both required for serving.
+
+  The bounded outcome-transition role can condition-update only RecoveryRun
+  ORCH and co-write the exact EVT-TEN-019 DATA-23 item. It has no protected,
+  receipt, Q-30/Q-31, other-fact, dispatch, or traffic authority. FN-EVT-15/16
+  can publish only that fixed fact lane and likewise cannot enable traffic.
+end note
+
+@enduml

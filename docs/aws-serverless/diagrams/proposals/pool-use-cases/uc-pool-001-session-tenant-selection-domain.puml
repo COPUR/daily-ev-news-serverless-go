@@ -1,0 +1,105 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-001
+' View: Domain UML
+' Requirements: TEN-002, SEC-003, TEN-009
+@startuml PoolUcPool001SessionTenantSelectionDomain
+title Pool UC-001 - Session selection domain and authority boundary
+left to right direction
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+class ActorContext {
+  actorSubjectId
+  clientClass
+  identityRecoveryGeneration
+}
+
+class BootstrapToken {
+  exactSubject
+  exactClient
+  identityRecoveryGeneration
+  expiresAt
+}
+
+class MembershipCandidate {
+  tenantId
+  membershipVersion
+}
+
+class TenantSelection {
+  selectedTenantId
+  identityRecoveryGeneration
+  nonce
+  requestId
+}
+
+class TenantAccessDecision {
+  selectedTenantId
+  requestNonce
+  requestId
+  actorSubjectId
+  allowedOperations
+  membershipVersion
+  grantVersion
+  tenantEpoch
+  selectedCellId
+  placementEpoch
+  recoveryAuthEpoch
+  identityRecoveryGeneration
+  issuedAt
+  expiresAt
+}
+
+class BusinessToken {
+  actorSubjectId
+  tenantId
+  grantSetOrReference
+  allowedOperations
+  membershipVersion
+  grantVersion
+  tenantEpoch
+  selectedCellId
+  placementEpoch
+  recoveryAuthEpoch
+  expiresAt
+}
+
+class TenantContext {
+  tenantId
+  actorSubjectId
+  tenantEpoch
+  activeCellId
+  placementEpoch
+  recoveryAuthEpoch
+}
+
+enum SelectionState {
+  candidate
+  authority_verified
+  token_issued
+  denied
+}
+
+ActorContext "1" -- "1" BootstrapToken : authenticates exact subject
+ActorContext "1" -- "0..*" MembershipCandidate : discovers
+ActorContext "1" --> "0..*" TenantSelection : generation-binds
+MembershipCandidate "1" -- "0..1" TenantSelection : is selected by
+TenantSelection --> TenantAccessDecision : requires authoritative verification
+TenantAccessDecision --> BusinessToken : permits issuance
+BusinessToken --> TenantContext : constructs at business boundary
+TenantSelection --> SelectionState
+
+note bottom of MembershipCandidate
+  A projection item is only a candidate.
+  It grants no tenant data access.
+end note
+
+note bottom of TenantAccessDecision
+  The decision is nonce/request-bound, short-lived,
+  versioned, bound to the current identity recovery generation,
+  and fails closed on identity or tenant-authority outage.
+  Token issuance condition-checks that generation again; a stale
+  bootstrap token can never mint a tenant business token.
+end note
+@enduml

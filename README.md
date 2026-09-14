@@ -67,6 +67,7 @@ authority. Neither authorizes provisioning or cutover.
 
 ```sh
 python3 scripts/verify_artifacts.py
+sh scripts/verify_proposed_plantuml.sh
 scripts/verify_rendered_diagrams.sh
 ```
 
@@ -94,6 +95,14 @@ make verify
 ```
 
 The CI workflow uses read-only GitHub permissions, an exact commit pin for every
+action, and no AWS credentials or deployment permissions. The proposal gate
+downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects
+non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR
+main class and embedded version before Java loads it. Separately, its portable
+diagram gate decodes each SVG's embedded PlantUML source and requires an exact
+match with the authoritative `.puml` file, XML-parses it, and rejects active or
+external SVG content. Pull requests cannot change rendered SVGs until the
+architecture owner
 action, and no AWS credentials or deployment permissions. Its portable diagram
 gate decodes each SVG's embedded PlantUML source and requires an exact match with
 the authoritative `.puml` file, XML-parses it, and rejects active or external SVG

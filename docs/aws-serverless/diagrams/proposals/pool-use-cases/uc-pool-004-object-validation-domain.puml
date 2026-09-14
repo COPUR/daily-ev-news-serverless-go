@@ -1,0 +1,202 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-004
+' View: Domain UML
+' Contracts: CMD-OBJ-001, CMD-OBJ-002, RES-OBJ-001, RES-OBJ-002
+' Requirements: DATA-003, SEC-OBJ-001, TEN-003, EVT-001
+@startuml PoolUcPool004ObjectValidationDomain
+title Pool UC-004 - Object validation aggregate and trust transitions
+left to right direction
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+class UploadReservation {
+  reservationId
+  tenantId
+  generatedKey
+  expectedBytes
+  profileVersion
+  deadline
+}
+
+class QuarantineCandidate {
+  bucket
+  key
+  versionId
+  eTag
+  sha256
+  attempt
+}
+
+class NormalizedServiceVerdict {
+  resultType : RES-OBJ-002
+  stableResultId
+  accountAndRegion
+  protectionPlanArn
+  tenantId
+  contextId
+  bucket
+  key
+  versionId
+  eTag
+  sha256
+  serviceVersion
+  profileVersion
+  eventId
+  category
+  observedAt
+}
+
+class NativeGuardDutyResult {
+  awsReservedSource
+  accountAndRegion
+  protectionPlanArn
+  bucketVersionAndETag
+}
+
+class ExactServiceIngressRoute {
+  defaultEventBus
+  exactRuleId
+  encryptedQueueId
+  sourceAccount
+}
+
+class ValidationDeadlineCommand {
+  commandType : CMD-OBJ-002
+  commandId
+  tenantId
+  contextId
+  candidateKey
+  candidateVersion
+  candidateHash
+  profileVersion
+  attempt
+  deadline
+}
+
+class SandboxResultProposal {
+  nonce
+  profileVersion
+  fixedCategories
+  boundedCounters
+}
+
+class BrokerSanitizedResult {
+  candidateHash
+  nonce
+  profileVersion
+  fixedCategories
+  fixedOutcome
+}
+
+class ObjectPolicyAttestation {
+  resultType : RES-OBJ-001
+  tenantId
+  contextId
+  candidateKey
+  candidateVersion
+  candidateHash
+  attempt
+  deadline
+  profileVersion
+  serviceVerdictVersion
+  engineVersion
+  fixedOutcome
+  signingKeyVersion
+}
+
+class AttestedResultLane {
+  queueId
+  exactProducer
+  exactConsumer
+}
+
+class RejectedCandidateResult {
+  candidateHash
+  attempt
+  fixedOutcome
+}
+
+class ValidatedObjectRef {
+  opaqueId
+  versionId
+  checksum
+  bytes
+  validatedType
+}
+
+enum ObjectValidationState {
+  reserved
+  uploading
+  completing
+  pending_validation
+  promoting
+  claimable
+  rejected
+  expired
+}
+
+interface CapabilityBroker {
+  InspectAndSanitize(candidateId)
+}
+
+interface TenantIsolatedSandbox {
+  Inspect(candidateCapability, nonce)
+}
+
+interface ObjectPromoter {
+  ClaimAndResolve(attestation)
+}
+
+interface ScanSupervisor {
+  ResolveAndSign(typedInputs, sanitizedOrUnknown)
+}
+
+UploadReservation "1" *-- "0..1" QuarantineCandidate
+UploadReservation --> ObjectValidationState
+NativeGuardDutyResult --> ExactServiceIngressRoute : native default-bus input
+ExactServiceIngressRoute --> NormalizedServiceVerdict : EVT-10 to encrypted Q-29\nthen FN-WRK-25 normalization
+QuarantineCandidate --> NormalizedServiceVerdict : service evidence
+QuarantineCandidate --> SandboxResultProposal : untrusted inspection
+SandboxResultProposal --> BrokerSanitizedResult : FN-WRK-24 validates and reconstructs
+NormalizedServiceVerdict --> ScanSupervisor : typed service-verdict input
+ValidationDeadlineCommand --> ScanSupervisor : typed CMD-OBJ-002 deadline input
+BrokerSanitizedResult --> ScanSupervisor : only accepted sandbox input
+ScanSupervisor --> ObjectPolicyAttestation : signs every resolved fixed outcome
+ObjectPolicyAttestation --> AttestedResultLane : RES-OBJ-001 to Q-28
+AttestedResultLane --> ObjectPromoter : sole terminal resolver
+CapabilityBroker ..> QuarantineCandidate : strongly reloads
+CapabilityBroker ..> TenantIsolatedSandbox : invokes directly with exact version
+TenantIsolatedSandbox ..> SandboxResultProposal : proposes only
+ObjectPromoter ..> ObjectPolicyAttestation : verifies
+ObjectPromoter ..> QuarantineCandidate : sole exact-attempt conditional claim
+ObjectPromoter --> ValidatedObjectRef : clean promotes and pins
+ObjectPromoter --> RejectedCandidateResult : non-clean or unknown rejects
+
+note bottom of ObjectPolicyAttestation
+  Every resolved clean, non-clean or unknown outcome is a supervisor-signed
+  RES-OBJ-001 sent through Q-28. It binds tenant, exact object version,
+  hash, attempt, profile, deadline and fixed outcome. The supervisor owns
+  only input inbox/join state and never terminal-writes the candidate.
+end note
+
+note bottom of ExactServiceIngressRoute
+  Native GuardDuty reaches the account/Region default bus, the exact EVT-10
+  rule, then encrypted Q-29. Queue and KMS policy bind the exact rule ARN and
+  source account; no workload/default-bus or direct Q-29 producer is trusted.
+end note
+
+note bottom of BrokerSanitizedResult
+  FN-WRK-24 alone consumes the raw sandbox response and reconstructs
+  this closed DTO. The capability and raw bytes never reach the
+  supervisor, logs, queues or persisted state.
+end note
+
+note bottom of ValidatedObjectRef
+  Only this opaque immutable reference is claimable.
+  Raw keys, capabilities and parser output are not domain authority.
+  FN-WRK-22 alone condition-claims the exact pending current attempt:
+  clean promotes and pins; non-clean or unknown records rejection;
+  late, old, duplicate or mismatched evidence has no effect.
+end note
+@enduml

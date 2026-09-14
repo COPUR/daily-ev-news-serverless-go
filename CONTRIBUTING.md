@@ -10,6 +10,15 @@ decision package; they do not authorize implementation or deployment.
    tenant/platform scope, isolation and fairness impact, placement impact,
    cross-tenant failure modes, and evidence needed for acceptance.
 3. Update the smallest coherent set of source documents.
+4. Until pre-G0 WP-0.4 architecture-owner acceptance of the renderer ADR, keep
+   the ten baseline `.puml`/SVG pairs byte-unchanged. An explicitly requested
+   source-only Pool use-case proposal may be added only below
+   `docs/aws-serverless/diagrams/proposals/pool-use-cases/`, with no SVG,
+   external include/URI or claim of baseline evidence. Other new relationships
+   remain labeled text/Mermaid. After renderer acceptance, change reviewed
+   PlantUML source and regenerate matching SVG together; never hand-edit SVG.
+5. Run `scripts/verify_proposed_plantuml.sh`; run controlled render verification
+   in the recorded renderer environment when it is available.
 4. Until pre-G0 WP-0.4 architecture-owner acceptance of the renderer ADR, do not
    change `.puml` or rendered SVG paths; use a clearly labeled,
    manually reviewed source-only text/Mermaid view when a new relationship is
@@ -48,6 +57,7 @@ accepted placement/fencing ADR, and Tenant A/Tenant B/platform-scope fixtures.
 Rendered SVG changes are blocked until the architecture owner accepts WP-0.4's
 renderer-container ADR and immutable JRE/Graphviz/font image digest before G0.
 Reviewed current views then become G0 input; hand-edited output is never accepted.
+Source-only proposal syntax validation does not waive that block.
 
 Do not include credentials, tokens, private keys, certificate material, copied
 APK identity, production records, or unredacted model/provider payloads.

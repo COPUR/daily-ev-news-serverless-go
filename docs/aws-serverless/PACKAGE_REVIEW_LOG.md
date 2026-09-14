@@ -1,0 +1,908 @@
+# Package Review Log
+
+Status: Running record of reviews and refactors of the project's documents;
+append an entry per review
+
+Last reviewed: 2026-09-14
+
+## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
+
+Inputs: the seven project documents; `COPUR/daily-ev-news-serverless-go` at
+`47eff50` (Pool merged, PR #2 open); `COPUR/daily-ev-news-agent` docs newly
+synced (principles, CI/CD, harness, ADR series, observability, DDD/hex plan,
+production readiness, security/anonymity plan, eventing guardrails).
+Precedence chosen: Pool baseline normative for the target; engineering
+conventions harmonized toward the current platform unless the target
+architecture forbids it; refactors written in place.
+
+### Findings
+
+| # | Document | Finding | Action |
+| --- | --- | --- | --- |
+| F-1 | TENANCY_FOUNDATION.md | Superseded in substance by the Pool architecture; proposed a forbidden `platform` sentinel, `custom:tenant_id`, a `Tenant` aggregate in Identity/Administration and WP-2.9; its TEN-001..006 collide with repository TEN-001..010 | Replaced with a superseded pointer that maps every former section to its Pool or Media location and lists what survives (SEC-35..37 controls, SEC-MEDIA-001) |
+| F-2 | MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md | Written pre-Pool: presigned GET reads, Conditional scanning with `unscanned`, `onBehalfOfTenantId`, quotas inside Media, cost by resource tag, ADR-12..16 and BOM/DIA IDs all colliding; model D not expressed as the package's object-owning-context pattern; tenant-owned validation undefined | Rewritten as revision 2 with stable section numbering: object pattern for model D, import-to-validate or reference-only for models A/B/C (ADR-17), read adapter, platform-administration route, entitlement/DATA-12, holdings and participant lanes, usage-ledger cost, CMD-MED/EVT-MED catalogue, WP-7A.0..7A.8, non-colliding IDs |
+| F-3 | MEDIA_STORAGE_PACKAGE_DELTAS.md | Every proposed ID collided with the current BOM (FN-API-09, FN-WRK-13..16, DATA-10, S3-07, Q-15..17, EDGE-12/13, RB-15..17, DIA-011, ADR-12..16); rows targeted pre-Pool section layouts; the CPO tenant-route row contradicted the `CpoExecutionShardId` rule | Rewritten as revision 2 from the actual BOM inventory (FN-API-15, FN-WRK-31..34, DATA-24, Q-33/34, SEC-35..38, NET-15, OBS-13, RB-23/24, AI-10, DIA-039); rows re-targeted to current sections; CPO row withdrawn; new documents added to the document set |
+| F-4 | IMPLEMENTATION_ROADMAP.md | Referenced the old SEC-MEDIA IDs; did not know about the current-platform sync, its open readiness backlog, or the stale package copy in that repository | Updated section 1, REC-07/17/18, WP-0.0 and WP-0.1 rows, M7A rows with allocated IDs; added risks R-26 (current-platform readiness gaps during the strangler period) and R-27 (stale pre-Pool package copy); backlog now ten steps; roadmap page republished |
+| F-5 | DEVELOPMENT_PLAN.md | Branch prefixes, ADR file naming and template diverged from the current platform's enforced standard; no equivalent of its repo-hygiene, dependency-allowlist and docs-integrity guardrails, `verify:fast`, harness rule or secrets recipe; release admission lacked the branch-rule fail-closed check | Adopted the branch standard (plus `infra/`, `contract/`, `ci/`, `adr/`), `ADR-NNNN-<slug>.md` with the current template order and an index, `tools/repocheck`, `make verify-fast`, harness guides/sensors and repeated-failure rule, secrets recipe (§7.8), release admission rules and 90-day receipt retention; added §13 alignment table |
+| F-6 | ARCHITECTURE_PRINCIPLES.md | Lacked the current platform's compliance-first collection and local-first verification principles and an automated-verification mapping | Added P-31 (compliance-first acquisition) and P-32 (local-first verification), a mapping of the current platform's seven principles to target principles (§12) and an automated-verification table (§13) |
+| F-7 | NON_FUNCTIONAL_REQUIREMENTS.md | Availability SLO lacked the burn-rate alerting and health-route exclusion the current platform already uses; cardinality policy less specific; no acquisition-compliance requirement; release-admission and receipt-retention rules absent | Harmonized NFR-AVL-001/010, NFR-OBS-003/008, NFR-SEC-006, NFR-DEP-001; added NFR-CMP-007; gate matrix updated |
+| F-8 | Project knowledge base | `daily-ev-news-agent/docs/aws-serverless/` is the pre-Pool copy of the package (no tenancy, single-context cutover); two divergent copies are now searchable | Recorded as roadmap risk R-27 and backlog step 3; recommend excluding that folder from the sync or replacing it with a pointer in the repository |
+| F-9 | Cross-repository ADR numbering | `ADR-0012` means the observability backend in the current platform and Pool isolation in the serverless plan | Independent sequences kept; rule added that cross-repository references name the repository |
+
+### Verification performed
+
+All NFR, principle, SLO, WP-7A, REC, ADR and allocated BOM IDs cited across the
+seven documents resolve; Markdown tables are well formed; Media revision 2
+keeps sections 1–19 so existing section references hold; the roadmap page was
+republished with the same edits.
+
+### Open items for the owners
+
+1. Decide whether `TENANCY_FOUNDATION.md` enters the repository at all (the
+   roadmap assumes it stays out; the pointer lives in the project).
+2. Exclude or retire the stale `docs/aws-serverless/` copy in
+   `daily-ev-news-agent` (R-27).
+3. Confirm the harmonization choices that carry a cost: `tools/repocheck` as a
+   Go port of four current scripts, and the 90-day receipt retention floor.
+4. Draft ADR-16 and ADR-17; both now block WP-7A.0 rather than G0.
+
+## 2026-09-07 — Second pass after additional current-platform sources were synced
+
+New inputs since the first pass: `AGENTS.md`, `README.md`, `BACKLOG.md`,
+`ROADMAP.md` and `ui/` from `daily-ev-news-agent`, plus `docs/RUNBOOK.md`
+read in full. Neither repository received new commits (serverless `main` at
+`47eff50`; PR #2 still open and blocked; agent `master` at `07fc717`).
+
+### Findings
+
+| # | Document(s) | Finding | Action |
+| --- | --- | --- | --- |
+| F-10 | Roadmap | The current platform tracks G0 as backlog item ARCH-001 at priority P2 behind the P0 reliability items (REL-001..003); M0 competes for the same people; PLAT-011 (explicit `schemaVersion`/`aggregateVersion`) gates the legacy envelope translator | M0 cross-referenced to ARCH-001; R-26 extended with capacity contention and PLAT-011; M4 note added; roadmap page republished |
+| F-11 | Roadmap, NFR, development plan, Media | The current SPA authenticates with Keycloak OAuth 2.1 + PKCE and DPoP-bound, memory-only tokens; the target package assumes Cognito with a JWT authorizer, which cannot validate sender-constrained tokens without a Lambda authorizer | Identity-provider and token-binding continuity made an explicit ADR-6 decision (roadmap §6, NFR-SEC-001 `Decision pending`, NFR §14); SPA baseline adopted for the dashboard and Media Viewer (development plan §8.3, Media §9) |
+| F-12 | Roadmap | Stale copies also include `docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md`, and the current README, ROADMAP, BACKLOG and docs index link to them | R-27 and backlog step 3 widened to the four index files and both copies |
+| F-13 | Development plan, principles | Current `AGENTS.md` change checklist (narrowest tests first, then `verify:fast`; document every new permission, secret, model or topic) and harness rules were only partly reflected | PR description items 5 and 7 added; target `AGENTS.md` extension scheduled in WP-0.0/WP-1.1; alignment table rows added |
+| F-14 | Development plan, NFR | Current release workflow blocks on HIGH/CRITICAL vulnerability findings and runs admission under a protected `production-release` environment; the target only had response-time targets | NFR-SEC-010 gains the blocking rule (PLAT-009 parity); development plan §4 gains the blocking rule and protected release environment |
+| F-15 | NFR, development plan, principles | RUNBOOK conventions absent from the target: public status-only `/health` and `/ready`, operations scope for verbose health and metrics, incident resolution criteria, security-denial handling rules, governed operator commands (`202`, idempotency key, reason, confirmation phrase, no cross-action authorization) | NFR-OBS-009 added; NFR-OBS-007 extended; development plan §8.4 runbooks; P-21 implications extended |
+| F-16 | Development plan | `repocheck` lacked route-catalogue coverage; no counterparts of `test:uat` and `test:harness` | Added to `tools/repocheck` and the Makefile targets |
+
+### Verification performed
+
+All NFR (102), principle (32), SLO, WP-7A, REC, ADR and allocated BOM IDs
+resolve across the seven documents; every NFR appears in the gate matrix;
+tables are well formed; the roadmap page carries the same edits.
+
+### Open items for the owners (in addition to the first pass)
+
+5. ADR-6 must be drafted with the identity-provider continuity question
+   (Keycloak/DPoP versus Cognito) as its first alternative, not as an
+   afterthought; it is now a `Decision pending` NFR row.
+6. Decide the priority relationship between ARCH-001 (P2) and REL-001..003
+   (P0) explicitly at the first rebaseline; the roadmap assumes M0 proceeds in
+   parallel with the reliability work but on the same team.
+
+## 2026-09-07 — WP-0.0 landing pass (branch `docs/wp-0.0-package-consolidation`)
+
+Inputs: the six root-level drafts dropped into the repository working tree
+after the second review pass; `main` at `47eff50`; PR #2 open and mergeable
+with no review decision. Rule applied: `AGENTS.md` and development plan §11
+forbid application code, a Go module identity, IaC or AWS resources before
+G0, so this pass executes roadmap section 9 steps 2 and 4 and hardens the
+verification gate; it writes no Go.
+
+### Actions
+
+| # | Action | Result |
+| --- | --- | --- |
+| A-1 | Moved the principles, NFR register, development plan, roadmap (renamed from `IMPLEMENTATION_ROADMAP_1.md`), Media architecture revision 2 and this log into `docs/aws-serverless/`; added them to the package document set and the root README | Sibling links resolve; package is 36 files / 15 documents |
+| A-2 | Removed the Media document's links to `TENANCY_FOUNDATION.md` and `MEDIA_STORAGE_PACKAGE_DELTAS.md`, which stay out of the repository per roadmap section 9 step 2; linked the ADR drafts instead | No broken local links |
+| A-3 | Created `docs/adr/` with the template (current-platform section order plus alternatives, affected IDs, enforcement and ratifying gate), the index for 0001–0020, and `Proposed` records ADR-0016 (credential policy), ADR-0017 (validation and read path), ADR-0018 (allowlist stub, empty list), ADR-0019 (public delivery, Deferred), ADR-0020 (renderer container stub for the architecture owner) | Roadmap step 4 done; thresholds in 0016/0017 (90-day rotation, 512 MiB import bound, 1% copier trigger) are recorded before measurement as `Proposed` |
+| A-4 | Created `docs/gates/` with G0 `Not held` and its twelve-row evidence checklist and sign-off table | Machine-readable G0 record |
+| A-5 | Extended `scripts/verify_artifacts.py`: pre-G0 boundary (Go sources, `go.mod`, Makefile, post-G0 top-level directories, IaC templates, credential and APK file types, deployment or AWS-credential tooling in any workflow) enforced until G0 is `Approved` with every evidence row accepted and every sign-off filled; ADR name, status, date, section and index checks; `Status:`/`Last reviewed:` header checks for package and gate documents; every workflow file (not only `artifact-integrity.yml`) checked for pinning, read-only permissions and no OIDC | Required-file list and provenance counts raised to 36/15 |
+| A-6 | Added the source-only proposal table (DIA-011..038 from PR #2, DIA-039 Mermaid view) to the diagram catalogue; no `.puml` or SVG path changed | Freeze intact |
+| A-7 | Extended `AGENTS.md` with the working rules and change checklist (F-13) and `CONTRIBUTING.md` with the pull-request description items and ADR/gate record paths | — |
+| A-8 | Updated `docs/SOURCE_PROVENANCE.md` with the consolidation section and roadmap section 1 with the new repository state | — |
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-1 | Apply the Media storage package deltas (revision 2) to the BOM (FN-API-15, FN-WRK-31..34, DATA-24, Q-33/34, SEC-35..38, NET-15, OBS-13, RB-23/24, AI-10), the traceability register (MEDIA-001..014, SEC-MEDIA-001, SLO-MEDIA-01..05) and the catalogue | The deltas document is not in the repository; rows cannot be reconstructed faithfully from the Media document alone | Add the deltas document to the branch or apply its rows in a follow-up pull request |
+| N-2 | Author `aws-media-storage.puml` for DIA-039 | PR #2's proposal syntax gate (`verify_proposed_plantuml.sh`) is not on `main`; a source without a syntax check would be unverified | Decide PR #2 (roadmap step 1), then add the source under the proposal path |
+| N-3 | Decide PR #2 | Owner decision; the branch is mergeable with no review recorded | Merge as source-only proposals or close with the catalogue carried into WP-0.7 |
+| N-4 | Retire the stale package copies in `daily-ev-news-agent` (R-27) | Different repository | Roadmap step 3 |
+| N-5 | Any Go code, module path, Makefile, SAM template or AWS resource | Forbidden before G0 and now rejected by the verifier | Record G0 in `docs/gates/G0.md` after M0 evidence |
+
+### Verification performed
+
+`python3 scripts/verify_artifacts.py --write-manifest` then
+`python3 scripts/verify_artifacts.py` pass on the branch; `sh -n
+scripts/verify_rendered_diagrams.sh` passes; the ten rendered SVGs and the two
+current-platform snapshots are byte-unchanged; a smoke test that adds a
+throwaway `go.mod`, `cmd/x/main.go` and a workflow line referencing
+`configure-aws-credentials` makes the verifier fail with the expected
+pre-G0 boundary errors and passes again after removal.
+
+## 2026-09-07 — M1 foundation under the owner's pre-G0 implementation exception
+
+Input: the repository owner's reaffirmed instruction to start implementation
+before G0. Rule applied: the instruction is recorded as a bounded exception
+(ADR-0021, `docs/gates/G0.md`) rather than an unrecorded waiver; the cloud
+boundary stays closed; everything built is Proposed code with no authority.
+
+### Actions
+
+| # | Action | Result |
+| --- | --- | --- |
+| B-1 | Recorded the owner exception in `docs/gates/G0.md` (grantor, date, scope, exclusions, confirmation) and ADR-0021 (module identity `github.com/COPUR/daily-ev-news-serverless-go`, scope of the first slice, identifier-spelling exception, empty dependency allowlist) | `scripts/verify_artifacts.py` now runs a two-tier boundary: code tier lifted by the exception, cloud tier locked until `Status: Approved` |
+| B-2 | `internal/sharedkernel`: `TenantId` (30-character grammar, exact 128-bit parse, canonical re-encode, server generation from injected clock and entropy), sealed `DataScope` with `TenantScope`/`PlatformScope` whose zero values are invalid, `GrantSet`, `ActorPrincipal`/`SystemPrincipal`, `AdmissionDecision`, immutable `TenantContext` constructible only from a verified principal plus a matching admission decision, `Clock` | Standard library only; table-driven tests for every rejected grammar variant and every construction failure; two fuzz targets with seeded corpora |
+| B-3 | `internal/sharedkernel/tenanttest` paired fixtures (Tenant A, Tenant B, Platform with identical aggregate, idempotency, event and content-hash identifiers) and `test/tenantisolation` suite | Cross-tenant decision, denied decision, raw path/header/body values and zero contexts all fail closed |
+| B-4 | `tools/archcheck`: layer classification, import table from development plan §2.2, cross-context, one-context-per-deployable, cmd-imports-domain, dumping-ground names, AWS SDK v1/X-Ray/cgo bans, third-party allowlists per layer, test-helper-in-production, sentinel and hard-coded tenant id literals | Table-driven fixture tests plus a repository self-test |
+| B-5 | `tools/repocheck`: branch standard, user-home and Windows path literals, secret patterns, external e-mail literals, hard-coded tenant ids in production Go, `go.mod` allowlist and forbidden modules | Fixture tests plus a repository self-test; allowlist starts empty |
+| B-6 | `Makefile` (`verify-fast`, `verify`, `test-unit`, `test-fuzz`, `test-tenant-isolation`, `archcheck`, `repocheck`, `tidy-check`, `coverage` ≥85% for the kernel, `build-arm64`, `docs-verify`) and `.github/workflows/pr-verify.yml` (checkout and setup-go pinned by commit SHA, read-only permissions, no OIDC) | `make verify` needs no cloud credential (P-32) |
+| B-7 | `AGENTS.md`, `README.md`, naming guardrails "Go module" row, CODEOWNERS, `.gitignore`, `tools.lock.json` (Go and setup-go pins) updated | — |
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-6 | `cmd/` deployables, SAM baseline, OIDC roles (WP-1.4/1.5) | Cloud tier is locked until G0; a deployable is created only by its owning work package with BOM ID, role and requirement IDs | Complete M0 and record G0 |
+| N-7 | `gofumpt`, `staticcheck`, `golangci-lint`, `govulncheck`, CodeQL, gitleaks in `pr-verify` | Each needs a pinned version and checksum admitted through the tool manifest; not installed locally | Admit in the tool manifest, then add the jobs |
+| N-8 | `tools/tracecheck`, `requirements/requirements.yaml` (WP-1.3) | Depends on the WP-0.3 normalized register with named owners | WP-0.3 |
+| N-9 | Business contexts, contracts, outbox/inbox, adapters | Need ADR-0003/0004/0012 and the WP-0.6 first-context decision | WP-0.4, WP-0.6 |
+
+### Verification performed
+
+`go build ./...`, `go vet ./...` and `go test -race -count=1 ./...` pass;
+`make verify-fast`, `make coverage` (98% for the kernel), `make test-fuzz`,
+`make test-tenant-isolation`, `make build-arm64` (no deployables) and
+`go mod tidy -diff` (no diff) pass locally; the archcheck and repocheck self-tests pass against
+the repository; `python3 scripts/verify_artifacts.py` passes after the
+manifest is regenerated; the ten rendered SVGs and the two current-platform
+snapshots are byte-unchanged.
+
+## 2026-09-07 — Architecture principles applied as a project skillset
+
+Input: owner request to apply the relevant principle documents as a skillset.
+Rule applied: skills point at the authoritative documents (P-30) and order
+the steps; they do not restate rules that live in the package.
+
+| # | Action | Result |
+| --- | --- | --- |
+| C-1 | Added `.claude/skills/ev-architecture-principles` (P-01..P-32 index, application steps, refused anti-patterns, rejected language) | Loads whenever design, review, ADR or tenancy work is discussed |
+| C-2 | Added `.claude/skills/ev-scope-first-go` (layers and import table, scope-first rules bound to `internal/sharedkernel`, domain modelling, Lambda composition, paired fixtures, verification sequence) | Loads for any Go change |
+| C-3 | Added `.claude/skills/ev-change-governance` (two-tier boundary, branch and ID allocation, verification and manifest-last order, ADR authoring, document and diagram rules, reporting) | Loads for branches, PRs, docs, ADRs, workflows |
+| C-4 | Each skill carries an `evals/evals.json` test prompt with the expected behaviour; the three prompts were run once by subagents against the skills and the outputs reviewed qualitatively | Recorded here; no quantitative benchmark was run |
+| C-5 | `AGENTS.md` and `README.md` name the skillset | — |
+| C-6 | First CI run of PR #3 failed in both jobs because the manifest walker had recorded a local `scripts/__pycache__` file; the walker now skips `__pycache__` and `.pyc`/`.pyo` files, the manifest was regenerated, and the Go job had otherwise passed every step | Repeated-failure rule: a check, not a reminder |
+
+## 2026-09-07 — Skills and guardrails ported from the current platform and the banking-platform guardrails
+
+Inputs: `daily-ev-news-agent/nodejs/config/{ddd-hex-guardrails, boundary-checklist, architecture-boundaries, dependency-guardrails, dependency-inventory, cpo-scraper-enablement}.json` and the owner's `EnhancedLoanManagement/docs/{HEXAGONAL_ARCHITECTURE_GUARDRAILS, ARCHITECTURAL_DECISIONS_EXPLANATION, ARCHITECTURAL_PROGRESS_SUMMARY}.md`. Java, JPA, Spring, SonarQube and banking-compliance specifics were not carried over; the practices were.
+
+| # | Action | Result |
+| --- | --- | --- |
+| D-1 | `tools/config/dependency-inventory.json` replaces the flat allowlist: every module needs owner, admittedBy, usage prefixes and rationale; forbidden modules carry reasons; `repocheck` reports missing, incomplete and stale entries; `archcheck` rejects a third-party import from outside its usage prefixes or without an entry (port of `dependency-inventory.json` + `dependency-guardrails.json`) | Inventory starts with no admitted module |
+| D-2 | `tools/config/architecture-boundaries.json`: named `forbiddenImports` rules with reasons and `*` directory wildcards, checked by `archcheck`; seeded with Workflow Operations, inbound-never-binds-outbound and model-gateway-only rules (port of `architecture-boundaries.json` + `boundary-checklist.json`; no legacy `allowImporters` debt carried over) | Fixture tests for wildcard matching, rule firing and malformed rules |
+| D-3 | Skills added: `ev-dependency-admission`, `ev-hexagonal-boundaries` (review checklist by principle ID, contamination list translated to Go), `ev-architecture-audit` (drift audit procedure and report template with metrics recorded before the next measurement), `ev-source-policy-acquisition` (P-31/P-22 rules, enablement record shape from `cpo-scraper-enablement.json`, compliance attributes and fixtures) | Each with an `evals/evals.json` prompt and expected behaviour |
+| D-4 | ADR-0021 §6, the `ev-scope-first-go` skill, `AGENTS.md` and `README.md` updated to the inventory and the seven-skill set | — |
+
+Not carried over and why: ArchUnit/SonarQube/Checkstyle (replaced by `archcheck`, `repocheck` and the Go toolchain); JPA entity/mapper examples (the Go equivalent is the persistence-record-plus-mapper rule already in the development plan §7.3); PCI/SOX/GDPR sections (out of scope for this package; NFR-CMP rows govern privacy); the CPO enablement data itself (it is current-platform configuration and enters the target only through WP-0.1 capability disposition and `PlatformSourceDefinition` fixtures).
+
+## 2026-09-08 — Tenant access implementation plan
+
+Input: the current-platform API catalogue artifact (13 contexts, 129 REST
+endpoints, 11 MCP tools, 16 topics, 48 collections, 3 schedules, two
+authentication modes) and the owner's request to plan business functionality
+per tenant access.
+
+| # | Action | Result |
+| --- | --- | --- |
+| E-1 | Added `TENANT_ACCESS_IMPLEMENTATION_PLAN.md`: six target access classes (tenant-member, platform reference read, platform administration, bootstrap, system principal, unauthenticated bounded), the tenant onboarding order, a route-to-operation matrix covering every catalogued surface with disposition, operation, class, grant and work package, a grant register seeding WP-0.3, a slice sequence by access class aligned to G1–G8, and the retire/defer/companion/retain summary | Seeds the WP-0.1 disposition report; no route omitted |
+| E-2 | Grant grammar decision proposed: colon grammar from the API operation BOM is canonical; Media dot names and the `content.read` fixture are to be normalised in WP-0.3 and recorded in ADR-0006 | Open item 4 of the Slack decision register now has a proposal |
+| E-3 | Shared-kernel additions landed for the next code slice: opaque id grammar and generators, `ContentHash`, `Correlation`; versioned `contracts/events` and `contracts/commands` with strict decoding, size bounds and a golden test | Business-context code (Acquisition, Content) is the next slice under ADR-0021 |
+
+## 2026-09-09 — Business, DDD and architecture skillset for multi-agent sessions
+
+Input: the owner's directorate design study (six "directorate" briefs in
+Turkish and English, the FRD with its five-context API catalogue, and two
+multi-tenant guardrail notes), with a request to analyse the business, DDD
+and software-architecture knowledge in it and publish it as skills that
+several agents can learn from. Rule applied: the study's *domain* thinking
+is carried over; its stack mechanics are superseded by the Pool baseline and
+the difference is written down rather than silently dropped.
+
+### Findings
+
+| # | Finding | Action |
+| --- | --- | --- |
+| G-1 | The existing seven-skill set is entirely technical and governance-focused; nothing carried the business domain, so every session re-derived "what is this context for" from the architecture documents | Added `ev-newsroom-domain-map` with a reference file per bounded context (acquisition, editorial, media, distribution, community-ai, tenant-identity) |
+| G-2 | The study classifies news gathering as Supporting where the target calls it Core, and media storage as Generic where the Media architecture §4.1 calls it Core with a stated reason. Both are genuine strategic disagreements, not errors | Recorded in the skill with the reasoning on both sides; used as the worked example that a subdomain role is an investment decision, revisited when the business changes |
+| G-3 | The study derives tenant identity from an `X-Tenant-Id` header injected at the gateway, uses PostgreSQL RLS, and has callers compose `s3://bucket/{tenant_id}/{asset_id}` keys. All three conflict with P-06/P-07 and the object-owning-context pattern | A supersession table in `ev-newsroom-domain-map` names each one, what this platform does instead, and why the difference matters; agents correct these on sight |
+| G-4 | Two capabilities in the study have no context in the target: 24/7 live and synthetic broadcast, and reader community with grounded AI replies | Documented as proposals with the aggregates and open decisions each would need, and an explicit instruction not to grow them inside Publishing or Content. Both are ADR-shaped questions; the RAG one carries a silent cross-tenant disclosure risk that a metadata filter does not close |
+| G-5 | No skill covered how a boundary is *derived* — `ev-hexagonal-boundaries` enforces one that already exists and `ev-architecture-audit` finds ones that rotted | Added `ev-ddd-context-design`: the language test, subdomain classification, context-map relationships, aggregate sizing and eight failure modes |
+| G-6 | Several sessions and subagent fleets now work this repository at once, with no written protocol; the collision points (shared kernel, contracts, identifier allocation from `main`, the artifact manifest) are real and were being discovered at merge time | Added `ev-multi-agent-ownership`: partition by context, contract-first handoff, the four serialization points and their ordering, and when not to parallelise |
+| G-7 | A first draft of `ev-newsroom-domain-map` classified Media and Documents as Supporting, contradicting `MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md` §4.1 | Caught by the skill's own test run (eval 1) before publication and corrected to Core with the document's stated reason; recorded here because the failure mode — a skill that quietly disagrees with the document it points at — is the main risk this skill format carries |
+
+### Verification performed
+
+Each skill was exercised on one realistic prompt by a subagent that had the
+skill, against a baseline subagent working from a copy of the repository
+with the three new skills removed. Assertions were graded mechanically:
+with-skill 22/22, baseline 21/22 — near parity, because the package
+documents are thorough enough that a capable agent finds most of this by
+reading. The measurable difference is cost: 148k versus 187k tokens
+(−21%) and 500 s versus 654 s (−24%) mean per task, plus consistency, since
+the skill does not depend on the agent choosing to search well. The first
+baseline run was discarded: it had read the new skills out of the working
+tree, which is why the clean copy exists. Results and the review viewer are
+in the session workspace, not the repository.
+
+`python3 scripts/verify_artifacts.py` passes after `--write-manifest`; the
+rendered SVGs and current-platform snapshots are byte-unchanged; no Go, tool
+or workflow file was touched.
+
+### Open items for the owners
+
+7. Decide whether live broadcast and the reader-community/RAG capability
+   enter the roadmap at all. Both need a bounded-context ADR before code,
+   and the community one needs an entitlement, retention and erasure story
+   because reader traffic and token spend are unbounded by nature.
+8. Reconcile the Media subdomain role across documents if Supporting was
+   ever intended; §4.1 says Core and the skills now follow it.
+## 2026-09-09 — Route-to-operation disposition for the current API inventory (WP-0.1)
+
+Input: the owner's `API_CATALOGUE_BY_BOUNDED_CONTEXT.md` (evidence date
+2026-09-08, `daily-ev-news-agent` at `07fc717`) — 129 REST endpoints, 6
+auxiliary listeners, 11 MCP tools with 2 prompts and 1 resource, 16 broker
+topics, 48 collections, 3 scheduled jobs and 30 outbound adapters — with a
+request to rework the inventory against the target architecture, assess it,
+and plan the refactor and migration. Rule applied:
+`DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §6 requires WP-0.1 to give every
+current route one of `port`, `edge-alias`, `retain`, `companion`, `defer` or
+`retire`, and §12 adds that omission is not a disposition; the six words are
+used as given rather than extended.
+
+### Findings
+
+| # | Finding | Action |
+| --- | --- | --- |
+| H-1 | The inventory had never been cut by *target* context. Six of thirteen current contexts map cleanly, but seven surfaces belong to a different owner than the router file they live in, and three target contexts — Tenant Management, Media and Documents, Recovery Safety Evidence — have no current surface at all | `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` re-cuts all 129 endpoints by owning context: 99 `port`, 22 `retire`, 7 `retain`, 1 `edge-alias`, with per-context tables and a change column |
+| H-2 | Five authority patterns would be unsafe to carry into a pooled cell: identity from the `X-Catalog-Actor-Id` header; authorization from network position on 88 of 129 endpoints; approval and irreversible X delivery in one call; an AI proposal that queues an implementation command; HTTP-mutable runtime configuration and secrets | Findings A-1, A-6, A-8, A-9 and section 6.3, each bound to the principle it breaks (P-07, P-21, P-23, P-20) and to what the target does instead |
+| H-3 | The current platform has no tenant model anywhere. The only occurrences of the word are CPO worker partitioning, which REC-14 and R-19 fix as `CpoExecutionShardId` | A-2; every ported operation acquires an admission step and every migrated record a scope; `/cpo-pricing-engine/pipeline/tenants/run` is the matrix's only `edge-alias`, with a required removal date |
+| H-4 | The target API operation BOM is rich in commands and thin in queries: 47 operation families needed by ported routes do not exist in §6, and 32 of them are reads | Gap register G-01..G-47 by context (section 8); open decision 2 asks the owners to allocate them before the contract freeze |
+| H-5 | Eight EPDK reads carry `Effect: X` — a GET that performs a live upstream call, coupling the platform's read availability to a third party's | A-7; the target answers from a projection refreshed by CMD-CPO-001, with egress in a governed worker (P-22, NET-08) |
+| H-6 | Nine refactor items inside the current platform gate the migration, and four of them are already on that platform's backlog under roadmap risk R-26 | RF-1..RF-9 (section 9), each with what it blocks |
+| H-7 | A first draft claimed the waves W-2..W-7 were parallelisable. Roadmap §3.1 keeps the path linear at the gate level and §3.2 admits exactly one milestone overlap (M6 with M7A after G5) | Corrected: the waves are gate-serialised and parallelism belongs inside a wave, one agent per context slice with contracts agreed first |
+
+### Verification performed
+
+The document was checked twice by an adversarial reviewer subagent working
+from the evidence file and the package, with instructions to report defects
+only. The first pass returned 33 defects and the second returned 9 more after
+the fixes; all 42 are corrected. They were overwhelmingly arithmetic and
+citation errors in prose rather than in tables — miscounted scope totals (60
+claimed against 46 actual for `baseline`; 96 against 88 for the
+private-network rows), a wave table that omitted the CPO platform reference
+lane's 16 endpoints, a `news:write` split that did not cover the routes it
+claimed to, an event ID pointing at `EVT-CPO-004` where the fact is
+`EVT-CPO-002`, `EVT-TEN-016` cited in a range where no such contract exists,
+and three principle citations that did not say what they were used to say.
+Endpoint coverage is byte-exact against the evidence in both directions: 129
+rows, none missing, none invented, none duplicated, parameters matching the
+route registrations. The disposition tally (99/22/7/1), the per-context
+counts, the wave coverage (122 in exactly one wave plus 7 retained in none)
+and the gap sequence G-01..G-47 all reconcile.
+
+`python3 scripts/verify_artifacts.py` passes after `--write-manifest`. The
+two frozen current-platform snapshots are byte-unchanged, the rendered SVGs
+are untouched, and no Go, tool or workflow file was modified. The new
+inventory enters the repository byte-identical to the evidence it came from.
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-15 | Promoting the disposition matrix into `docs/aws-serverless/` as a package document | The package is count-checked at 36 files / 15 documents by `scripts/verify_artifacts.py`, with matching prose markers in `docs/SOURCE_PROVENANCE.md`; raising those counts is a tooling change that should land on its own | Decide at G0 whether WP-0.1's output is a package document |
+| N-16 | Allocating the 47 missing operation families into the §6 BOM | Identifier allocation happens from `main` immediately before a pull request, and 47 operations across nine contexts is not one reviewable change | Open decision 2; one pull request per context |
+| N-17 | The ADR amendment adopting the five ownership assignments | An assignment proposed by a catalogue is not authoritative until a decision record adopts it | RF-8; open decision 1 |
+| N-18 | Fixing the two current-platform drift items (eventing catalogue two topics short, 47 against 48 collections) | Different repository | RF-7 |
+
+### Open items for the owners
+
+9. Adopt or reject the five ownership assignments (A-4) and confirm the
+   published window and removal date for the single `edge-alias`.
+10. Decide the Streamable HTTP MCP companion (App Runner or Fargate) or
+    accept that the Grok custom-MCP integration ends at cutover; three of the
+    six auxiliary listeners depend on it and it currently has no date.
+11. Confirm the ten retirements in Identity and administration. Each is a
+    capability an operator uses today, and the replacement is a different
+    tool rather than a different route.
+12. Sequence RF-9 (REL-001..003) against waves W-7 and W-8 explicitly. A
+    cutover whose rollback depends on unproven MongoDB PITR has no rollback,
+    and the current backlog ranks those items P0 while G0 is P2 on the same
+    team.
+## 2026-09-10 — API inventory rework: reconciling two parallel inventories
+
+Input: the owner's request to rework the current API inventory, assess it and
+plan the refactor and migration. Rule applied: the work had already been done
+twice, on two unmerged branches, so the pass reconciles them rather than
+producing a third answer; where the two disagree, the artefact with the
+executable generator wins the naming and the artefact with the fresher evidence
+wins the facts.
+
+### Findings
+
+| # | Class | Finding | Action |
+| --- | --- | --- | --- |
+| H-1 | process | The API contract diverged into two inventories — `docs/api/API_CATALOGUE.md` (pull request #5, 139 operations, OpenAPI skeleton and generator) and `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` (pull request #7) — because both were cut from `03e24def` with no serialization point. 69 of 129 endpoints are catalogued differently; 43 substantively | Conflict register with a resolution per endpoint; a contract-lands-alone rule proposed for the rest of the programme |
+| H-2 | evidence | Pull request #5's disposition covers 123 of the 129 current endpoints. Six are absent because its frozen snapshot was reviewed twelve days earlier: the four `/pipeline/operations/*` governed-operator-command routes, `GET /ready` and `GET /metrics` | Recorded as class D with target operations; `runs.prepare`'s digest-bound confirmation phrase is named as the thing that must not be lost |
+| H-3 | evidence | Pull request #7's "47 missing operation families" is stale; pull request #5 had allocated 67 new operations a day earlier under different names | Precedence rule recorded so WP-0.1 does not allocate against the stale list |
+| H-4 | authority | Seven endpoints are assigned to different owning contexts by the two documents, and `POST /newsletter/{id}/manual-posted` is owned by two at once — it moves a newsletter lifecycle *and* records an irreversible external effect | Resolutions recorded; the ADR amendment for unowned surfaces grows from five to twelve |
+| H-5 | shape | Four CPO reads are mapped to operations about a different aggregate: reviews read as operators, results read as comparisons, EPDK brands collapsed into the local CPO registry. Each loses the provenance an anti-corruption facade exists to keep | Resolved to separate operations |
+| H-6 | authority | No closed grant registry exists in either document; more than forty distinct grants live inline, in two spellings | Registry proposed as data with a `repocheck` rule (repeated-failure rule: a check, not a reminder) |
+| H-7 | shape | Roughly fifty read operations land on one `query-api` across eleven contexts. The fence is written correctly but is not checkable without a projection owner per read, and evidence reads are not distinguished from projection reads | Projection-owner column proposed for the generator inventory |
+| H-8 | evidence | No client-to-route usage map exists, so no retirement has a caller check and no cutover cohort has a blast radius; and 46 of 129 endpoints move from `baseline` to a named read grant with no work package owning the client and identity-provider change | Both recorded as refactor items with owners; the scope migration blocks G3 |
+
+### Verification performed
+
+Class totals reconcile to 129 endpoints (22 disposition conflicts, 7 ownership,
+8 semantic, 6 absent, 26 naming, 60 in agreement); every conflict identifier
+K-01..K-43 resolves; every Markdown table is well formed; the reconstruction of
+`main`'s review log used for this branch hashes byte-exactly to the manifest
+entry. `python3 scripts/verify_artifacts.py` passes after `--write-manifest`;
+no `.puml` or rendered SVG path is touched and the current-platform snapshots
+are byte-unchanged; no Go, tool or workflow file changed.
+
+### Open items for the owners
+
+9. Answer the twelve judgement calls in the conflict register; four of them are
+   context-ownership decisions and belong in the ADR amendment with the five
+   already recorded.
+10. Confirm the merge order: #7, then #6 and #8, then this reconciliation, then
+    #5 last with the resolutions applied. Merging the contract first puts the
+    divergence on `main`.
+11. Own the client scope migration. It is the only item here that blocks a
+    gate — G3, the first tenant-facing read — and has no work package.
+
+## 2026-09-10 — Architecture views, sprint model and the API rework revision 2
+
+Input: the owner's request to refactor the API inventory rework against the
+current skillset and the multi-tenant NFR register, and to produce C4, sequence
+and flow views plus a sprint and squad model. Rule applied: the WP-0.4 freeze
+holds, so every new view is a source-only Mermaid proposal and no `.puml` or
+rendered SVG path is touched; the roadmap's existing workstreams S1..S6 are the
+ownership model, so squads instantiate them rather than introducing a second
+taxonomy.
+
+### Findings
+
+| # | Class | Finding | Action |
+| --- | --- | --- | --- |
+| I-1 | evidence | The rework document contained six internal inconsistencies against its own tables: class E counted 25 in two places and 26 in a third, the snapshot age read eleven days in one section and twelve in another, the grant count read 30 against 40, the read-operation count read 40 across nine contexts against 50 across eleven, RW-3 said eight judgement decisions and listed twelve, and the RF-4′ row was garbled and named the wrong method for `/x/api-request` | All six corrected; the substantive count of 43 conflicting endpoints is unchanged |
+| I-2 | shape | The conflict register records where each route goes but not what porting it costs. Ninety-nine ports each acquire an admission step, an explicit `DataScope`, a usage reservation, paired isolation fixtures and — for a `→202` — a durable intent, a status resource and a claiming worker | New section 6A states the tenancy and data-design obligations per operation, bound to NFR-TEN-001/003/004/005/006, NFR-SEC-001/012/013/014, NFR-DAT-001/002/003 and NFR-CAP-001 |
+| I-3 | evidence | Two rules the reconciled contract relies on have no requirement to cite: nothing in the register bounds page size, and nothing is named route coverage — `NFR-MNT-003` is traceability, not enumeration. W-0's "one contract" criterion is therefore not mechanically checkable as it stands | Recorded as C-12 and as two new rows to raise in WP-0.3 |
+| I-4 | process | The roadmap defines six workstreams while the project plan sizes the programme at one cross-functional team. Read as six teams, the plan reproduces the failure that produced two API contracts | The squad model states explicitly that a squad is a role assignment at current capacity, and names one holder for each of the five serialization points |
+| I-5 | shape | Thirteen architecture views (DIA-040..052) did not exist in any form: no C4 level, no sequence view of admission, the outbox, the publication receipt path, provisioning or object promotion, and no flow view of the pipeline, a cutover wave or the scaling ladder | Added as source-only Mermaid under `docs/architecture/`; every block parses and renders under the pinned mermaid-cli |
+| I-6 | evidence | Four sequence diagrams failed to parse because a semicolon inside a message terminates the statement in Mermaid — a silent failure that would have shipped as a broken render | Corrected, and the whole set is now validated mechanically rather than by eye |
+
+### Verification performed
+
+All 13 Mermaid blocks parse and render under `@mermaid-js/mermaid-cli` 11.14.0
+with the pinned Chromium; 54 cited NFR and SLO identifiers and 12 principle
+identifiers resolve against the register and the principles document; DIA-040
+to DIA-052 are allocated from the first free block after DIA-039 and collide
+with nothing in the diagram catalogue; every Markdown table in the three
+documents is well formed; no local Markdown link points at an unmerged file.
+No file was added under `docs/aws-serverless/`, so the verifier's 36-file
+package count is unchanged; no `.puml` or `rendered/` path is touched and the
+two SHA-pinned current-platform snapshots are byte-unchanged; the manifest was
+regenerated last.
+
+### Open items for the owners
+
+12. Confirm that the thirteen views are wanted as Mermaid, or direct them into
+    PlantUML once ADR-0020 is accepted — WP-0.7 is where they would become
+    rendered artifacts rather than gate input.
+13. Decide whether the squad model is a role assignment over one team or a
+    funding request for six. The plan is written for the first reading.
+14. Raise the two missing requirement rows (page bounds and route coverage) in
+    WP-0.3, or accept that the `repocheck` route-coverage rule enforces a rule
+    no requirement states.
+## 2026-09-10 — AWS Well-Architected and SaaS tenancy skills
+
+Input: the owner's request for a skillset covering the AWS Well-Architected
+approach and multi-tenant SaaS application architecture, with three
+references — a peer-reviewed systematic mapping study of multi-tenancy in
+cloud-native architecture, a vendor SaaS multi-tenancy guide, and the AWS
+Control Tower controls reference. Rule applied: the same one as the previous
+skills pass — external material's *thinking* is carried over, its mechanics
+are superseded by the Pool baseline where they disagree, and the difference
+is written down rather than silently dropped.
+
+### Findings
+
+| # | Finding | Action |
+| --- | --- | --- |
+| J-1 | The package claims Well-Architected alignment in `SOLUTION_ARCHITECTURE.md` §11 as one line per pillar, and has no procedure for testing those claims. A generic review of a platform with 102 NFRs, 32 principles and ten gates produces advice, not evidence | Added `ev-aws-well-architected`: the review's job is to find where a design fails a target this project already committed to, and to give every finding an ID, a severity and a gate. A finding an owner cannot accept, reject or schedule is not a finding |
+| J-2 | Nothing in the package maps its components to landing-zone controls. The BOM names SCPs (ORG-08) and an AWS Config recorder (SEC-16) but nothing says which controls a Control Tower landing zone would apply to the services actually in the design | Added `references/landing-zone-controls.md`: the behaviour model (preventive by policy, detective by Config rule, proactive by CloudFormation hook) and guidance model (mandatory, strongly recommended, elective), plus the 81 proactive controls that touch BOM components, grouped by component |
+| J-3 | **Five real conflicts between AWS controls and this repository's own rules**, the sharpest being `CT.APIGATEWAY.PR.2` (X-Ray tracing on a REST stage) against the outright X-Ray SDK ban in `tools/archcheck` and the dependency inventory. Others: Lambda-in-VPC, a one-year CloudWatch retention floor against per-class retention, S3 Object Lock (right for the ORG-11 safety lane, wrong for quarantine), API Gateway cache encryption | Each recorded with what it requires, what this platform says, and the resolution needed. All five need an ADR that either adopts the control or records it as not enabled with the compensating evidence; deciding at deployment time, silently, is the outcome to avoid |
+| J-4 | Proactive controls are CloudFormation hooks, so a non-compliant resource is never created. A design that assumes it can be fixed after deployment cannot be | Stated as the reason to read the controls at design time, pre-G0, rather than at G1 |
+| J-5 | No skill covered how an isolation model is *chosen*. `POOL_MULTI_TENANT_ARCHITECTURE.md` is the decision and the principles are the rules, but neither teaches the reasoning, so every proposal to share or split something was argued by quotation | Added `ev-saas-tenancy-models`: the isolation ladder from shared hardware to a key prefix, silo/pool/bridge with what each buys and costs, the measured triggers that would revisit the decision, and the five-step way to argue a tenancy proposal |
+| J-6 | The academic study supplies vocabulary the package lacked names for: **hard versus soft multi-tenancy** (this platform is hard — tenants are unrelated publishers and a departing user is a threat), **stateless isolation** (isolation re-derived per request, never held in process state), and the **lodger** or tenant-of-a-tenant problem | All three carried into the skill. The lodger case is flagged as unmodelled and ADR-shaped: the tell is a proposal adding a "parent tenant" or "organisation" field, and a second scope level touches every port and the sealed `DataScope` |
+| J-7 | The vendor guide's mechanics conflict with the baseline in seven places — client-assigned tenant IDs, isolation by a `tenant_id` column and query filter, a platform/system tenant for shared data, namespace-as-boundary, per-tenant cost from resource tags, and the framing of multi-tenancy as cheap versus single-tenancy as secure | A supersession table names each one and what this platform does instead, so an agent reading that material corrects it on sight |
+
+### Verification performed
+
+Each skill was exercised on one realistic prompt by a subagent that had it,
+against a baseline subagent working from a copy of the repository with both
+new skills removed. Graded mechanically with explicit required-group and
+any-alternative semantics: **with-skill 16/16, baseline 14/16**.
+
+Fourteen of the sixteen assertions are non-discriminating — the package
+documents are thorough enough that a capable agent finds most of this by
+reading, which is the same result the previous skills pass recorded. The two
+that discriminate are exactly what the skills add: a landing-zone control
+identifier (not present anywhere in the repository) and the discipline of
+stating what a review did not cover. Both baseline misses were checked by
+hand against the output rather than trusted to the regex.
+
+The measurable difference is cost and consistency: 125,365 versus 160,630
+tokens (−22%) and 301 s versus 328 s (−8%) mean per task. The consistency
+number is the more interesting one — with-skill token use across two
+unrelated tasks varied by 93 tokens against the baseline's 4,040, because the
+skill does not depend on the agent choosing to search well.
+
+`python3 scripts/verify_artifacts.py` passes after `--write-manifest`; the
+rendered SVGs and the frozen current-platform snapshots are byte-unchanged;
+no Go, tool or workflow file was touched.
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-19 | ADRs for the five control conflicts (J-3) | Each is an owner decision about what this landing zone will enable, and identifiers are allocated from `main` immediately before the pull request that carries them | One ADR per conflict, or one covering the control-set choice |
+| N-20 | A control-objective-to-NFR mapping table in the package itself | The skill can point at the join; making it normative is a package document change with its own review | Decide at G0 whether the landing-zone control set is package material |
+| N-21 | The lodger / tenant-of-a-tenant bounded-context decision | Unmodelled by design; a second scope level touches every port | ADR before any code, if resale enters the roadmap |
+
+### Open items for the owners
+
+13. Decide the five control conflicts in J-3. The X-Ray one is the most
+    urgent because it is a strongly-recommended control against an outright
+    ban, and the two positions cannot both survive into G1.
+14. Decide whether the landing-zone control set is a package document or
+    stays skill material (N-20).
+## 2026-09-13 — Content and Editorial vertical slice merged
+
+Input: a contributed Go module declaring this repository's module path (58
+files, ~10k lines, standard library only, green standalone with 166 tests of
+which 25 are `TestTenantIsolation*`) and its specification. It overlapped three
+things the repository already had, so this was a merge with kernel surgery, not
+a copy-in. Four decisions were taken by the owner before any code moved.
+
+| # | Action | Result |
+| --- | --- | --- |
+| F-1 | Shared kernel: the incoming sealed **value** `DataScope` and the nine ordered fail-closed admission checks became the base; this repository's uppercase Crockford ULID `TenantId` grammar was kept because the naming guardrails make it normative. `ids.go`, `hash.go` and `correlation.go` were ported; `GrantSet` returned in `grants.go` and now rides on the admission decision rather than the principal | `DataScope.Equal` rewritten so platform equals platform and two unset scopes never do; `DataScope.String` and `AssertTenant` routed through `TenantId`; one `IdGenerator`; fixtures reissued in the canonical grammar with the ambiguous-glyph negatives rebuilt for I, L, O, U |
+| F-2 | Content and Editorial context landed as authored apart from two edits: routes moved under `/v1`, and the two golden records regenerated because they embed tenant ids | 25 ordered state pairs proven exhaustively; approval binds an exact revision and content hash; a cover asset must be validated in the same scope |
+| F-3 | Tools merged rather than replaced (ADR-0022, decision 4). Running the incoming archcheck against this tree produced 23 findings, which sized the work exactly: 4 because `contracts/` was not a legal layer position, 19 because it did not skip dot-directories and walked a nested git worktree | Both sets of rules now hold: nine config-driven rules plus dependency admission and usage; repocheck keeps its line scanner, waiver syntax, branch standard and go.mod inventory checks; covercheck replaces the single-package coverage gate with per-layer floors |
+| F-4 | `make test-tenant-isolation` pointed at a directory that the merge empties. Left alone the gate would have passed while running nothing | It now runs across the module and fails if fewer than twenty isolation tests run |
+| F-5 | Governance: ADR-0022 records the editorial lifecycle superseding the pipeline state list, the nine context-local events, the route shape, the Media port and the two identifier grammars; ADR-0021 and the G0 exception scope amended to name `contracts/` and the one deployable; FN-API-16 added with its execution role and requirement IDs (P-13) | Domain document section 4 now names both state axes; section 7 records that the local events are not integration facts |
+| F-6 | `scripts/verify_artifacts.py` now skips machine-local paths: nested git worktrees and `.claude/settings.local.json`. The walk is over the filesystem rather than over git, so a per-machine file was pinned into the manifest and then failed in CI, which cannot have it | Local verification had been failing with 106 errors from a `.claude/worktrees/` copy; CI was unaffected because it checks out clean |
+
+### Not done in this pass and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-10 | No route enforces a grant | The admission contract carries none. `TenantContext` now exposes `HasGrant` so the check has somewhere to land; widening the contract belongs to ADR-0006 |
+| N-11 | The composition root verifies no token | No authorizer is wired, so as composed it refuses every request. That is the safe direction but the deployable is not runnable end to end |
+| N-12 | Persistence is in memory | No DynamoDB adapter and no outbox relay deployable; the transactional outbox is proven against a map |
+| N-13 | Two `ContentHash` types, one per package | Unifying them is a contract change; recorded in ADR-0022 rather than attempted here |
+| N-14 | Media adapter | M7A. The port exists and is stubbed, so the consumer already proves it fails closed |
+
+### Verification performed
+
+`make verify` passes offline: gofmt, `go vet`, race tests, archcheck clean,
+repocheck clean, `go mod tidy -diff` clean, per-layer coverage floors (shared
+kernel 96.8%, domain 95.3%, application 90.4%, adapters 83.2% and 85.3%), both
+fuzz targets, 49 isolation test runs, the Arm64 cross-compile producing a
+statically linked `bootstrap`, and `verify_artifacts.py` with the manifest
+regenerated last. The dependency-admission and dependency-usage rules were
+checked by building a fixture module with an unadmitted import and confirming
+both archcheck and repocheck refuse it.
+
+## 2026-09-13 — Grant enforcement closed on the Content slice
+
+Input: the top gap recorded by ADR-0022 the same day — the Content context
+admitted a member to a tenant but enforced no capability, so any admitted
+member could perform every editorial action in that tenant.
+
+| # | Action | Result |
+| --- | --- | --- |
+| G-1 | `contracts/tenant-admission.v1.json` carries a required `grants` array in the register's colon grammar. This is the contract between a business context and Tenant Management; how a **token** conveys grants stays ADR-0006's decision | The vocabulary is settled, so ADR-0006 is left with the claim format and staleness window rather than the grammar |
+| G-2 | `scopeFor` requires `news:read` to read and `editorial:review` to change anything, at the use-case boundary rather than in the handler, so every entry point inherits it | A read grant does not imply a write grant; a membership with no grants can do nothing |
+| G-3 | A missing grant is refused identically to a foreign tenant | Distinguishing them would tell an unauthorized caller which tenants it belongs to. Proven by comparing the two error codes in a test |
+| G-4 | A system principal is exempt: it holds no membership and so can hold no grant, and its authority is the service allowlist | Surfaced by an existing test, which failed the moment the check landed: a reconciler scoped to one tenant could no longer read it |
+| G-5 | `tenanttest` fixtures carry the two grants and gained `WithGrants`, so a boundary can build the same admission minus one capability | The only difference between the happy path and the refusal is the grant |
+| G-6 | Fixed a latent fixture bug the merge introduced: the counting id generator was seeded with a 26-character tenant body, so it minted article ids no aggregate parser accepts | Seed is now a 22-character aggregate-id body |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-15 | A narrower grant for approval and publication than for drafting | The register gives Content one write grant. Inventing `editorial:approve` here would add to the register without its owner; it is a WP-0.3 question |
+| N-16 | Narrowing a system principal to one command family | The kernel has the service allowlist but no command-family check at the use-case boundary. A reconciler scoped to a tenant can currently read and write that tenant's editorial state |
+
+### Verification performed
+
+`make verify` passes. The gate was checked by breaking it: disabling the grant
+check fails one isolation test and reverts to zero. The isolation suite is now
+55 runs, up from 49.
+
+## 2026-09-13 — Integration facts mapped out of the Content context
+
+Input: the follow-up ADR-0022 recorded the same day — nine context-local domain
+events existed with no mapping onto the two facts the integration catalogue
+gives Content, and `contracts/events` had no producer at all.
+
+| # | Action | Result |
+| --- | --- | --- |
+| H-1 | The six events that announce an editorial transition now carry a `StateChange{From, To}` | An event named for a state change that does not say which change it was makes every consumer re-derive it from the event name, and `ARCHIVED` cannot be derived: it is reachable from `DRAFT` and from `PUBLISHED`. Proven by two archival cases |
+| H-2 | `adapters/outbound/integration.go` maps those six onto EVT-CNT-002 `article.review.state.changed.v1`, and only those | Drafted, revised and enrichment-proposed stay local. Exporting an internal step would make it another context's dependency, which is what the deliberately small catalogue prevents |
+| H-3 | The mapper checks the event's own scope against the scope it is being published under, and refuses an unset or platform scope | A fact published into the wrong tenant is the defect the whole layer exists to prevent, so the scope is checked rather than trusted |
+| H-4 | The idempotency key is the aggregate id and the version that produced the fact | A redelivery of the same transition carries the same key, so a consumer drops it without reading a clock; two different transitions never share one |
+| H-5 | The envelope round-trips through the contract's own strict decoder, and the payload is asserted to carry no field the contract does not name | `contracts/events` now has a producer and a consumer in the same test |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-17 | EVT-CNT-001 `article.normalized.v1` | Its payload names the raw item and source hash the article was normalized from, and the `Article` aggregate holds neither. It gains them when Acquisition exists (WP-4.x). Publishing the fact with those fields empty would assert provenance the context does not have, so it is not published at all |
+| N-18 | A relay deployable that puts these on the bus | Publishing to EventBridge needs the AWS SDK, which needs an inventory entry and ADR-0003/0004. The mapping is transport-free and waits behind that decision rather than for it |
+
+### Verification performed
+
+`make verify` passes. The isolation suite is 56 runs. Coverage floors hold with
+the shared kernel at 97.2% and the domain at 95.4%.
+
+### Follow-up closed the same day
+
+The `layers` key in `tools/config/architecture-boundaries.json` was
+documentation mirroring a hard-coded table, and it had already drifted: it
+omitted `contracts` from what an adapter may import while the analyzer allowed
+it. The table now drives the analyzer. A position with no entry is refused
+rather than left unrestricted, and a test proves that narrowing the table
+narrows what is allowed, which is the difference between a rule and a comment.
+
+## 2026-09-13 — Acquisition context: the policy under which collection is allowed
+
+Input: the roadmap's next business context after Content (WP-4.1), and the one
+piece of backend business functionality that needs no owner decision: no cloud
+resource, no new dependency, no identity decision.
+
+The context exists to answer one question before any outbound request is made:
+is this platform allowed to collect from this source, right now, under promises
+someone can be held to. That is a business rule, so it lives in the aggregate
+where no entry point can route around it.
+
+| # | Aggregate | What it holds |
+| --- | --- | --- |
+| I-1 | `PlatformSourceDefinition` (PlatformScope) | A source the platform operates for every tenant. Tenant-immutable and versioned, so changing it never silently changes what a tenant agreed to collect |
+| I-2 | `SourcePolicy` (TenantScope) | A tenant's decision to collect, either private or a subscription binding an **exact** definition version. Starts disabled: a policy existing is not a decision to collect |
+| I-3 | `AcquisitionRun` | One bounded attempt, inheriting its scope from the policy rather than choosing one, with the batch limit fixed at acceptance |
+| I-4 | `RawItemReceipt` | Immutable evidence of one item, carrying the hash of exactly the bytes read. The hash is what later lets a context say an article came from these bytes and no others |
+
+### The compliance rules, and where they bite
+
+| Rule | Enforced at | Proven by |
+| --- | --- | --- |
+| A source whose robots.txt says no is not read | `NewCompliance` refuses it for a scrape | `TestRobotsDisallowIsRefusedForAScrape` |
+| A robots check never made and one made too long ago are the same thing | `RobotsDecision.FreshAt`, 24-hour window | `TestAScrapeNeedsAFreshRobotsDecision` |
+| A paywall or login with no issued credential is an unconfigured connector, not a workaround target | `NewCompliance` | `TestAnAccessWallIsNeverBypassed` |
+| The user agent names this platform, offers contact, and imitates no browser or crawler | `ParseUserAgent` | `TestTheUserAgentIsHonestAndContactable` |
+| The pace has a floor and cannot contradict itself | `NewRateLimit` | `TestTheRateLimitIsAPromiseNotATuningKnob` |
+| An endpoint is HTTPS, a public host, and carries no credential | `ParseEndpoint` | `TestTheEndpointIsPublicHttpsAndCarriesNoSecret` |
+| Every human spelling is an alias, so a source is never enabled twice | `ParseSourceKey` | `TestASourceKeyIsCanonical` |
+| Promises that stop holding stop the collection in the same command | `ReviseCompliance` disables | `TestRevisingPromisesThatNoLongerHoldDisablesThePolicy` |
+| A stale subscription or a disabled definition stops the subscriber | `AuthoriseRun` | `TestASubscriptionBindsAnExactDefinitionVersion`, `TestADisabledDefinitionStopsItsSubscribers` |
+| A bounded read never becomes a crawl | batch limit fixed at acceptance | `TestTheBatchLimitIsFixedAtAcceptance` |
+
+Run states are `ACCEPTED → FETCHING → COMPLETED | FAILED`, with both terminal
+and every self-transition absent, tested over all sixteen ordered pairs. A
+failed run keeps its receipts: what was read was read.
+
+### A guardrail gap this surfaced and closed
+
+`tools/covercheck` named contexts in its floors, so the new context was
+ungated and the gate passed because it never looked. The floors are now by
+layer (`internal/*/domain` 85%, `internal/*/application` 75%,
+`internal/*/adapters` 70%), with a literal pattern still beating a wildcard, so
+a bounded context is gated the day it appears. `TestANewContextIsGatedWithoutBeingNamed`
+holds it down.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-19 | A deployable for Acquisition | The use cases and adapters landed the same day (entry J below). A deployable waits for the identity decision, like Content's |
+| N-20 | An actual fetcher | An outbound HTTP client belongs to an adapter, and the egress controls it must honour are a cloud-tier concern |
+
+### Verification performed
+
+`make verify` passes. Acquisition domain coverage is 87.6% against the 85%
+floor for a domain package.
+
+## 2026-09-13 — Acquisition use cases, storage and the two catalogued facts
+
+Completes the vertical slice begun the same day. The domain held the
+compliance rules; this is the layer that makes them reachable and the storage
+that keeps two tenants apart.
+
+| # | Action | Result |
+| --- | --- | --- |
+| J-1 | Application layer: register a private source, subscribe to a platform definition, enable, disable, revise promises, start a run, record an item, complete or fail it, list policies | `sources:read` to read and `sources:admin` to change, checked where the scope is derived so every entry point inherits it. A system principal is exempt, holding no membership |
+| J-2 | Every use case rechecks the stored aggregate's scope after loading it | Defence in depth: even an adapter that returned a foreign aggregate is refused by the use case |
+| J-3 | Key layout: tenant rows lead with `TENANT#<tenantId>`, platform definitions with `PLATFORM#SOURCE`, and a run's receipts hang under the tenant partition | The two scopes never share a partition, and a query that forgot its scope has nothing to build a key from. Asserted directly over the stored rows |
+| J-4 | Records are separate types carrying the tags the domain refuses, revalidated through the domain's own constructors on the way back | Rehydration deliberately does not re-run the robots freshness rule: a stale policy must stay readable to be fixable, and `AuthoriseRun` is where staleness is caught |
+| J-5 | Both catalogued facts are emitted: EVT-ACQ-001 `raw.item.accepted.v1` and EVT-ACQ-002 `acquisition.run.completed.v1`. Every other domain event stays local, including every policy change | Unlike Content, nothing is blocked: the aggregates hold everything the payloads name. What a tenant decided about a source is that tenant's business |
+| J-6 | The raw-item fact now names the item. It carried the run as its aggregate and never named the item itself | A fact about an item that does not name the item is not usable by a consumer |
+| J-7 | The in-memory store returns the port's own error type for not-found rather than a bespoke one | The port's contract is that a caller can test for it; an adapter inventing its own type would make that contract false |
+| J-8 | `tenanttest.FullGrants` now carries the grants every context requires | A fixture that predates a context silently stops exercising the path it was written for |
+
+### Verification performed
+
+`make verify` passes. Coverage: acquisition domain 88.4%, application 76.4%,
+adapters 78.1%, each against the per-layer floor. The end-to-end test drives
+register, enable, run, collect and complete through the real store, then
+replays the events through the integration mapper and decodes each envelope
+with the contract's own strict decoder.
+
+## 2026-09-13 — Duplicate resolution, and two records that were missing
+
+Two pieces of work in one entry. The second is a correction.
+
+### K. The Duplicate resolution context (ADR-0024)
+
+The first context where a language model is genuinely useful, and the first
+where letting one decide would be a defect. The design answer is that the
+automatic decision is deterministic and model-free, and anything looser is a
+question put to a person.
+
+| # | Action | Result |
+| --- | --- | --- |
+| K-1 | Clustering is a pure function of the candidates and the threshold, using union-find over every pair | Independent of arrival order, proven over 40 shuffles. The primary is the oldest member, lowest article id breaking a tie, so "which one is the real one" has the same answer every time |
+| K-2 | Two articles are the same story when their canonical URLs match exactly, or when their fingerprints differ by no more than the run's threshold | A URL match is decisive on its own: the same address is the same article, whatever the text does |
+| K-3 | The default threshold was measured rather than asserted | At three bits of sixty-four: identical-after-normalization text is 0 bits apart, a four-word trailing attribution 5, a one-word rewrite 7, an unrelated story 33. So the fingerprint rule merges republication and nothing looser. The doc comment claimed "close enough" and now states the measured figures |
+| K-4 | A model may propose; only a person may confirm | Enforced three times on purpose: the aggregate refuses an empty actor, there is no method from proposal to cluster without a confirmation, and the use case refuses a system principal outright with its own code, `dedup_model_may_not_decide` |
+| K-5 | The actor is the admitted subject, never a command field | A command that named its own actor would let one person record a decision as another, and a worker record one as a person |
+| K-6 | A confirmation is bound to the exact revisions it answered | An article that moved on is a different question |
+| K-7 | The run records the threshold it decided under | A later policy change cannot silently re-explain an earlier decision |
+| K-8 | One fact crosses the boundary: EVT-DED-001, carrying counts and the threshold, not membership | A proposal is never published. A suggestion another service consumes is a decision |
+| K-9 | A member reservation row makes "an article is in at most one cluster" a storage fact | A second cluster claiming an article already spoken for collides on a key that exists, where a real conditional write would refuse it |
+| K-10 | Grants: `pipeline:read` to read, `pipeline:run` to run a pass or record a suggestion, `editorial:review` to answer one | Both machine acts sit under the pipeline grants; answering is an editorial act because a merge changes what readers see |
+| K-11 | Every illegal transition in this context now maps to a conflict rather than a generic refusal | The only illegal transitions here are "already answered" and "already closed", which are exactly what a stale caller should see as 409 |
+
+### The gates were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Remove the tenant from the dedup partition key | 2 (`TestTenantIsolationOnePassNeverSeesAnotherTenantsArticles`, `TestTenantIsolationAProposalIsAnsweredOnlyInsideItsOwnTenant`) | yes, back to 0 |
+| Disable the system-principal refusal in `AnswerProposal` | 1 (`TestTheServiceThatProposesAMergeCannotAnswerIt`) | yes, back to 0 |
+
+### L. Two governance records that did not exist
+
+Acquisition landed earlier the same day with no ADR, and the `Scope:` paragraph
+of `docs/gates/G0.md` still named only the shared kernel, the contracts and the
+Content slice. A context that exists in code and in no record is precisely the
+silent inconsistency the review process exists to prevent, so:
+
+- **ADR-0023** records the Acquisition context: compliance-first collection, the
+  expiring robots decision, the subscription binding an exact definition
+  version, the batch limit fixed at acceptance, and the two exported facts.
+- **ADR-0024** records Duplicate resolution as above.
+- The G0 exception scope now names both, and notes that neither has a deployable.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-21 | An inbound adapter or deployable for Duplicate resolution | Waits on the identity decision (ADR-0006), like Content's and Acquisition's |
+| N-22 | A calibrated similarity threshold | The number would come from four hand-written examples. A calibration claim needs a measured corpus; the current figures are recorded in ADR-0024 so the next person starts from evidence |
+| N-23 | A model adapter that actually produces proposals | The proposal path is proven end to end through a service principal. Which model, and where it runs, is a cloud-tier and ADR-0006 question |
+
+### Verification performed
+
+`make verify` passes. Coverage: dedup domain 97.2%, application 87.8%, adapters
+80.5%, each against its per-layer floor. The module-wide isolation suite is 40
+`TestTenantIsolation*` tests. The end-to-end test drives a pass through the real
+store, replays the outbox through the integration mapper, and asserts that
+exactly one fact of the four recorded crosses the context boundary.
+
+## 2026-09-13 — Newsletter: immutable versions and an approval that cannot migrate (ADR-0025)
+
+The last step before content reaches readers directly. Two properties decide
+whether the record is trustworthy afterwards: whether what was approved can
+still be identified, and whether the person named on an approval saw what was
+sent.
+
+| # | Action | Result |
+| --- | --- | --- |
+| M-1 | Versions are append-only and immutable; there is no method that edits one | A revision is a new version, a rollback is a new version derived from an earlier one, and a delete is archival. Removing versions would destroy the evidence of what readers were sent |
+| M-2 | A version records the hash of exactly its content, computed by the use case at the moment of writing | The caller never supplies a hash. The body lives behind its own port addressed by that hash, so storing it is idempotent, and a body read back is re-hashed before it is returned |
+| M-3 | An approval binds one exact version, its exact content hash and its exact article revisions | All three are stated by the approver and all three are checked. An approval given against a stale view is refused rather than applied to whatever is there now |
+| M-4 | A new version after approval drops the approval and emits `newsletter.approval.superseded.v1` | Content nobody approved must not inherit somebody's name, and an audit asks when an approval stopped being true |
+| M-5 | A model may draft; only a person may approve or send | A model-written version records both the model and the person who asked, on the version, so an approver sees what they are approving. `Service.person` refuses a system principal on every path that ends with readers receiving something |
+| M-6 | Drafting and approving are separate grants | That separation is the whole value of an approval: someone other than the drafter can be required to give it. A drafter approving their own issue is refused |
+| M-7 | What was sent takes no new versions and no second send | A correction is a new issue |
+| M-8 | One fact crosses the boundary: EVT-NWS-001, carrying the version's identity, hash, item count and author, never the body | Approval, supersession, sending and archival stay local |
+| M-9 | `tenanttest.FullGrants` gained the three newsletter grants | The fixture refused the happy path until it did, which is the fixture working as documented |
+
+### The gates were broken to check they bite
+
+| Break | Failure | Reverted |
+| --- | --- | --- |
+| Drop the tenant from the newsletter partition key | `TestTenantIsolationANewsletterIsReadableOnlyInsideItsOwnTenant` | yes |
+| Let a service principal approve | `TestAModelMayDraftAnIssueButNeverApproveOne` | yes |
+| Let an approval survive a new version | `TestANewVersionAfterApprovalDropsTheApproval` | yes |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-24 | Delivery to readers | Sending is recorded, not performed. The provider integration is a cloud-tier concern excluded from the G0 exception |
+| N-25 | The model-gateway call behind `refine` | The authorship and refusal paths are proven; which model and where it runs is an ADR-0006 and cloud-tier question |
+| N-26 | An inbound adapter or deployable | Waits on the identity decision, like the three contexts before it |
+
+### Verification performed
+
+`make verify` passes. Coverage: newsletter domain 92.3%, application 85.0%,
+adapters 77.8%, each against its per-layer floor. The end-to-end test drives
+draft, revise, approve, send and read-back through the real store, then replays
+the outbox through the integration mapper and asserts that exactly two of the
+five recorded facts cross the context boundary.
+
+## 2026-09-13 — The pipeline seams, and a guardrail that was never running (ADR-0026)
+
+Four contexts existed and none was connected to another. This entry closes the
+seams and records the defect that closing them uncovered.
+
+### N. The seams
+
+| # | Action | Result |
+| --- | --- | --- |
+| P-1 | An article records its origin: the raw item, the source policy, and the hash of exactly the bytes collected. Set at creation, no setter | EVT-CNT-001 is emittable, closing the gap ADR-0022 recorded. An article a person typed has no origin and produces no such fact |
+| P-2 | Normalization is idempotent through identity: the article id is derived from the raw item id by prefix substitution | Redelivery collides on an existing key instead of producing a second article. No de-duplication table to keep consistent |
+| P-3 | The fetched body is re-hashed against the receipt before anything is built from it | Without it the recorded origin would assert a link nobody verified, and the receipt would stop being evidence |
+| P-4 | Both new inbound handlers take their scope from the admitted context and check the envelope's tenant against it | A fact is data. A handler taking its scope from the payload would let a fact choose whose data it becomes |
+| P-5 | Duplicate resolution keeps its own candidate projection, fed by EVT-CNT-001 | It never queries Content. A candidate is dated by when the platform learned of it, not by a source's claim, so a back-dated story cannot take over every cluster |
+| P-6 | The candidate pool port moved to `application` | An inbound projection writes it and an outbound store implements it; declaring it in either adapter made the two import each other |
+| P-7 | Content's and Acquisition's outbox rows now carry the event they announce | A row that records that a fact happened but cannot rebuild the fact is a log line, not an outbox. Recorded as a stand-in: a durable outbox stores the rendered envelope at commit time |
+| P-8 | `test/pipeline` drives source → collection → article → dedup → newsletter through real adapters and real facts, delivering every fact twice | The first test that proves the contexts compose rather than that each works alone |
+
+### O. A guardrail that was never running
+
+`tools/archcheck` skipped any directory whose name starts with a dot, so it
+would not walk `.git` or a stray `.claude/worktrees` copy. The root is passed as
+`.`, and `.` starts with a dot. The analyzer skipped the root on its first step
+and reported **a clean tree over zero files, on every run, including in CI**.
+
+Every test in its own suite passed an absolute temporary directory. That is
+precisely why none caught it: the analyzer was proven against an invocation
+nobody uses. `tools/repocheck` guards its root explicitly and was unaffected.
+
+With the walk repaired the analyzer immediately found two real violations:
+
+| Violation | Disposition |
+| --- | --- |
+| `internal/dedup/adapters/outbound` imported `internal/dedup/adapters/inbound` | Introduced by this work. Fixed by moving the port to `application` |
+| `internal/content/application/grant_test.go` imported `internal/content/adapters/outbound` | Pre-existing. The layer table already names `test/` as the only position allowed to wire real adapters to real use cases, so the file moved to `test/editorial` |
+
+A rule forbidding the mirrored direction was added, and
+`TestTheAnalyzerScansWhenTheRootIsADot` now runs the analyzer from `.` and fails
+if it reports a clean tree. It fails against the previous behaviour.
+
+This is the second vacuous gate found in this repository, after
+`test-tenant-isolation` pointed at a directory a merge had emptied. Both were
+green. The lesson recorded in both: a gate must be proven against the invocation
+that is actually used, and the way to prove it is to break the thing it guards
+and watch it go red.
+
+### The seams were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Mint a fresh article id per delivery instead of deriving it | `TestAStoryTravelsFromSourceToNewsletter`, `TestRedeliveryOfOneCollectedItemProducesOneArticle` | yes |
+| Skip the body hash check in the normalizer | `TestASubstitutedCollectedItemIsRefused` | yes |
+
+A first attempt at the identity break substituted one deterministic derivation
+for another and the suite stayed green. That is recorded because it is the
+failure mode of mutation testing: a mutation that preserves the property proves
+nothing, and reading it as "the test does not bite" would have been wrong.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-27 | An outbox relay deployable | Ordering, retries, poison messages and delivery marking are a cloud-tier concern. The test relay delivers each fact twice and is not adversarial |
+| N-28 | A durable outbox storing the rendered envelope | Belongs with the storage adapter (ADR-0003/0004). Until then pending facts are lost on restart |
+
+### Verification performed
+
+`make verify` passes, now for the first time with `archcheck` actually scanning.
+Coverage holds against every per-layer floor, with the two new inbound adapters
+at 81.9% (content) and 100% (dedup).
+
+## 2026-09-13 — Workflow operations, and a rule that was wrong (ADR-0027)
+
+The four contexts compose, and nothing orchestrated them. This is the process
+manager: it records where a pass got to, and it decides nothing about content.
+
+| # | Action | Result |
+| --- | --- | --- |
+| Q-1 | Starting a run requires a caller-supplied idempotency key, written as a row in the same commit as the run | Two concurrent requests with one key produce one run; the loser reads the winner rather than refusing. Keys are per tenant, so two tenants may use the same one |
+| Q-2 | Stages are an ordered list and monotonicity is checked against rank | `ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW → ASSEMBLE`, forward only |
+| Q-3 | A run rests at `REVIEW` because the stage declares it needs a person | Reached by the pipeline's shape, not by a caller remembering to stop |
+| Q-4 | A failed stage stalls the run; a spent retry budget fails it | A run whose only legal next step is one nobody will take is a stuck run with extra steps |
+| Q-5 | "Every run reaches a terminal or review state" is checked over the transition graph | `TestEveryRunCanReachATerminalState` walks from every state. Reading the table and believing it is how the property gets quietly lost |
+| Q-6 | Abandoning is a separate outcome from failing, with its own state and its own field on the fact | A run someone stopped on purpose is not an incident; reporting it as one teaches an operations team to ignore the alert that matters |
+| Q-7 | `pipeline:recover` is separate from `pipeline:run`, and a service principal can do neither of the recovery decisions | A run awaiting a human decision that a worker could resume was never waiting for one |
+| Q-8 | Two facts cross the boundary: EVT-WFL-001 naming both stages, EVT-WFL-002 naming which of three outcomes | Acceptance stays local: a run that has done nothing is not yet news |
+
+### A guardrail rule that was wrong
+
+A rule forbade `internal/workflowops` from importing `internal/*/adapters/outbound`,
+reasoning that "a process manager never reads a foreign repository". It had
+never fired, because the analyzer was scanning nothing until the previous entry.
+
+Repaired and with this context landed, it fired on Workflow Operations importing
+**its own** outbound adapter, which is how it stores its own runs. The intent is
+about foreign repositories, and the `cross-context` rule already enforces that
+independently. That was verified directly, by importing another context's
+outbound adapter and watching `cross-context` refuse it, before the redundant
+rule was removed.
+
+Removed rather than allowlisted; the reason is in the config's own comment; and
+`TestAContextMayImportItsOwnOutboundAdapter` pins the distinction.
+
+That is three guardrail defects found in this repository, all of them green:
+a vacuous isolation target, an analyzer scanning zero files, and a rule that
+forbade the wrong thing. Each was found by writing code the rule should have had
+an opinion about, and none by reading the rules.
+
+### The gates were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Drop the tenant from the idempotency key partition | `TestTenantIsolationTwoTenantsMayUseTheSameIdempotencyKey` | yes |
+| Let a service principal resume a run awaiting a person | `TestRecoveryIsAnOperatorsDecisionAndNotAWorkers` | yes |
+| Remove the retry bound | `TestAStalledRunIsRetriedThenEnded`, `TestRetryingAStageIsBoundedThenTheRunIsEnded` | yes |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-30 | A backoff policy and per-stage retry budgets | Five attempts is a bound, not a tuning. A measured policy needs production behaviour to measure |
+| N-31 | A deadline on a stalled run | Making a stalled run visible is an alarm, which is cloud-tier work |
+| N-32 | A deployable | Waits on ADR-0006, like the four contexts before it |
+
+### Driving the pipeline with it found an off-by-one
+
+`test/pipeline` now drives the whole editorial pipeline through the process
+manager, with the orchestration in the composition-root position rather than
+inside the context.
+
+Doing that found a defect the unit tests had not: a stage reached by completing
+the one before it recorded no attempt, because only `Begin` counted. Every stage
+after the first had one more execution than its budget named, and the defect was
+invisible until a stage failed repeatedly, which is exactly when a retry bound
+matters. Entering a machine stage now counts as an attempt; arriving at a stage
+that needs a person does not, because the attempt starts when somebody resumes.
+
+That is the argument for integration tests that exercise a failure path rather
+than only a happy one. The unit tests were thorough and green, and the property
+they were checking was the wrong shape.
+
+### Verification performed
+
+`make verify` passes. Coverage: workflow domain 93.9%, application 86.0%,
+adapters 75.6%, each against its per-layer floor. `test/pipeline` drives the
+pipeline through the process manager, including a stage that always fails and a
+stage that fails once and recovers.

@@ -1,0 +1,190 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-005
+' View: Domain UML
+@startuml PoolUcTen005LifecycleDomain
+title UC-TEN-005 - Tenant lifecycle domain and state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+entity "TenantAccount" as TenantAccount {
+  tenantId : TenantId
+  lifecycleState : TenantLifecycleState
+  tenantEpoch : Epoch
+  fenceTenantEpoch : Epoch
+  version : Version
+}
+
+entity "LifecycleChangeRequest" as ChangeRequest {
+  requestId : RequestId
+  expectedVersion : Version
+  expectedTenantEpoch : Epoch
+  requestedState : RequestedLifecycleState
+  idempotencyHash : SHA256
+}
+
+entity "FrozenContextSet" as ContextSet {
+  waveId : WaveId
+  contextCount : Integer
+  contextSetHash : SHA256
+  highWater : Cursor
+}
+
+entity "FrozenContextTarget\nTenant Management ORCH" as ContextTarget {
+  tenantId : TenantId
+  context : BoundedContext
+  authorityRuntime : RuntimeId
+  authorityEpoch : Epoch
+  fenceTenantEpoch : Epoch
+  contractVersion : Version
+}
+
+entity "ContextFenceEvidence\nTenant Management ORCH" as FenceEvidence {
+  tenantId : TenantId
+  context : BoundedContext
+  authorityRuntime : RuntimeId
+  contractVersion : Version
+  fenceTenantEpoch : Epoch
+  contextAuthorityEpoch : Epoch
+  continuationWatermark : Watermark
+  eventId : EventId
+  evidenceHash : SHA256
+}
+
+entity "BusinessContextFence\nexternal bounded-context aggregate" as BusinessContextFence {
+  tenantId : TenantId
+  context : BoundedContext
+  authorityEpoch : Epoch
+  fenceTenantEpoch : Epoch
+  state : ContextFenceState
+}
+
+entity "SafetyRecoveryIntent" as SafetyIntent {
+  class : LIFECYCLE_START_FENCE | SECURITY_NEGATIVE
+  safetyLaneId : SafetyLaneId
+  expectedVersions : VersionSet
+}
+
+entity "SafetyReceipt" as Receipt {
+  receiptId : SafetyReceiptId
+  data20Revision : Revision
+  objectVersion : S3Version
+  signature : SEC32Attestation
+}
+
+entity "TenantSecurityRecoveryJournal" as Journal {
+  tenantId : TenantId
+  sequence : Long
+  lifecycleDeltaHash : SHA256
+}
+
+entity "TenantLifecycleFact" as LifecycleFact {
+  eventId : EventId
+  type : EVT-TEN-002 | EVT-TEN-004
+  tenantId : TenantId
+  aggregateVersion : Version
+}
+
+entity "BusinessContextFenceFact" as ContextFenceFact {
+  eventId : EventId
+  type : EVT-TEN-003
+  tenantId : TenantId
+  context : BoundedContext
+  authorityRuntime : RuntimeId
+  contractVersion : Version
+  fenceTenantEpoch : Epoch
+  contextAuthorityEpoch : Epoch
+  continuationWatermark : Watermark
+}
+
+interface "ContextFenceCommandBoundary\nCMD-TEN-007" as FenceCommandBoundary
+
+interface "ContextFenceEventBoundary\nEVT-TEN-003" as FenceEventBoundary
+
+class "TenantControlMutationBroker\nFN-WRK-29" as Broker {
+  enterSuspendingAndFreezeContexts()
+  completeSuspension()
+  reactivateAfterReadiness()
+}
+
+TenantAccount "1" --> "many" ChangeRequest
+ChangeRequest "1" --> "2" SafetyIntent : start and final actions
+Receipt --> Broker : exact receipt-gated alias
+Broker --> TenantAccount : sole protected writer
+Broker --> ContextSet : creates with suspending transaction
+ContextSet "1" *-- "many" ContextTarget : freezes authoritative targets
+ContextTarget "1" --> "0..1" FenceEvidence : matched claimed evidence
+ContextTarget --> FenceCommandBoundary : selects receipt-bound command
+FenceCommandBoundary ..> BusinessContextFence : external command
+BusinessContextFence --> ContextFenceFact : owns local fact
+ContextFenceFact ..> FenceEventBoundary : local outbox publication
+FenceEventBoundary ..> FenceEvidence : validated Tenant Management claim
+SafetyIntent "1" --> "1" Receipt : independently durable evidence
+TenantAccount "1" --> "many" Journal : sequence-conditioned
+TenantAccount "1" --> "many" LifecycleFact : EVT-TEN-002 and EVT-TEN-004 only
+
+enum "TenantLifecycleState" as LifecycleState {
+  active
+  lifecycle_start_receipt_pending
+  suspending
+  final_security_receipt_pending
+  suspended
+  reactivating
+  offboarding_requested
+}
+
+enum "ContextFenceState" as FenceState {
+  open
+  closing
+  fenced
+  ready_for_reactivation
+}
+
+TenantAccount .. LifecycleState
+BusinessContextFence .. FenceState
+
+note right of LifecycleState
+  The API request + DATA-21 commit advances active ->
+  lifecycle_start_receipt_pending. Only the exact start receipt and
+  broker transaction permit suspending and freeze the authoritative
+  context set. The distinct final receipt permits suspended.
+  Reactivation advances suspended -> reactivating -> active only after
+  readiness; offboarding excludes reactivation.
+end note
+
+note right of FenceState
+  A valid start receipt and current protected phase permit open ->
+  closing. Drain/reconciliation permits fenced. Current readiness and
+  an accepted reactivation epoch permit ready_for_reactivation -> open.
+  This state belongs to the named business context, not Tenant Management.
+end note
+
+note right of ContextSet
+  FN-WRK-29 alone derives membership, runtime, contract version,
+  expected/new tenant epochs and authority epochs from authoritative
+  state, then freezes their count/hash atomically with suspending and
+  the DATA-22/Q-16 control. Complete count/hash/high-water coverage is
+  required before the final negative intent exists.
+end note
+
+note bottom of FenceEvidence
+  Tenant Management stores only the frozen target and a validated,
+  idempotently claimed EVT-TEN-003 evidence record. It neither composes
+  nor mutates the business-context-owned fence aggregate. The business
+  context commits its local fence and EVT-TEN-003 outbox atomically.
+end note
+
+note bottom of ChangeRequest
+  The tenant API owns only requested lifecycle, expected version/epoch,
+  idempotency and DATA-21 start-intent persistence. It cannot select or
+  freeze the required-context membership or its hash.
+end note
+
+note bottom of TenantAccount
+  Suspension is access-reducing and requires distinct start and final
+  receipts. Reactivation is a separate access increase and is forbidden
+  after offboarding begins or while any fence/readiness check is stale.
+end note
+
+@enduml

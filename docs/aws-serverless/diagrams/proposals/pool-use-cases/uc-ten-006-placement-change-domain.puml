@@ -1,0 +1,217 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-006
+' View: Domain UML
+@startuml PoolUcTen006PlacementChangeDomain
+title UC-TEN-006 - Placement change domain and authority state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+entity "PlacementChangeRun\nDATA-11 ORCH" as PlacementRun {
+  runId : PlacementRunId
+  tenantId : TenantId
+  sourceCellId : CellId
+  targetCellId : CellIdOrSiloId
+  expectedPlacementEpoch : Epoch
+  proposedPlacementEpoch : Epoch
+  frozenContextSetHash : SHA256
+  state : PlacementRunState
+}
+
+entity "TenantPlacement" as Placement {
+  tenantId : TenantId
+  activeCellId : CellIdOrSiloId
+  placementEpoch : Epoch
+  state : active | moving | activating
+}
+
+entity "TenantAuthorityBinding" as AuthorityBinding {
+  contextId : ContextId
+  writerRuntime : RuntimeId
+  authorityEpoch : Epoch
+  state : current | proposed | fenced
+}
+
+entity "TenantDataHolding" as Holding {
+  holdingId : HoldingId
+  participantId : ParticipantId
+  location : CellIdOrSiloId
+  purpose : placement_copy
+  authorityPhase : pending | active | cleanup_pending
+  registrationVersion : Version
+}
+
+entity "PlacementContextEvidence" as ContextEvidence {
+  tenantId : TenantId
+  runId : PlacementRunId
+  contextId : ContextId
+  sourceCellId : CellId
+  targetCellId : CellIdOrSiloId
+  authorityRuntime : RuntimeId
+  contractVersion : Version
+  evidenceKind : TARGET_PREPARED | SOURCE_FENCED | TARGET_READY | TARGET_ACTIVATED
+  sourceWatermark : Watermark
+  manifestHash : SHA256
+  localFenceRevision : Revision
+  expectedEpochs : EpochTuple
+}
+
+entity "SourceFenceFanOutControl\nDATA-22" as FenceControl {
+  controlId : ControlId
+  frozenContextSetHash : SHA256
+  expectedCount : Integer
+  cursor : Cursor
+  coverageHighWater : Cursor
+}
+
+entity "SourceFenceLeafIntent\nDATA-22" as FenceLeaf {
+  stableCommandId : CommandId
+  contextId : ContextId
+  targetRuntime : RuntimeId
+  expectedEpochs : EpochTuple
+  receiptReference : SafetyReceiptId
+}
+
+entity "SafetyRecoveryIntent" as SafetyIntent {
+  intentClass : HOLDING_REGISTRATION | PLACEMENT_START_FENCE
+  finalClass : SECURITY_NEGATIVE
+  safetyLaneId : SafetyLaneId
+  stableIntentId : IntentId
+  expectedVersions : VersionTuple
+}
+
+entity "SafetyReceipt" as SafetyReceipt {
+  resultType : RES-TEN-002
+  evidenceObjectVersion : S3Version
+  data20Revision : Revision
+  attestation : SEC-32
+}
+
+entity "PlacementChangedFact" as ChangedFact {
+  eventType : EVT-TEN-005
+  tenantId : TenantId
+  placementEpoch : Epoch
+  aggregateVersion : Version
+}
+
+interface "PlacementControllerOrchPort\nFN-WRK-15A" as ControllerOrchPort {
+  freezeContextSet
+  claimContextEvidence
+  advanceOrchToActivating
+}
+
+interface "PlacementStartBrokerAlias\nFN-WRK-15B only" as StartAlias {
+  claimStartReceipt
+  createSourceFenceControl
+}
+
+interface "PlacementFinalBrokerAlias\nFN-WRK-15B only" as FinalAlias {
+  claimFinalReceipt
+  activatePlacementAndAuthority
+}
+
+interface "SourceFenceFanOutPlanner\nFN-WRK-30" as FanOutPlanner {
+  loadFrozenManifest
+  materializeBoundedPage
+  advanceCoverage
+}
+
+interface "SourceFenceLeafDispatcher\nFN-EVT-13/14" as LeafDispatcher {
+  reconstructClosedCommand
+  deliverFixedQ15Lane
+  markDelivered
+}
+
+enum "PlacementRunState" as PlacementRunState {
+  requested
+  registering_holdings
+  preparing_targets
+  start_receipt_pending
+  fencing_sources
+  finalizing_targets
+  activating
+  final_receipt_pending
+  active_target
+  blocked
+  rejected
+}
+
+PlacementRun "1" --> "1" Placement : coordinates CMD-TEN-003
+Placement "1" --> "many" AuthorityBinding : separate aggregates in bounded final cohort
+PlacementRun "1" --> "many" Holding : frozen protected IDs/versions; CMD-TEN-017 before copy
+PlacementRun "1" *-- "many" ContextEvidence : EVT-TEN-009/010/015/018
+PlacementRun "1" --> "1" FenceControl : receipt-bound source-fence fan-out
+FenceControl "1" *-- "many" FenceLeaf : stable bounded pages
+PlacementRun "1" --> "many" SafetyIntent : CMD-TEN-021
+SafetyIntent "1" --> "1" SafetyReceipt : off-account evidence
+Placement "1" --> "0..1" ChangedFact : final transaction only
+PlacementRun --> PlacementRunState : current state
+ControllerOrchPort ..> PlacementRun : ORCH-only mutation
+StartAlias ..> SafetyReceipt : exact PLACEMENT_START_FENCE receipt
+StartAlias ..> Placement : protected start transition
+StartAlias ..> FenceControl : same protected transaction
+FanOutPlanner ..> PlacementRun : strong-read frozen ORCH manifest
+FanOutPlanner ..> FenceControl : cursor/count/hash/high-water only
+FanOutPlanner ..> FenceLeaf : deterministic per-context materialization
+LeafDispatcher ..> FenceLeaf : one physical leaf lane
+FinalAlias ..> SafetyReceipt : exact SECURITY_NEGATIVE receipt
+FinalAlias ..> Placement : protected final transition
+FinalAlias ..> AuthorityBinding : bounded authority cohort
+
+note bottom of AuthorityBinding
+  CMD-TEN-009 prepares only non-serving target data. CMD-TEN-013
+  fences each source, CMD-TEN-014 catches up through the final
+  watermark, and CMD-TEN-018 flips only the target-local fence.
+  Before that local flip, the target strongly reloads central `activating`
+  state and condition-checks tenant, target cell, proposed placement epoch
+  and proposed context authority epoch. A stale or abandoned move is a
+  rejected no-effect. None of these commands can change central authority.
+end note
+
+note bottom of Holding
+  Each exact holding-registration receipt invokes only its immutable
+  broker alias. One transaction writes the protected holding registry,
+  appends the matching DATA-18 entry, and creates the exact EVT-TEN-017
+  DATA-23 item before any target copy begins. FN-WRK-15A cannot perform it.
+end note
+
+note bottom of FenceLeaf
+  FN-WRK-30 alone pages the broker-created source-fence control into
+  stable per-context/runtime leaves and completes count/hash/high-water
+  coverage. FN-EVT-13/14 only reconstruct and deliver one leaf to its
+  deployment-fixed Q-15 lane. Neither role can read protected state,
+  invoke a broker alias, select another lane, or send Q-30/Q-31.
+end note
+
+note bottom of Placement
+  One receipt-bound, bounded Tenant Management transaction changes
+  placement plus every moved authority epoch and emits EVT-TEN-005.
+  Rollback or abandonment keeps each target holding registered until
+  verified cleanup or an approved retention disposition.
+end note
+
+note bottom of PlacementRunState
+  The successful order is requested, registering holdings, preparing
+  targets, start receipt pending, fencing sources, finalizing targets,
+  activating, final receipt pending, then active target. Any missing or
+  conflicting receipt, epoch, coverage set, watermark, or manifest enters
+  blocked or rejected without enabling target service.
+end note
+
+note bottom of ControllerOrchPort
+  FN-WRK-15A freezes and claims evidence and may conditionally advance
+  only the DATA-11 ORCH run to activating after planner leaf coverage and
+  fenced/ready coverage are complete. It cannot invoke FN-WRK-29, mutate
+  TenantPlacement or TenantAuthorityBinding, append DATA-18, or create or
+  dispatch the receipt-gated source-fence control/leaves.
+end note
+
+note bottom of FinalAlias
+  Separately deployed FN-WRK-15B start and final receipt continuations
+  are the only callers of their immutable broker aliases. The final
+  alias atomically activates protected placement/authority, appends
+  DATA-18, completes ORCH, and writes EVT-TEN-005.
+end note
+
+@enduml

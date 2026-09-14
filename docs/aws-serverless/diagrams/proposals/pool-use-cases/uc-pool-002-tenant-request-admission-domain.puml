@@ -1,0 +1,115 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-002
+' View: Domain UML
+' Requirements: TEN-001, TEN-002, TEN-003, TEN-004, TEN-005, TEN-006
+@startuml PoolUcPool002TenantRequestAdmissionDomain
+title Pool UC-002 - Tenant admission shared kernel and scoped ports
+left to right direction
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+interface DataScope
+interface PrincipalContext
+
+class TenantScope {
+  tenantId
+}
+
+class ActorContext {
+  actorSubjectId
+  clientClass
+  authenticationVersion
+  membershipVersion
+  grantVersion
+}
+
+class SystemPrincipal {
+  serviceId
+  clientClass
+  authenticationVersion
+  policyVersion
+}
+
+class TenantContext {
+  tenantId
+  principal
+  tenantEpoch
+  membershipVersion
+  grantVersion
+  authorityEpoch
+  placementEpoch
+  entitlementEpoch
+  recoveryAuthEpoch
+  targetContext
+  cellId
+}
+
+class TenantAccessDecision {
+  requestNonce
+  tenantId
+  principalContextReference
+  operation
+  policyVersion
+  tenantEpoch
+  membershipVersion
+  grantVersion
+  authorityEpoch
+  placementEpoch
+  entitlementEpoch
+  recoveryAuthEpoch
+  targetContext
+  selectedCellId
+  issuedAt
+  expiresAt
+}
+
+class TenantPlacement {
+  cellId
+  placementEpoch
+  contextAuthorityEpoch
+}
+
+class TenantFence {
+  lifecycleState
+  tenantEpoch
+  acceptsNewWork
+}
+
+class UsageReservation {
+  reservationId
+  idempotencyKey
+  state
+}
+
+interface ScopedRepositoryPort {
+  Load(scope, aggregateId)
+  Save(scope, transition)
+}
+
+TenantScope ..|> DataScope
+ActorContext ..|> PrincipalContext
+SystemPrincipal ..|> PrincipalContext
+TenantContext *-- TenantScope
+TenantContext *-- PrincipalContext
+TenantContext --> TenantAccessDecision : is constructed from
+TenantAccessDecision --> TenantPlacement : binds current route
+TenantAccessDecision --> TenantFence : condition-checks
+TenantAccessDecision --> UsageReservation : reserves before work
+ScopedRepositoryPort ..> TenantScope : requires typed scope
+ScopedRepositoryPort ..> TenantContext : condition-checks local scope/fence epochs
+
+note bottom of TenantContext
+  Immutable per request. No raw tenant string from
+  path, body, header or message can replace it.
+  Admission binds current membership/grant, entitlement and recovery
+  authority before the owning API invokes a scoped port.
+end note
+
+note bottom of ScopedRepositoryPort
+  Tenant-prefixed keys and bounded access are mandatory.
+  Unscoped Get, Query and Scan are absent from the port.
+  The owning context also condition-checks targetContext, tenant,
+  context-authority and placement fences before persistence.
+end note
+@enduml

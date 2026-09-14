@@ -1,0 +1,135 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-003
+' View: Domain UML
+' Requirements: TEN-001, TEN-003, TEN-004, DATA-001, DATA-002, EVT-001, EVT-002
+@startuml PoolUcPool003PlatformFactFanoutDomain
+title Pool UC-003 - Platform reference and tenant derivation boundaries
+left to right direction
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+interface DataScope
+
+class PlatformScope {
+  context
+  authorityEpoch
+}
+
+class TenantScope {
+  tenantId
+  tenantEpoch
+}
+
+class PlatformFact {
+  eventId
+  referenceId
+  revision
+  producerCellId
+  schemaVersion
+}
+
+class PlatformAuthorityBinding {
+  context
+  cellId
+  authorityEpoch
+}
+
+class PlatformReplica {
+  referenceId
+  revision
+  replicaState
+}
+
+class TenantSubscription {
+  subscriptionId
+  tenantId
+  referenceId
+  subscriptionVersion
+  lifecycleRequirement
+  targetContext
+  targetAuthorityEpoch
+}
+
+class FanoutPlan {
+  factId
+  fixedShard
+  continuationCursor
+  highWatermark
+}
+
+class TenantCommand {
+  commandId
+  tenantId
+  tenantEpoch
+  factId
+  platformRevision
+  subscriptionId
+  subscriptionVersion
+  targetContext
+  targetCellId
+  targetAuthorityEpoch
+  placementEpoch
+  idempotencyKey
+}
+
+class TenantDerivedAggregate {
+  tenantId
+  sourceFactId
+  sourceRevision
+}
+
+class TenantInboxClaim {
+  consumer
+  commandId
+  outcome
+}
+
+class TenantNoEffectOutcome {
+  commandId
+  staleReason
+}
+
+class TenantSemanticOutbox {
+  eventId
+  sourceCommandId
+  deliveryState
+}
+
+PlatformScope ..|> DataScope
+TenantScope ..|> DataScope
+PlatformFact --> PlatformScope : belongs to
+PlatformFact --> PlatformAuthorityBinding : proves producer authority
+PlatformReplica --> PlatformFact : materializes exact revision
+FanoutPlan --> PlatformFact : pages subscribers for
+FanoutPlan --> TenantSubscription : reads bounded candidates
+TenantSubscription --> TenantCommand : permits admitted command
+TenantCommand --> TenantScope
+TenantCommand --> PlatformFact : immutable reference
+TenantCommand --> TenantInboxClaim : exact conditional claim
+TenantCommand --> TenantDerivedAggregate : drives idempotent transition
+TenantCommand --> TenantNoEffectOutcome : stale terminal branch
+TenantDerivedAggregate --> TenantSemanticOutbox : appends semantic fact
+
+note bottom of TenantDerivedAggregate
+  Tenant state records fact identity and revision.
+  It cannot update platform authority or another tenant.
+end note
+
+note bottom of TenantInboxClaim
+  One context-local transaction condition-creates the exact inbox claim,
+  condition-checks subscription version, tenant epoch, target context/cell,
+  authority epoch and placement epoch, applies the tenant effect and appends
+  its semantic outbox. The stale/no-effect branch
+  atomically records the same exact inbox claim plus its terminal outcome.
+  The preceding strong read is non-mutating; failed conditions roll back all.
+end note
+
+note bottom of TenantSubscription
+  The owning tenant context remains subscription authority. The planner
+  validates its worker-only index entry; Tenant Management admission checks
+  lifecycle, placement, entitlement and budget, never subscription state.
+  The target handler condition-checks the complete carried tenant and
+  placement fence as well as the subscription version.
+end note
+@enduml

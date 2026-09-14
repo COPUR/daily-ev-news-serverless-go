@@ -16,6 +16,9 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "ARTIFACT_MANIFEST.sha256"
+PROPOSAL_DIR = (
+    ROOT / "docs/aws-serverless/diagrams/proposals/pool-use-cases"
+)
 CANONICAL_REPOSITORY = "COPUR/daily-ev-news-serverless-go"
 CANONICAL_SLUG = "daily-ev-news-serverless-go"
 OBSOLETE_SLUGS = ("daily-ev-news-" "aws-serverless",)
@@ -61,7 +64,10 @@ REQUIRED_FILES = (
     "docs/adr/template.md",
     "docs/gates/README.md",
     "docs/gates/G0.md",
+    "docs/aws-serverless/diagrams/proposals/pool-use-cases/README.md",
+    "scripts/download_pinned_plantuml.py",
     "scripts/verify_rendered_diagrams.sh",
+    "scripts/verify_proposed_plantuml.sh",
     "scripts/verify_svg_change_policy.py",
 )
 
@@ -72,6 +78,31 @@ USES_RE = re.compile(r"^\s*uses:\s*[^\s@]+@([^\s#]+)", re.MULTILINE)
 PLANTUML_NAME_RE = re.compile(r"(?m)^@startuml\s+([A-Za-z][A-Za-z0-9_-]*)\s*$")
 PLANTUML_SOURCE_MARKER_RE = re.compile(r"<\?plantuml-src ([A-Za-z0-9_-]+)\?>")
 PLANTUML_VERSION_MARKER_RE = re.compile(r"<\?plantuml ([^?]+)\?>")
+PROPOSAL_FILE_RE = re.compile(
+    r"^(uc-(?:ten|pool)-\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)-"
+    r"(sequence|domain)\.puml$"
+)
+POOL_USE_CASE_SPECS = (
+    ("UC-TEN-001", "tenant-provisioning"),
+    ("UC-TEN-002", "holding-registration"),
+    ("UC-TEN-003", "policy-change"),
+    ("UC-TEN-004", "usage-accounting"),
+    ("UC-TEN-005", "lifecycle"),
+    ("UC-TEN-006", "placement-change"),
+    ("UC-TEN-007", "tenant-export"),
+    ("UC-TEN-008", "tenant-offboarding"),
+    ("UC-TEN-009", "recovery-restore"),
+    ("UC-POOL-001", "session-tenant-selection"),
+    ("UC-POOL-002", "tenant-request-admission"),
+    ("UC-POOL-003", "platform-fact-fanout"),
+    ("UC-POOL-004", "object-validation"),
+    ("UC-POOL-005", "receipt-gated-publication"),
+)
+POOL_USE_CASE_IDS = tuple(use_case_id for use_case_id, _ in POOL_USE_CASE_SPECS)
+PLANTUML_EXTERNAL_RESOURCE_RE = re.compile(
+    r"(?i)(?:\[\[|<img\s*:|\b[a-z][a-z0-9+.-]*://|"
+    r"\b(?:data|file|ftp|jar|mailto|s3):)"
+)
 UNSAFE_SVG_ELEMENTS = {
     "a",
     "animate",
@@ -266,12 +297,26 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
     sources = sorted((package_root / "diagrams").glob("*.puml"))
     renders = sorted((package_root / "diagrams/rendered").glob("*.svg"))
     package_files = [path for path in package_root.rglob("*") if path.is_file()]
-    counts = (len(package_files), len(top_level_docs), int(catalogue.is_file()), len(sources), len(renders))
-    if counts != (38, 17, 1, 10, 10):
+    proposal_sources = sorted(PROPOSAL_DIR.glob("*.puml"))
+    # One count, covering both what the package held before consolidation and
+    # the source-only proposals the use-case branch added. The two branches
+    # each asserted their own totals; consolidating them means one assertion
+    # over the consolidated package, not two that cannot both be true.
+    counts = (
+        len(package_files),
+        len(top_level_docs),
+        int(catalogue.is_file()),
+        len(sources),
+        len(renders),
+        len(proposal_sources),
+    )
+    if counts != (67, 17, 1, 10, 10, 28):
         errors.append(
             "AWS package provenance count mismatch: expected "
-            "38 total / 17 docs / 1 catalogue / 10 PlantUML / 10 SVG, got "
-            f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / {counts[4]}"
+            "67 total / 17 top-level docs / 1 frozen catalogue / 10 frozen "
+            "PlantUML / 10 frozen SVG / 28 proposals, got "
+            f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / "
+            f"{counts[4]} / {counts[5]}"
         )
 
     provenance = " ".join(
@@ -283,6 +328,8 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
         "current package to 38 files",
         "ten PlantUML",
         "ten rendered SVG",
+        "package to 59 files",
+        "twenty-eight source-only Pool use-case PlantUML",
     ):
         if marker not in provenance:
             errors.append(f"source provenance count marker missing: {marker}")
@@ -416,6 +463,161 @@ def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
             errors.append(f"stale rendered diagram source provenance: {relative(render)}")
 
 
+def validate_proposed_use_case_diagrams(
+    decoded: dict[Path, str], errors: list[str]
+) -> None:
+    """Validate source-only proposals without treating them as rendered evidence."""
+
+    catalogue_path = PROPOSAL_DIR / "README.md"
+    catalogue = decoded.get(catalogue_path, "")
+    if not PROPOSAL_DIR.is_dir():
+        errors.append("Pool use-case proposal directory is missing")
+        return
+
+    proposal_files = sorted(path for path in PROPOSAL_DIR.iterdir() if path.is_file())
+    unexpected = [
+        relative(path)
+        for path in proposal_files
+        if path.name != "README.md" and path.suffix != ".puml"
+    ]
+    for name in unexpected:
+        errors.append(f"unexpected Pool use-case proposal artifact: {name}")
+
+    rendered = sorted(PROPOSAL_DIR.rglob("*.svg"))
+    for path in rendered:
+        errors.append(f"source-only proposal SVG is forbidden: {relative(path)}")
+
+    sources = sorted(PROPOSAL_DIR.glob("*.puml"))
+    if len(sources) != 28:
+        errors.append(
+            f"expected 28 source-only Pool use-case PlantUML files, found {len(sources)}"
+        )
+
+    for marker in (
+        "Status: Proposed source-only; not G0/render evidence",
+        "all fourteen Pool multi-tenant use cases",
+    ):
+        if marker not in catalogue:
+            errors.append(f"proposal catalogue marker missing: {marker}")
+
+    linked_sources = []
+    for match in LINK_RE.finditer(catalogue):
+        target = match.group(1).strip().split(maxsplit=1)[0]
+        if target.endswith(".puml"):
+            linked_sources.append(target)
+    for source in sources:
+        if linked_sources.count(source.name) != 1:
+            errors.append(
+                "proposal catalogue must link each source exactly once: "
+                f"{source.name}"
+            )
+
+    views_by_use_case: dict[str, set[str]] = {}
+    diagram_names: set[str] = set()
+    for source in sources:
+        match = PROPOSAL_FILE_RE.fullmatch(source.name)
+        if match is None:
+            errors.append(f"invalid Pool use-case proposal filename: {relative(source)}")
+            continue
+        use_case_id = match.group(1).upper()
+        view = match.group(3)
+        views_by_use_case.setdefault(use_case_id, set()).add(view)
+
+        text = decoded.get(source, "")
+        expected_view = "Sequence" if view == "sequence" else "Domain UML"
+        for marker in (
+            "' Status: Proposed source-only; not G0/render evidence",
+            f"' Use case: {use_case_id}",
+            f"' View: {expected_view}",
+        ):
+            if marker not in text:
+                errors.append(f"proposal marker missing in {relative(source)}: {marker}")
+
+        names = PLANTUML_NAME_RE.findall(text)
+        if len(names) != 1 or text.count("@startuml") != 1:
+            errors.append(f"expected one named @startuml block: {relative(source)}")
+        elif names[0] in diagram_names:
+            errors.append(f"duplicate PlantUML diagram name: {names[0]}")
+        else:
+            diagram_names.add(names[0])
+            if not names[0].startswith("PoolUc"):
+                errors.append(
+                    f"proposal PlantUML name must start PoolUc: {relative(source)}"
+                )
+        if text.count("@enduml") != 1:
+            errors.append(f"expected one @enduml block: {relative(source)}")
+        if re.search(r"(?im)^\s*!", text):
+            errors.append(f"PlantUML directives/includes are forbidden: {relative(source)}")
+        if PLANTUML_EXTERNAL_RESOURCE_RE.search(text):
+            errors.append(
+                f"external URI/resource syntax is forbidden: {relative(source)}"
+            )
+        if view == "sequence":
+            if "autonumber" not in text or "->" not in text or "actor " not in text:
+                errors.append(
+                    f"sequence proposal lacks actor/autonumber/messages: {relative(source)}"
+                )
+        elif re.search(r"(?m)^(?:class|state|interface|enum|entity)\s", text) is None:
+            errors.append(f"domain proposal lacks UML elements: {relative(source)}")
+
+    if set(views_by_use_case) != set(POOL_USE_CASE_IDS):
+        missing = sorted(set(POOL_USE_CASE_IDS) - set(views_by_use_case))
+        extra = sorted(set(views_by_use_case) - set(POOL_USE_CASE_IDS))
+        errors.append(f"Pool use-case proposal ID mismatch: missing={missing}, extra={extra}")
+    for use_case_id in POOL_USE_CASE_IDS:
+        if views_by_use_case.get(use_case_id) != {"sequence", "domain"}:
+            errors.append(
+                f"Pool use case must have sequence and domain views: {use_case_id}"
+            )
+
+    catalogue_lines = catalogue.splitlines()
+    previous_row = -1
+    for index, (use_case_id, label) in enumerate(POOL_USE_CASE_SPECS):
+        sequence_id = f"DIA-{11 + (index * 2):03d}"
+        domain_id = f"DIA-{12 + (index * 2):03d}"
+        file_prefix = use_case_id.lower()
+        sequence_file = f"{file_prefix}-{label}-sequence.puml"
+        domain_file = f"{file_prefix}-{label}-domain.puml"
+        expected_prefix = (
+            f"| {use_case_id} | {sequence_id} "
+            f"[`{sequence_file}`]({sequence_file}) | {domain_id} "
+            f"[`{domain_file}`]({domain_file}) |"
+        )
+        matching_rows = [
+            (line_number, line)
+            for line_number, line in enumerate(catalogue_lines)
+            if line.startswith(f"| {use_case_id} |")
+        ]
+        if len(matching_rows) != 1:
+            errors.append(
+                f"proposal catalogue must have one row for {use_case_id}"
+            )
+            continue
+        row_number, row = matching_rows[0]
+        if row_number <= previous_row:
+            errors.append(
+                f"proposal catalogue use-case order is invalid at {use_case_id}"
+            )
+        previous_row = row_number
+        if not row.startswith(expected_prefix):
+            errors.append(
+                "proposal catalogue mapping mismatch for "
+                f"{use_case_id}: expected {sequence_id}/{domain_id} and exact files"
+            )
+
+    for number in range(11, 39):
+        diagram_id = f"DIA-{number:03d}"
+        if catalogue.count(diagram_id) != 1:
+            errors.append(
+                f"proposal catalogue must contain {diagram_id} exactly once"
+            )
+    for use_case_id in POOL_USE_CASE_IDS:
+        if catalogue.count(use_case_id) != 1:
+            errors.append(
+                f"proposal catalogue must contain {use_case_id} exactly once"
+            )
+
+
 def validate_svg_safety(render: Path, text: str, errors: list[str]) -> None:
     """Reject active or externally loaded content in a generated SVG."""
 
@@ -537,6 +739,7 @@ def validate_nomenclature(decoded: dict[Path, str], errors: list[str]) -> None:
         "| DATA-21 |",
         "| DATA-22 |",
         "| DATA-23 |",
+        "| ART-21 |",
         "| SEC-31 |",
         "| SEC-32 |",
         "| SEC-33 |",
@@ -719,12 +922,22 @@ def validate_workflow(decoded: dict[Path, str], errors: list[str]) -> None:
         errors.append("artifact-integrity workflow is missing")
     refs: list[str] = []
     for workflow_path in workflows:
-        workflow = decoded.get(workflow_path, "")
         name = relative(workflow_path)
-        if "pull_request_target" in workflow:
+        # Comments are stripped first: a commented-out line must not satisfy a
+        # check, and a commented-in one must not evade it.
+        active_lines = []
+        for raw_line in decoded.get(workflow_path, "").splitlines():
+            line = raw_line.split("#", 1)[0].rstrip()
+            if line.strip():
+                active_lines.append(line)
+        workflow = "\n".join(active_lines) + "\n"
+
+        if re.search(r"(?m)^\s*pull_request_target\s*:", workflow):
             errors.append(f"pull_request_target is forbidden: {name}")
-        if "permissions:\n  contents: read" not in workflow:
+        if not re.search(r"(?m)^permissions:\n  contents: read\n(?=\S)", workflow):
             errors.append(f"workflow must declare read-only contents permission: {name}")
+        if re.search(r"(?m)^\s{4,}permissions\s*:", workflow):
+            errors.append(f"job or step level permissions override is forbidden: {name}")
         if re.search(r"\bid-token:\s*write\b", workflow):
             errors.append(f"pre-G0 workflow must not request AWS OIDC token authority: {name}")
         if re.search(r"(?m)^\s+(?:contents|packages|deployments|actions|pull-requests|issues|statuses|checks):\s*write\b", workflow):
@@ -737,6 +950,20 @@ def validate_workflow(decoded: dict[Path, str], errors: list[str]) -> None:
                 errors.append(f"GitHub Action is not pinned to a commit SHA: {ref} ({name})")
         refs.extend(workflow_refs)
 
+        if workflow_path.name == "artifact-integrity.yml":
+            freeze_step = "\n".join(
+                (
+                    "      - name: Enforce pre-G0 baseline diagram freeze",
+                    "        if: github.event_name == 'pull_request' || github.event_name == 'push'",
+                    "        env:",
+                    "          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
+                    "          COMPARE_MODE: ${{ github.event_name == 'pull_request' && 'pull-request' || 'push' }}",
+                    '        run: python3 scripts/verify_svg_change_policy.py "$BASE_SHA" "$COMPARE_MODE"',
+                )
+            )
+            if freeze_step not in workflow:
+                errors.append("active pre-G0 push/PR diagram-freeze step is missing or altered")
+
     try:
         lock = json.loads((ROOT / "tools.lock.json").read_text(encoding="utf-8"))
         checkout_sha = lock["tools"]["githubActions"]["actions/checkout"]["commit"]
@@ -748,8 +975,15 @@ def validate_workflow(decoded: dict[Path, str], errors: list[str]) -> None:
         errors.append("checkout workflow pin differs from tools.lock.json")
     if not re.fullmatch(r"[0-9a-f]{64}", str(plantuml.get("sha256", ""))):
         errors.append("PlantUML lock lacks a SHA-256 digest")
-    if not str(plantuml.get("url", "")).startswith("https://github.com/plantuml/"):
-        errors.append("PlantUML lock URL is not an official HTTPS GitHub release")
+    plantuml_version = str(plantuml.get("version", ""))
+    if not re.fullmatch(r"\d+\.\d+\.\d+", plantuml_version):
+        errors.append("PlantUML lock version is not an exact numeric release")
+    expected_plantuml_url = (
+        "https://github.com/plantuml/plantuml/releases/download/"
+        f"v{plantuml_version}/plantuml-{plantuml_version}.jar"
+    )
+    if str(plantuml.get("url", "")) != expected_plantuml_url:
+        errors.append("PlantUML lock URL does not exactly match its official release")
 
 
 def main() -> int:
@@ -772,6 +1006,7 @@ def main() -> int:
     decoded = validate_text_hygiene(files, errors)
     validate_markdown_links(decoded, errors)
     validate_diagrams(decoded, errors)
+    validate_proposed_use_case_diagrams(decoded, errors)
     validate_source_provenance(decoded, errors)
     validate_nomenclature(decoded, errors)
     validate_workflow(decoded, errors)
@@ -794,6 +1029,7 @@ def main() -> int:
     print(
         "artifact verification passed: "
         f"{len(files)} files, 10 source-bound PlantUML/SVG pairs, "
+        "28 source-only Pool use-case PlantUML proposals, "
         "ADR and gate records valid, pre-G0 boundary intact, "
         "links and manifest valid"
     )

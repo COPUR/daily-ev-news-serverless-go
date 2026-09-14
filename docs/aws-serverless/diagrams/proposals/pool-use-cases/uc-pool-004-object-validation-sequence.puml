@@ -1,0 +1,111 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-004
+' View: Sequence
+' Contracts: CMD-OBJ-001, CMD-OBJ-002, RES-OBJ-001, RES-OBJ-002
+' Requirements: DATA-003, SEC-OBJ-001, TEN-003, EVT-001
+@startuml PoolUcPool004ObjectValidationSequence
+title Pool UC-004 - Quarantined object validation and claimable promotion
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor "Tenant client" as Client
+boundary "Context object-upload API" as UploadApi
+database "Upload reservation authority" as ReservationStore
+collections "S3-09 tenant-first quarantine" as Quarantine
+control "Context outbox dispatcher" as Outbox
+queue "Q-26 candidate lane" as CandidateQueue
+control "FN-WRK-20 upload reconciler" as Reconciler
+queue "Q-26 deadline lane" as DeadlineQueue
+control "GuardDuty S3 Malware Protection" as GuardDuty
+queue "Account/Region default EventBridge bus\nnative-service-only" as DefaultBus
+control "EVT-10 exact object-result rule" as Evt10
+queue "Encrypted Q-29 raw service result" as RawResult
+control "FN-WRK-25 result normalizer" as Normalizer
+queue "Q-26 service-verdict lane" as VerdictQueue
+control "FN-WRK-23 scan supervisor" as Supervisor
+database "Supervisor input inbox\nand nonterminal join state" as JoinState
+control "FN-WRK-24 trusted\ncapability broker" as Broker
+control "PER_TENANT parser sandbox" as Sandbox
+queue "Q-28 attested result lane" as AttestedQueue
+control "FN-WRK-22 promoter" as Promoter
+collections "Validated object prefix" as Validated
+boundary "Authenticated object-read adapter" as ReadApi
+
+Client -> UploadApi : reserve upload with purpose, media type, size and checksum policy
+UploadApi -> ReservationStore : persist tenant-bound random key and multipart reservation
+UploadApi --> Client : short-lived exact-part capabilities
+Client -> Quarantine : upload only leased parts for generated key
+Client -> UploadApi : complete reservation with part checksums
+UploadApi -> ReservationStore : persist completing state
+UploadApi -> Quarantine : complete exact multipart upload
+UploadApi -> ReservationStore : commit version, hash, pending_validation and CMD-OBJ-001 outbox
+Outbox -> CandidateQueue : deliver canonical candidate command
+
+Reconciler -> DeadlineQueue : CMD-OBJ-002 after conditional bounded deadline claim
+GuardDuty -> DefaultBus : native aws.guardduty object-result event
+DefaultBus -> Evt10 : exact source, detail type, account, Region,\nprotection plan and context bucket match
+Evt10 -> RawResult : exact rule ARN and source-account authorized delivery\nthrough customer-managed queue/KMS policy
+RawResult -> Normalizer : untrusted native-service event
+Normalizer -> ReservationStore : sparse lookup then strong candidate reload
+Normalizer -> VerdictQueue : normalized RES-OBJ-002 only
+CandidateQueue -> Supervisor : candidate identity, profile and deadline
+Supervisor -> JoinState : durably claim exact candidate input in nonterminal join
+par normalized service-verdict input
+  VerdictQueue -> Supervisor : exact RES-OBJ-002 service verdict
+  Supervisor -> JoinState : durably claim typed verdict and update nonterminal join
+else bounded deadline input
+  DeadlineQueue -> Supervisor : exact CMD-OBJ-002 candidate, version, hash,\nprofile, deadline and current attempt
+  Supervisor -> JoinState : durably claim typed deadline and update nonterminal join
+end
+
+alt current service-clean candidate before deadline
+  Supervisor -> Broker : request sanitized scan result by trusted candidate ID
+  Broker -> ReservationStore : reload current pending candidate
+  Broker -> Sandbox : invoke with tenant isolation and pinned object capability
+  Sandbox --> Broker : capped raw untrusted categorical proposal
+  Broker -> Broker : validate closed schema, nonce, hash and profile;\nreconstruct fixed sanitized DTO or SANDBOX_UNKNOWN
+  Broker --> Supervisor : broker-reconstructed sanitized DTO only
+  Supervisor -> Supervisor : resolve clean or non-clean from service verdict\nand fixed sanitized DTO; sign RES-OBJ-001
+else service threat, unsupported, failed or disagreeing evidence
+  Supervisor -> Supervisor : resolve fixed non-clean outcome and sign RES-OBJ-001
+else CMD-OBJ-002 deadline reaches an unresolved candidate
+  Supervisor -> Supervisor : resolve fixed unknown/non-serving outcome\nand sign RES-OBJ-001
+end
+
+Supervisor -> AttestedQueue : send every resolved clean, non-clean or unknown\nSEC-29-signed RES-OBJ-001
+AttestedQueue -> Promoter : exact attempt, hash, profile, deadline and outcome
+Promoter -> Promoter : verify SEC-29 signature and exact bindings
+alt signed clean and exact current pending attempt condition-claim succeeds
+  Promoter -> ReservationStore : condition-claim exact current candidate; recheck fence/quota
+  Promoter -> Quarantine : read exact attested version
+  Promoter -> Validated : copy to generated validated key
+  Promoter -> ReservationStore : mark opaque versioned reference claimable
+else signed non-clean or unknown and exact current pending attempt claim succeeds
+  Promoter -> ReservationStore : condition-claim exact current attempt and record rejection
+else old, late, mismatched, duplicate or already terminal
+  Promoter -> ReservationStore : conditional no-effect; retain current terminal state
+end
+
+Client -> ReadApi : authenticated capped Range request for object reference
+ReadApi -> ReservationStore : verify admission and claimable opaque reference
+ReadApi -> Validated : read exact version only
+ReadApi --> Client : safe headers and bounded bytes; no storage capability
+
+note over Quarantine,Validated
+  Quarantine is never business-readable.
+  A clean service verdict is necessary but not sufficient.
+end note
+
+note over Broker,Supervisor
+  The presigned capability and raw sandbox response never reach the
+  supervisor, logs, queues or state. Only FN-WRK-24 consumes raw output.
+end note
+
+note over Supervisor,Promoter
+  FN-WRK-23 owns only typed input claims, nonterminal join and signing.
+  It never terminal-writes a candidate. FN-WRK-22 alone condition-claims
+  the exact current attempt and either promotes it or records rejection.
+end note
+@enduml

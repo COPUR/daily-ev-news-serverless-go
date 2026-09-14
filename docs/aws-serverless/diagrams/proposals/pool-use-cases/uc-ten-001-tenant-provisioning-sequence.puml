@@ -1,0 +1,84 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-001
+' View: Sequence
+@startuml PoolUcTen001TenantProvisioningSequence
+title UC-TEN-001 - Tenant provisioning and activation
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Platform administrator" as Admin
+participant "tenant-api\nFN-API-09" as Api
+database "DATA-11\nPLATFORM#ORCH" as Orch
+database "DATA-21\nbootstrap / holding action lanes" as SafetyOutbox
+participant "FN-EVT-10/11\ndispatch / reconcile" as SafetyDispatch
+queue "Q-30\naction-specific intent lanes" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as EvidenceWriter
+database "S3-02 Object Lock\n+ DATA-20" as Evidence
+queue "Q-31\naction-specific receipt lanes" as Q31
+participant "FN-WRK-27\nbootstrap / holding continuations" as Continuation
+participant "FN-WRK-29\nmutation broker" as Broker
+database "DATA-11 AUTH\nDATA-16 / DATA-18" as ControlState
+participant "Initial holding\nregistration sources" as HoldingSources
+database "DATA-23\ntenant.provisioned lane" as FactLane
+participant "FN-EVT-15/16\nfact dispatch / reconcile" as FactDispatch
+participant "Identity, access and\nlifecycle projections" as Projections
+
+Admin -> Api : POST /v1/platform/tenants\nActorContext + idempotency + requested policy
+Api -> Api : Generate prospectiveTenantId\nand canonical request hash
+Api -> Orch : Atomic CMD-TEN-010 TenantProvisioningRequest\nwith PlatformScope
+Api -> SafetyOutbox : Same transaction: stable CMD-TEN-021 TENANT_BOOTSTRAP binding\nprospective ID, request version/hash, source/target control authority,\ninitial control-holding manifest/count/hash and expected DATA versions
+Api --> Admin : 202 Accepted + status reference
+
+SafetyOutbox -> SafetyDispatch : Stream wake or overdue query
+SafetyDispatch -> Q30 : Send stable bootstrap intent ID
+Q30 -> EvidenceWriter : At-least-once delivery on fixed lane
+EvidenceWriter -> Evidence : Create deterministic WORM object,\nthen conditionally advance DATA-20
+EvidenceWriter -> Q31 : Signed RES-TEN-002 only after evidence is durable
+Q31 -> Continuation : Fixed bootstrap receipt schema
+Continuation -> Continuation : Verify lane, signature, request version/hash\nand prospectiveTenantId
+Continuation -> Broker : Invoke immutable bootstrap alias only
+Broker -> Orch : Strong reload and condition-check request
+Broker -> ControlState : TENANT_BOOTSTRAP_TRANSITION:\ncreate same-ID account, initial membership,\nentitlement, DATA-16 reservation and first DATA-18
+Broker -> Orch : Same transaction: complete request and create\nmanifest-bound control holding records
+note right of Broker
+  This is the sole closed PlatformScope-to-TenantScope
+  transaction. It creates no business/derived data and
+  emits no tenant.provisioned fact.
+end note
+
+loop Each required initial context or derived holding
+  HoldingSources -> SafetyOutbox : Commit stable HOLDING_REGISTRATION binding for one manifest member\nwith TenantScope/lifecycle, source authority, placement and expected DATA versions
+  SafetyOutbox -> SafetyDispatch : Stream wake or overdue query
+  SafetyDispatch -> Q30 : Send fixed-lane registration intent
+  Q30 -> EvidenceWriter : Persist canonical intent
+  EvidenceWriter -> Evidence : WORM object + monotonic DATA-20 entry
+  EvidenceWriter -> Q31 : Signed RES-TEN-002
+  Q31 -> Continuation : Exact registration receipt
+  Continuation -> Broker : Invoke matching holding-registration alias
+  Broker -> ControlState : Strong reload; condition-register one member\nand advance versioned coverage checklist
+end
+
+alt Post-state count/hash is not complete
+  Broker --> HoldingSources : Registered; tenant remains non-serving
+else This transaction completes the frozen count/hash
+  Broker -> ControlState : Same transaction: provisioning -> active
+  Broker -> FactLane : Same transaction: stable EVT-TEN-011 with tenant ID\nand initial policy, membership and placement versions
+  FactLane -> FactDispatch : Stream wake or overdue fixed-fact query
+  FactDispatch -> Projections : tenant.provisioned.v1
+end
+
+note over Q31,Broker
+  Q-31 redelivery closes pre-commit crashes. Conditional
+  conflicts reload strongly and retry. A duplicate after the
+  local transaction is an idempotent no-op; there is no finalizer.
+end note
+
+note over SafetyOutbox,Q31
+  Bootstrap and holding registration use physically distinct
+  source/action tables, queues, mappings and roles. The shared
+  symbols compress the repeated fixed-lane receipt protocol only.
+end note
+
+@enduml
