@@ -32,6 +32,7 @@ project plan.
 | [Package review log](PACKAGE_REVIEW_LOG.md) | Running record of package reviews and refactors with findings, actions and open items |
 | [Tenant access implementation plan](TENANT_ACCESS_IMPLEMENTATION_PLAN.md) | Route-to-operation matrix for every current capability by target access class (tenant-member, platform reference, platform administration, bootstrap, system, public), grant register and slice sequence |
 | [Invariants and boundaries](INVARIANTS_AND_BOUNDARIES.md) | Where each business and tenancy invariant is enforced and which test proves it, and which boundaries are checked at build time versus runtime |
+| [Target API catalogue](../api/API_CATALOGUE.md) | Proposed `/v1` operation inventory with signatures, security profiles, boundaries, current-route dispositions (WP-0.1 seed), delivery alignment and the generated OpenAPI skeleton; lives under `docs/api/` until WP-1.3 creates `contracts/` |
 | [Diagram catalogue](diagrams/README.md) | Frozen pre-Pool PlantUML/SVG provenance baseline and explicit historical-view limitations; current narrative architecture controls |
 
 The existing [Go repository decision plan](../GO_AWS_SERVERLESS_REPOSITORY_PLAN.md)

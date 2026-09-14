@@ -32,6 +32,7 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Media and Document Storage architecture](docs/aws-serverless/MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md)
 - [Tenant access implementation plan](docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
 - [Invariants and boundaries](docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md)
+- [Target API catalogue](docs/api/API_CATALOGUE.md) with the generated [OpenAPI skeleton](docs/api/contracts/openapi-v1.yaml)
 - [Architecture decision records](docs/adr/README.md)
 - [Gate records](docs/gates/README.md) (G0 is not held)
 - [Naming and guardrails](docs/NAMING_AND_GUARDRAILS.md)
