@@ -31,8 +31,15 @@ var (
 	secretAssign = regexp.MustCompile(`(?i)\b(secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|token)\b\s*[:=]\s*["'][A-Za-z0-9/+=_.-]{12,}["']`)
 	// Someone's laptop. A path like this means the build is not reproducible.
 	homePath = regexp.MustCompile(`(?i)/(Users|home)/[a-z][a-z0-9._-]*/`)
-	emailish = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
-	awsKey   = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
+
+	// remoteURL matches an http(s) URL so the home-path rule can ignore its
+	// path. A remote endpoint may legitimately have a /users/ or /home/
+	// segment — an API catalogue that documents one is not naming anybody's
+	// machine. file: URLs are deliberately not matched: a file URL into a
+	// home directory is a path to one machine however it is spelled.
+	remoteURL = regexp.MustCompile(`(?i)\bhttps?://\S+`)
+	emailish  = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	awsKey    = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
 	// A forge or chat token, and a signed URL. All three are bearer material.
 	forgeToken = regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{20,})\b`)
 	signedURL  = regexp.MustCompile(`X-Amz-Signature=[0-9a-f]{16,}`)
@@ -128,6 +135,12 @@ func branchName(root string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// stripRemoteURLs blanks out http(s) URLs so a path-shaped rule sees only the
+// parts of a line that could be a filesystem path.
+func stripRemoteURLs(line string) string {
+	return remoteURL.ReplaceAllString(line, " ")
+}
+
 func scan(root string) ([]finding, error) {
 	var out []finding
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -194,7 +207,7 @@ func checkLine(file string, number int, line string) []finding {
 		add("secret-literal", "a secret-shaped name is assigned a long literal",
 			"P-20: only names, paths and configuration keys belong in source — never values.")
 	}
-	if m := homePath.FindString(line); m != "" {
+	if m := homePath.FindString(stripRemoteURLs(line)); m != "" {
 		add("absolute-home-path", "an absolute path into a developer's home directory appears here",
 			"P-32: verification runs on a clean clone. A path to one machine makes the build that person's build.")
 	}

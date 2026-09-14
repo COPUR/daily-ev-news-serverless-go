@@ -443,6 +443,35 @@ func (Service) Admit(ctx context.Context, subject string) (sk.AdmissionDecision,
 		}
 	}
 
+	// A system actor is admitted straight to a context rather than to a
+	// decision: it holds no membership, so there is no subject or membership
+	// version for a decision to carry, and the kernel mints its context from
+	// the service name alone. That path admits exactly as much as the actor
+	// path does, so the exemption has to cover it — otherwise the rule would
+	// push admission into taking a scope it is supposed to be deriving.
+	found = run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/tenantmanagement/application/service.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type SystemService struct{}
+
+func (SystemService) AdmitService(ctx context.Context, service string) (sk.TenantContext, error) {
+	return sk.TenantContext{}, nil
+}
+`,
+	})
+	for _, f := range found {
+		if f.rule == "scope-parameter" {
+			t.Fatalf("admitting a system actor must be exempt too: %+v", f)
+		}
+	}
+
 	found = run(t, map[string]string{
 		"internal/sharedkernel/k.go": "package sharedkernel\n",
 		"internal/content/application/lookup.go": `package application

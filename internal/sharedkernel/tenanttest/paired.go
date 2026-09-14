@@ -29,6 +29,14 @@ const (
 	// Cells. Placement is routing metadata, never authority.
 	CellPrimary   = "cell-01"
 	CellSecondary = "cell-02"
+
+	// Subjects. Exported because a context that consumes these fixtures has
+	// to build its own tenant-side records — a membership, an allowlist
+	// entry — for the same subject the fixture admits, and deriving that
+	// subject from Principal.Subject is only possible where a *testing.T is
+	// already in hand.
+	SubjectA = "sub-a-1042"
+	SubjectB = "sub-b-2317"
 )
 
 // AdmissionStaleness is the bound the fixtures admit under. It is minutes, not
@@ -82,8 +90,8 @@ func Paired(t testing.TB) Pair {
 		Ids:   sk.NewCountingIdGenerator("9r4t6v8x2z5b7d1f3h5j7k"),
 		Now:   now,
 	}
-	p.A = tenantFixture(t, "tenant-a", TenantARaw, "sub-a-1042", decidedAt)
-	p.B = tenantFixture(t, "tenant-b", TenantBRaw, "sub-b-2317", decidedAt)
+	p.A = tenantFixture(t, "tenant-a", TenantARaw, SubjectA, decidedAt)
+	p.B = tenantFixture(t, "tenant-b", TenantBRaw, SubjectB, decidedAt)
 
 	platformCtx, err := sk.NewSystemTenantContext(sk.ServiceReconciler, sk.PlatformScope())
 	if err != nil {
@@ -203,3 +211,15 @@ func (p Pair) Negatives() []Negative {
 func (n Negative) Build() (sk.TenantContext, error) {
 	return sk.NewTenantContext(n.Principal, n.Admission, n.At, AdmissionStaleness)
 }
+
+// TenantA and TenantB parse the canonical fixture tenant identifiers.
+//
+// They exist alongside the raw constants because most consumers want the
+// parsed identifier and have no *testing.T at the point they want it — a
+// package-level fixture record, a table entry. Parsing a constant this package
+// controls cannot fail, so the panic is unreachable and no test can be written
+// that observes it.
+func TenantA() sk.TenantId { return sk.MustParseTenantId(TenantARaw) }
+
+// TenantB is TenantA's counterpart, identical in every respect but identity.
+func TenantB() sk.TenantId { return sk.MustParseTenantId(TenantBRaw) }

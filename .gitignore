@@ -13,5 +13,13 @@ __pycache__/
 .env
 .env.*
 bootstrap
+
+# Guardrail binaries. `make` runs these with `go run`, so a built binary at the
+# repository root is an accident — and one built on a developer's machine is a
+# platform-specific file that the artifact manifest would then have to track.
+/archcheck
+/covercheck
+/repocheck
+/tracecheck
 build/
 coverage.out

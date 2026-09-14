@@ -1,0 +1,79 @@
+package application
+
+import "fmt"
+
+// Code is the stable reason admission refused. Every refusal names one, so a
+// caller can tell a malformed request from a denied one without reading prose
+// and without learning anything about the tenant it asked for.
+type Code string
+
+const (
+	CodeMisconfigured        Code = "tenantmanagement_service_misconfigured"
+	CodeInvalidCommand       Code = "tenantmanagement_invalid_command"
+	CodeUnverifiedPrincipal  Code = "tenantmanagement_unverified_principal"
+	CodeNotFound             Code = "tenantmanagement_not_found"
+	CodeScopeMismatch        Code = "tenantmanagement_scope_mismatch"
+	CodeNotAdmissible        Code = "tenantmanagement_tenant_not_admissible"
+	CodeNotAMember           Code = "tenantmanagement_not_a_member"
+	CodeWrongCell            Code = "tenantmanagement_wrong_cell"
+	CodeResidencyViolation   Code = "tenantmanagement_residency_violation"
+	CodeServiceNotAllowlised Code = "tenantmanagement_service_not_allowlisted"
+)
+
+// Error is a typed refusal carrying its cause without exposing it to a caller.
+type Error struct {
+	Code   Code
+	Detail string
+	cause  error
+}
+
+func (e *Error) Error() string {
+	if e.cause != nil {
+		return string(e.Code) + ": " + e.Detail + ": " + e.cause.Error()
+	}
+	return string(e.Code) + ": " + e.Detail
+}
+
+// Is matches on the code, so a caller tests the reason and not the wording.
+func (e *Error) Is(target error) bool {
+	other, ok := target.(*Error)
+	return ok && other.Code == e.Code
+}
+
+// Unwrap exposes the cause to errors.Is and errors.As, not to a response.
+func (e *Error) Unwrap() error { return e.cause }
+
+func newError(code Code, format string, args ...any) *Error {
+	return &Error{Code: code, Detail: fmt.Sprintf(format, args...)}
+}
+
+// Sentinels for errors.Is.
+var (
+	// ErrMissingPort rejects a service constructed without a port.
+	ErrMissingPort = &Error{Code: CodeMisconfigured}
+	// ErrMalformedRequest rejects a request with no asserted tenant, no
+	// bounded context or no nonce.
+	ErrMalformedRequest = &Error{Code: CodeInvalidCommand}
+	// ErrUnverifiedPrincipal rejects a request whose principal was never
+	// verified upstream.
+	ErrUnverifiedPrincipal = &Error{Code: CodeUnverifiedPrincipal}
+	// ErrNotFound is what a repository returns for an absent record, and what
+	// admission returns when a record it needs is absent.
+	ErrNotFound = &Error{Code: CodeNotFound}
+	// ErrScopeMismatch rejects a record that belongs to another tenant.
+	ErrScopeMismatch = &Error{Code: CodeScopeMismatch}
+	// ErrTenantNotAdmissible rejects a tenant in any lifecycle state but
+	// active.
+	ErrTenantNotAdmissible = &Error{Code: CodeNotAdmissible}
+	// ErrNotAMember rejects a subject with no live membership of the tenant.
+	ErrNotAMember = &Error{Code: CodeNotAMember}
+	// ErrWrongCell rejects a cell assertion that does not match the current
+	// placement.
+	ErrWrongCell = &Error{Code: CodeWrongCell}
+	// ErrResidencyViolation rejects a tenant placed outside its own residency
+	// eligibility.
+	ErrResidencyViolation = &Error{Code: CodeResidencyViolation}
+	// ErrServiceNotAllowlisted rejects a system service that is not
+	// allowlisted for this tenant and command family.
+	ErrServiceNotAllowlisted = &Error{Code: CodeServiceNotAllowlised}
+)

@@ -20,10 +20,26 @@ var scopeTypeNames = map[string]bool{
 	"AdmissionDecision": true,
 }
 
-// admissionResultName is the one return type that exempts a function from
+// admissionResultNames are the return types that exempt a function from
 // needing a scope parameter. Admission is where a scope comes from, so the
-// function that produces a decision cannot already hold one (P-07).
-const admissionResultName = "AdmissionDecision"
+// function that produces one cannot already hold one (P-07).
+//
+// There are two because the platform admits two kinds of principal to
+// different results. An actor is admitted to an AdmissionDecision, which the
+// kernel then turns into a context against the principal that asked. A system
+// actor holds no membership, so there is no subject and no membership version
+// for a decision to carry and nothing for the kernel to check it against; it
+// is admitted straight to a TenantContext instead. Exempting only the first
+// would force the second to take the scope it exists to derive.
+//
+// The exemption stays narrow in the way that matters: it is keyed on
+// producing one of these, and a function that produces a scope while taking
+// none is admission by definition. Everything else in the application layer
+// that holds a request context must still name its scope.
+var admissionResultNames = map[string]bool{
+	"AdmissionDecision": true,
+	"TenantContext":     true,
+}
 
 // checkScopeParameters enforces the scope-first rule in the application layer:
 // a function or port method that takes a request context must also take the
@@ -77,10 +93,10 @@ func violatesScopeRule(signature *ast.FuncType) bool {
 	if !takesContext(signature) || takesScope(signature) {
 		return false
 	}
-	return !returnsAdmissionDecision(signature)
+	return !returnsAdmissionResult(signature)
 }
 
-func returnsAdmissionDecision(signature *ast.FuncType) bool {
+func returnsAdmissionResult(signature *ast.FuncType) bool {
 	if signature == nil || signature.Results == nil {
 		return false
 	}
@@ -89,7 +105,7 @@ func returnsAdmissionDecision(signature *ast.FuncType) bool {
 		if star, ok := expr.(*ast.StarExpr); ok {
 			expr = star.X
 		}
-		if selector, ok := expr.(*ast.SelectorExpr); ok && selector.Sel.Name == admissionResultName {
+		if selector, ok := expr.(*ast.SelectorExpr); ok && admissionResultNames[selector.Sel.Name] {
 			return true
 		}
 	}
