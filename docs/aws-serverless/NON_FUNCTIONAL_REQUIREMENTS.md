@@ -255,3 +255,23 @@ package before the benchmark or drill that measures them:
   relaxed.
 - Measured results are stored as gate evidence with the threshold they were
   compared against; a threshold changed after measurement voids the evidence.
+- **A new row enters through WP-0.3.** This section governed how a value
+  changes and not how a row is added, which left the only intake path the
+  register showed by example: the MED family, which entered through WP-0.0 from
+  an upstream package document with that source updated in the same pull
+  request. A new row now follows that example explicitly — it is raised in
+  WP-0.3 with `Proposed` status, a role owner, a verification and a gate, and
+  the document that relies on the rule is updated in the same pull request.
+  NFR-CAP-009 and NFR-MNT-009 are the first two rows raised this way, both
+  because the reconciled operation contract relies on a rule that no row
+  stated. The gap in this section is itself recorded as WP-0.3 output rather
+  than left implicit.
+
+One citation defect is recorded here rather than propagated, because an
+implementer meets it on the first command. The reconciliation cites
+NFR-DAT-001 for "an expected version on every change; a strong reload before a
+command decides". NFR-DAT-001 states single authority — exactly one writer per
+scope, context and epoch — and carries no optimistic-concurrency rule. The
+obligation is right and the citation does not support it. WP-0.3 either states
+the rule in a row of its own or repoints the citation; until it does, no
+document should cite NFR-DAT-001 for optimistic concurrency.

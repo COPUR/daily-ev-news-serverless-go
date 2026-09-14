@@ -906,3 +906,64 @@ they were checking was the wrong shape.
 adapters 75.6%, each against its per-layer floor. `test/pipeline` drives the
 pipeline through the process manager, including a stage that always fails and a
 stage that fails once and recovers.
+
+## 2026-09-14 — Branch consolidation onto one shared kernel
+
+Inputs: every open branch and pull request in `COPUR/daily-ev-news-serverless-go`.
+Seven documentation branches (PRs #2, #5, #6, #7, #8, #9, #10), the
+implementation line carrying five bounded contexts with their adapters and one
+deployable (PRs #13 and #14), and the line carrying Tenant Management, the
+WP-0.4 ADRs, `tools/tracecheck` and two archcheck rules (PR #11).
+
+### What the consolidation found
+
+| # | Finding | Action |
+| --- | --- | --- |
+| C-01 | Two lines had independently built the platform on **incompatible shared kernels**. One makes `DataScope` a sealed interface with `TenantScope`/`PlatformScope` structs, an `ActorSubjectId`, and `NewTenantContext(actor, decision)`. The other makes `DataScope` an opaque struct with `TenantScope(id)`/`PlatformScope()` as constructors, a plain verified `Principal`, an allowlisted `SystemService`, `Epochs`, typed `Code` errors, `ValidateOpaqueId`, `Correlation` and `ContentHash`, and `NewTenantContext(principal, decision, now, maxStaleness)`. Neither could compile against the other. | The struct kernel is adopted. Tenant Management, `tracecheck` and the two archcheck rules are rewritten against it; the five contexts, their adapters and the deployable land unchanged. |
+| C-02 | `AdmitService` returned an `AdmissionDecision`, but the adopted kernel admits a system actor to a `TenantContext` directly — a service holds no membership, so a decision's subject and membership version would have to be invented for it, and inventing them is what would let a worker be mistaken for a member. | `AdmitService` returns a `TenantContext` built by `NewSystemTenantContext`. Its tenant checks are unchanged, and the kernel's own service allowlist must now admit it as well as this context's. |
+| C-03 | The admission decision was bound to a request nonce. The adopted kernel has no field for one and bounds reuse by dating the decision instead. | The nonce stays a request-shape requirement and the claim that it binds the decision is withdrawn. Staleness is what makes a decision short-lived, and the code says so. `AdmissionService` now takes a clock, because the thing that dates a decision has to be substitutable in a test. |
+| C-04 | `archcheck`'s `scope-parameter` rule exempted only a function returning an `AdmissionDecision`, so C-02's signature would have been pushed into taking the scope it exists to derive. | The exemption names both admission results. Failing test first. |
+| C-05 | `repocheck`'s `absolute-home-path` rule read the `/users/` segment of a documented remote endpoint as a developer's home directory, failing the build on the API catalogue. | The rule now ignores `http(s)` URL paths and still catches a home path written as a `file:` URL. Failing test first; the guardrail was narrowed to what it means, not relaxed to let the artefact pass. |
+| C-06 | `repocheck`'s branch standard did not admit the `claude/` prefix, which fails CI before it reaches any content. | Ported, with the development plan's prose on why the two coding-agent prefixes exist. Failing test first. |
+| C-07 | Four **compiled guardrail binaries** were committed at the repository root — two macOS arm64 from one line, two Linux ELF added by this consolidation's own previous commit — and the artifact manifest was tracking them as artefacts. `make` runs these with `go run`. | Removed and ignored. A machine-specific binary is not an artefact. |
+| C-08 | `scripts/verify_artifacts.py` had been merged into unparseable Python: two provenance-count blocks interleaved, an `errors.append(` never closed, and a duplicated entry in `REQUIRED_FILES`. | Repaired to one coherent provenance assertion over the measured counts; `validate_workflow` keeps both sides — this line's loop over every workflow plus the other's comment stripping, job-level permissions rule and diagram-freeze assertion. |
+| C-09 | The documentation merges resurrected nine Go files from an earlier era of `main`, redeclaring `Grant`, `GrantSet`, `inventoryEntry`, `isStdlib`, `branchRe` and `CheckBranchName` and breaking the build. | Deleted. |
+| C-10 | `IMPLEMENTATION_PROJECT_PLAN.md` carried **two WP-0.7 rows** after the merges, an older one shadowed by the current one. | The stale row is dropped and WP-0.8 takes its place in the M0 table. |
+| C-11 | ADR-0012's "Exists today" section described the kernel that lost: `sealedScope()`, `ValidateScope`, `SameScope`, `ErrInvalidTenantId`, archcheck rule names that no longer exist, a `SharedEventId` fixture that does not exist, and a `test/tenantisolation` directory that the isolation gate no longer reads from. | Rewritten against the tree that exists, including the epoch field names and the analyzer's real gap: key builders and `dynamodbav` records exist, a rule enforcing them does not, and the stores behind them are in-memory. |
+| C-12 | `docs/wp-0.0-package-consolidation` is PR #13's base but has no open pull request of its own, and its content already reached `main` through PR #3. PR #13 is stacked on an orphan. PR #12 duplicates a branch-prefix change already carried elsewhere. | Recorded here for the owner; no branch is deleted by this consolidation. |
+
+### Ported into the consolidated line
+
+ADR-0001..ADR-0015 with their index rows; the WP-0.8 client scope migration
+allocation in the roadmap and the project plan; the NFR intake-path rule and
+the NFR-DAT-001 citation defect; `tools/tracecheck` and its two Makefile
+targets; the `scope-parameter` and `context-value` archcheck rules; the
+fourteen Tenant Management aggregates and the admission use case.
+
+`TenantAccount.KernelLifecycle` projects fifteen lifecycle states onto the
+kernel's four. It is lossy on purpose and conservative in one direction only:
+each step of a suspension reads as suspended, each step of the terminal path as
+offboarding, and `LifecycleUnknown` maps to the empty lifecycle, which the
+kernel treats as inadmissible rather than as any named state. `CellId` moves
+into the Tenant Management vocabulary, because the kernel flattens placement to
+a bare string that a consuming context only compares.
+
+### Not done, and why
+
+The coverage floors on the consolidated line are 85% domain, 75% application
+and 70% adapters. The line being retired had raised its floors to 90/90, but it
+only had to carry two contexts at that bar. Raising the floor here today would
+fail `acquisition/application` at 77.3% and `acquisition/domain` at 88.4% — a
+real gap in another context's tests, not a consolidation question. The floors
+are left where they are and the gap is recorded for whoever raises them.
+
+`make tracecheck` still reports 117 unresolved BOM citations, all pre-existing.
+`make verify` runs `tracecheck-registers`, the subset that is clean, so a
+regression is caught while the backlog stays visible.
+
+### Verification
+
+`go build`, `go vet` and `go test` are clean across the module. `archcheck`,
+`repocheck`, the per-layer coverage floors, `test-tenant-isolation` and
+`tracecheck-registers` pass. Tenant Management covers 97.0% (domain) and 86.8%
+(application). `ARTIFACT_MANIFEST.sha256` is regenerated last.

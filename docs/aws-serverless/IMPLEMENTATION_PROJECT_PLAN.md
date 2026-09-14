@@ -2,7 +2,7 @@
 
 Status: Proposed plan; application scaffolding, AWS provisioning, and migration require Gate G0 approval
 
-Last reviewed: 2026-09-02
+Last reviewed: 2026-09-14
 
 ## 1. Objective and outcome
 
@@ -53,7 +53,16 @@ resources alone are not multi-tenant readiness.
 | WP-0.5 Compute/TCO benchmark | Node baseline vs Go Arm/x86 Lambda and Fargate for the read-only pilot | WP-0.2 | Reproducible latency/cold-start/cost/package/ops report |
 | WP-0.6 First-context decision | EPDK/read projection or another low-risk context selected with owner and rollback | WP-0.1–0.5 | Go/no-go record and Gate G0 |
 | WP-0.7 Current architecture views | Review DIA-011..038 source-only Pool use-case proposals, then using WP-0.4's approved renderer-container ADR create approved post-Pool/safety source+render views without rewriting the frozen provenance baseline | WP-0.4 | Proposal syntax/catalogue/no-SVG gate passes before ADR; promoted account/trust, event/safety, security/object-sandbox, DDD, use-case and CI views match normative narratives; source/render/link/security checks and architecture review pass in M0 and remain automated before G1 |
-| WP-0.7 Current architecture views | Using WP-0.4's approved renderer-container ADR, create new post-Pool/safety source+render views without rewriting the frozen provenance baseline | WP-0.4 | Current account/trust, event/safety, security/object-sandbox, DDD and CI views match normative narratives; source/render/link/security checks and architecture review pass in M0 and remain automated before G1 |
+| WP-0.8 Client scope migration (`Proposed`) | For every endpoint the reconciled operation inventory moves from `baseline` to a named read grant — 46 of 129 by the count the open reconciliation carries — three artefacts each: the grant itself, the identity-provider client-scope change, and an IDOR fixture. It is a decision and a configuration change, not a configuration edit | WP-0.4 identity ADR (serverless ADR-0006), because the grant model follows the token model; the frozen operation inventory on `main` for the endpoint list | G0 accepts the grant per endpoint, the client-scope change and the identity-provider configuration decision. **G3 accepts the measurement**: the named reads answer under their grants against a live tenant with paired Tenant A / Tenant B / Platform fixtures that fail when the grant is removed. NFR-SEC-001, NFR-TEN-001, NFR-TEN-004 |
+
+WP-0.8 is the one M0 package whose proof arrives at a later gate, and that is
+deliberate: it changes the identity-provider client configuration and the SPA
+token request, both settled by the identity ADR, so it has to be decided before
+any grant is spelled into the contract — while the only honest proof that a
+grant works is a live tenant read at G3. It is the only open item in the
+contract reconciliation that blocks a gate. The endpoint list is not final until
+one operation inventory exists on `main`; until then the scope is the rule, not
+the count.
 
 Before benchmarking, approvers record numeric pass/fail values for p95/p99
 latency, cold-start tail, error rate, package size, monthly fixed/variable cost,

@@ -32,21 +32,21 @@ sections, and a row in the index below.
 
 | ADR | Decision | Status | Needed by | Record |
 | --- | --- | --- | --- | --- |
-| 0001 | Workload evidence and compute choice (Node, Lambda ZIP, Fargate) | Not yet recorded | G0 | WP-0.4 |
-| 0002 | Bounded-context extraction order and data ownership | Not yet recorded | G0, M8 order | WP-0.4 |
-| 0003 | DynamoDB keys, indexes, consistency, retention, restore per context | Not yet recorded | WP-2.1 | WP-0.4 |
-| 0004 | Integration event envelope, outbox/inbox, ordering, replay, schema policy | Not yet recorded | WP-2.2 | WP-0.4 |
-| 0005 | S3 classification, lifecycle, deletion, audit retention | Not yet recorded | WP-2.1 | WP-0.4 |
-| 0006 | Regional REST API/WAF, authentication/authorization, passkeys, data classification; identity-provider and token-binding continuity with the current SPA | Not yet recorded | WP-2.5 | WP-0.4 |
-| 0007 | Model-provider routing, DLP, quality, fallback, budgets | Not yet recorded | WP-5.4 | WP-0.4 |
-| 0008 | CI identity, artifact signing/provenance, environments, canary, rollback | Not yet recorded | WP-1.4, WP-2.8 | WP-0.4 |
-| 0009 | Network/VPC/egress and external-source compliance | Not yet recorded | WP-3.1 | WP-0.4 |
-| 0010 | One-active-writer R0A plus production R0B (ORG-11, backup, safety receipts, SEC-33) | Not yet recorded | WP-2.7 | WP-0.4 |
-| 0011 | Runtime lifecycle replacement before `provided.al2023` retirement | Not yet recorded | WP-1.1 | WP-0.4 |
-| 0012 | Pool isolation: identity/membership, `DataScope`, keys/GSIs/S3/cache, epochs, admission/fairness, telemetry, platform separation | Not yet recorded | WP-1.2, WP-2.1 | WP-0.4 |
-| 0013 | Tenant lifecycle, offboarding/erasure, restore, cell sizing, pool-to-cell/silo placement | Not yet recorded | WP-2.5A | WP-0.4 |
-| 0014 | HTTP safety handoff and receipt lifecycle (DATA-21, SafetyLaneId Q-30/31) | Not yet recorded | WP-2.2 | WP-0.4 |
-| 0015 | EventBridge delivery: SEC-34 keys, exact-rule policies, durable Q-32 | Not yet recorded | WP-2.3 | WP-0.4 |
+| 0001 | Workload evidence and compute choice (Node, Lambda ZIP, Fargate) | Proposed | G0 | [ADR-0001](ADR-0001-workload-evidence-and-compute-choice.md) |
+| 0002 | Bounded-context extraction order and data ownership | Proposed | G0, M8 order | [ADR-0002](ADR-0002-bounded-context-extraction-order-and-data-ownership.md) |
+| 0003 | DynamoDB keys, indexes, consistency, retention, restore per context | Proposed | WP-2.1 | [ADR-0003](ADR-0003-dynamodb-keys-indexes-consistency-and-retention.md) |
+| 0004 | Integration event envelope, outbox/inbox, ordering, replay, schema policy | Proposed | WP-2.2 | [ADR-0004](ADR-0004-integration-event-envelope-outbox-and-inbox.md) |
+| 0005 | S3 classification, lifecycle, deletion, audit retention | Proposed | WP-2.1 | [ADR-0005](ADR-0005-s3-classification-lifecycle-and-audit-retention.md) |
+| 0006 | Regional REST API/WAF, authentication/authorization, passkeys, data classification; identity-provider and token-binding continuity with the current SPA | Proposed | WP-2.5 | [ADR-0006](ADR-0006-edge-identity-authorization-and-token-binding.md) |
+| 0007 | Model-provider routing, DLP, quality, fallback, budgets | Proposed | WP-5.4 | [ADR-0007](ADR-0007-model-provider-routing-dlp-and-budgets.md) |
+| 0008 | CI identity, artifact signing/provenance, environments, canary, rollback | Proposed | WP-1.4, WP-2.8 | [ADR-0008](ADR-0008-ci-identity-artifact-provenance-and-promotion.md) |
+| 0009 | Network/VPC/egress and external-source compliance | Proposed | WP-3.1 | [ADR-0009](ADR-0009-network-egress-and-external-source-compliance.md) |
+| 0010 | One-active-writer R0A plus production R0B (ORG-11, backup, safety receipts, SEC-33) | Proposed | WP-2.7 | [ADR-0010](ADR-0010-one-active-writer-and-recovery-safety-evidence.md) |
+| 0011 | Runtime lifecycle replacement before `provided.al2023` retirement | Proposed | WP-1.1 | [ADR-0011](ADR-0011-runtime-lifecycle-replacement.md) |
+| 0012 | Pool isolation: identity/membership, `DataScope`, keys/GSIs/S3/cache, epochs, admission/fairness, telemetry, platform separation | Proposed | WP-1.2, WP-2.1 | [ADR-0012](ADR-0012-pool-isolation.md) |
+| 0013 | Tenant lifecycle, offboarding/erasure, restore, cell sizing, pool-to-cell/silo placement | Proposed | WP-2.5A | [ADR-0013](ADR-0013-tenant-lifecycle-offboarding-and-placement.md) |
+| 0014 | HTTP safety handoff and receipt lifecycle (DATA-21, SafetyLaneId Q-30/31) | Proposed | WP-2.2 | [ADR-0014](ADR-0014-http-safety-handoff-and-receipt-lifecycle.md) |
+| 0015 | EventBridge delivery: SEC-34 keys, exact-rule policies, durable Q-32 | Proposed | WP-2.3 | [ADR-0015](ADR-0015-eventbridge-delivery.md) |
 | 0016 | Tenant storage credential policy | Proposed | WP-7A.0 (reviewed at WP-0.4) | [ADR-0016](ADR-0016-tenant-storage-credential-policy.md) |
 | 0017 | Tenant-owned storage validation and read path | Proposed | WP-7A.0 (reviewed at WP-0.4) | [ADR-0017](ADR-0017-tenant-owned-storage-validation-and-read-path.md) |
 | 0018 | S3-compatible provider allowlist and probe minimums | Proposed | WP-7A.1 in production | [ADR-0018](ADR-0018-s3-compatible-provider-allowlist.md) |

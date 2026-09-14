@@ -44,6 +44,12 @@ in the scaffold ADR.
    IaC function, execution role and requirement IDs (P-13); FN-API-16 records
    this one. No further deployable is created until its owning work package
    creates it the same way.
+   **Amended 2026-09-14** to add `tools/tracecheck`, which resolves every cited
+   BOM, NFR and requirement identifier against its register, and the Tenant
+   Management context — the aggregates and admission use case that implement
+   ADR-0012 and ADR-0013. Tenant Management has no deployable: admission is
+   consumed in-process by the contexts that need a scope, so nothing here
+   creates one.
 4. **Status of the code.** Everything built under the exception is Proposed
    code with no authority. It is candidate G1 evidence and is not evidence
    that G0 or G1 passed. The Node.js/MongoDB platform remains the sole

@@ -110,11 +110,17 @@ evidence).
   `tools/repocheck`: the only long-lived branch is `main` (`master` and
   `develop` are not used in this repository); allowed prefixes are `feature/`,
   `bugfix/`, `hotfix/`, `release/`, `chore/`, `docs/`, `refactor/`, `test/`,
-  `codex/` and `dependabot/`, plus the repository-specific `infra/`,
+  `codex/`, `claude/` and `dependabot/`, plus the repository-specific `infra/`,
   `contract/`, `ci/` and `adr/`. Slugs are lowercase segments with digits and
   the separators `.`, `_`, `-` and `/`; start the slug with the bounded-context
   shorthand from the naming guardrails where one applies. Example:
   `feature/acquisition-source-policy-aggregate`.
+  `codex/` and `claude/` are the two coding-agent prefixes and exist for the
+  same reason: a branch opened by an agent session is named by its harness
+  before any work is chosen, so the slug carries no bounded-context shorthand
+  and the prefix is what identifies the origin. Everything else about the
+  standard applies to them unchanged — same slug grammar, same one-branch
+  one-pull-request rule, same review.
 - Commit subjects use the same type prefix already in the repository history
   (`docs:`, `ci:`); imperative mood; body states the requirement IDs touched.
   Pull requests are squash-merged so `main` carries one commit per reviewed
