@@ -771,3 +771,66 @@ or workflow file was touched.
    because reader traffic and token spend are unbounded by nature.
 8. Reconcile the Media subdomain role across documents if Supporting was
    ever intended; §4.1 says Core and the skills now follow it.
+## 2026-09-10 — AWS Well-Architected and SaaS tenancy skills
+
+Input: the owner's request for a skillset covering the AWS Well-Architected
+approach and multi-tenant SaaS application architecture, with three
+references — a peer-reviewed systematic mapping study of multi-tenancy in
+cloud-native architecture, a vendor SaaS multi-tenancy guide, and the AWS
+Control Tower controls reference. Rule applied: the same one as the previous
+skills pass — external material's *thinking* is carried over, its mechanics
+are superseded by the Pool baseline where they disagree, and the difference
+is written down rather than silently dropped.
+
+### Findings
+
+| # | Finding | Action |
+| --- | --- | --- |
+| J-1 | The package claims Well-Architected alignment in `SOLUTION_ARCHITECTURE.md` §11 as one line per pillar, and has no procedure for testing those claims. A generic review of a platform with 102 NFRs, 32 principles and ten gates produces advice, not evidence | Added `ev-aws-well-architected`: the review's job is to find where a design fails a target this project already committed to, and to give every finding an ID, a severity and a gate. A finding an owner cannot accept, reject or schedule is not a finding |
+| J-2 | Nothing in the package maps its components to landing-zone controls. The BOM names SCPs (ORG-08) and an AWS Config recorder (SEC-16) but nothing says which controls a Control Tower landing zone would apply to the services actually in the design | Added `references/landing-zone-controls.md`: the behaviour model (preventive by policy, detective by Config rule, proactive by CloudFormation hook) and guidance model (mandatory, strongly recommended, elective), plus the 81 proactive controls that touch BOM components, grouped by component |
+| J-3 | **Five real conflicts between AWS controls and this repository's own rules**, the sharpest being `CT.APIGATEWAY.PR.2` (X-Ray tracing on a REST stage) against the outright X-Ray SDK ban in `tools/archcheck` and the dependency inventory. Others: Lambda-in-VPC, a one-year CloudWatch retention floor against per-class retention, S3 Object Lock (right for the ORG-11 safety lane, wrong for quarantine), API Gateway cache encryption | Each recorded with what it requires, what this platform says, and the resolution needed. All five need an ADR that either adopts the control or records it as not enabled with the compensating evidence; deciding at deployment time, silently, is the outcome to avoid |
+| J-4 | Proactive controls are CloudFormation hooks, so a non-compliant resource is never created. A design that assumes it can be fixed after deployment cannot be | Stated as the reason to read the controls at design time, pre-G0, rather than at G1 |
+| J-5 | No skill covered how an isolation model is *chosen*. `POOL_MULTI_TENANT_ARCHITECTURE.md` is the decision and the principles are the rules, but neither teaches the reasoning, so every proposal to share or split something was argued by quotation | Added `ev-saas-tenancy-models`: the isolation ladder from shared hardware to a key prefix, silo/pool/bridge with what each buys and costs, the measured triggers that would revisit the decision, and the five-step way to argue a tenancy proposal |
+| J-6 | The academic study supplies vocabulary the package lacked names for: **hard versus soft multi-tenancy** (this platform is hard — tenants are unrelated publishers and a departing user is a threat), **stateless isolation** (isolation re-derived per request, never held in process state), and the **lodger** or tenant-of-a-tenant problem | All three carried into the skill. The lodger case is flagged as unmodelled and ADR-shaped: the tell is a proposal adding a "parent tenant" or "organisation" field, and a second scope level touches every port and the sealed `DataScope` |
+| J-7 | The vendor guide's mechanics conflict with the baseline in seven places — client-assigned tenant IDs, isolation by a `tenant_id` column and query filter, a platform/system tenant for shared data, namespace-as-boundary, per-tenant cost from resource tags, and the framing of multi-tenancy as cheap versus single-tenancy as secure | A supersession table names each one and what this platform does instead, so an agent reading that material corrects it on sight |
+
+### Verification performed
+
+Each skill was exercised on one realistic prompt by a subagent that had it,
+against a baseline subagent working from a copy of the repository with both
+new skills removed. Graded mechanically with explicit required-group and
+any-alternative semantics: **with-skill 16/16, baseline 14/16**.
+
+Fourteen of the sixteen assertions are non-discriminating — the package
+documents are thorough enough that a capable agent finds most of this by
+reading, which is the same result the previous skills pass recorded. The two
+that discriminate are exactly what the skills add: a landing-zone control
+identifier (not present anywhere in the repository) and the discipline of
+stating what a review did not cover. Both baseline misses were checked by
+hand against the output rather than trusted to the regex.
+
+The measurable difference is cost and consistency: 125,365 versus 160,630
+tokens (−22%) and 301 s versus 328 s (−8%) mean per task. The consistency
+number is the more interesting one — with-skill token use across two
+unrelated tasks varied by 93 tokens against the baseline's 4,040, because the
+skill does not depend on the agent choosing to search well.
+
+`python3 scripts/verify_artifacts.py` passes after `--write-manifest`; the
+rendered SVGs and the frozen current-platform snapshots are byte-unchanged;
+no Go, tool or workflow file was touched.
+
+### Not done in this pass and why
+
+| # | Item | Reason | Owner action |
+| --- | --- | --- | --- |
+| N-19 | ADRs for the five control conflicts (J-3) | Each is an owner decision about what this landing zone will enable, and identifiers are allocated from `main` immediately before the pull request that carries them | One ADR per conflict, or one covering the control-set choice |
+| N-20 | A control-objective-to-NFR mapping table in the package itself | The skill can point at the join; making it normative is a package document change with its own review | Decide at G0 whether the landing-zone control set is package material |
+| N-21 | The lodger / tenant-of-a-tenant bounded-context decision | Unmodelled by design; a second scope level touches every port | ADR before any code, if resale enters the roadmap |
+
+### Open items for the owners
+
+13. Decide the five control conflicts in J-3. The X-Ray one is the most
+    urgent because it is a strongly-recommended control against an outright
+    ban, and the two positions cannot both survive into G1.
+14. Decide whether the landing-zone control set is a package document or
+    stays skill material (N-20).

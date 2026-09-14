@@ -63,7 +63,7 @@ authority.
 
 ## Skills
 
-Ten project skills under `.claude/skills/` carry these rules into every
+Twelve project skills under `.claude/skills/` carry these rules into every
 Claude Code session. Seven are technical and governance skills:
 `ev-architecture-principles` (P-01..P-32 applied to
 design and review), `ev-scope-first-go` (Go-on-Lambda and scope-first coding
@@ -84,6 +84,13 @@ derived, classified and validated before code exists) and
 `ev-multi-agent-ownership` (how several agents or sessions divide work along
 context boundaries without colliding on the shared kernel, contracts,
 identifier allocation or the manifest).
+
+Two carry the cloud and SaaS reasoning those choices sit inside:
+`ev-aws-well-architected` (how a design is reviewed against this package's
+own NFRs, SLOs and gates rather than generic best practice, and which
+landing-zone controls will later accept or reject the infrastructure) and
+`ev-saas-tenancy-models` (how an isolation model is chosen, defended and
+revisited, and where external SaaS material is superseded here).
 
 They point at the authoritative documents rather than restating
 them; a rule change is made in the document first and the skill second.
