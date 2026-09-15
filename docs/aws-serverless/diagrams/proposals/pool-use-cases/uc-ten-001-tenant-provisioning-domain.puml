@@ -1,0 +1,175 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-001
+' View: Domain UML
+@startuml PoolUcTen001TenantProvisioningDomain
+title UC-TEN-001 - Tenant provisioning domain and state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+entity "TenantProvisioningRequest" as ProvisioningRequest {
+  prospectiveTenantId : TenantId
+  requestHash : SHA256
+  requestVersion : Version
+  sourceControlPlaneAuthorityEpoch : Epoch
+  requiredHoldingCount : Integer
+  requiredHoldingHash : SHA256
+  scope : PlatformScope
+}
+
+interface "SafetyRecoveryIntent" as SafetyIntent {
+  stableIntentId : IntentId
+  safetyLaneId : SafetyLaneId
+  signedBindingDigest : SHA256
+}
+
+entity "TenantBootstrapSafetyIntent" as BootstrapIntent {
+  intentClass : TENANT_BOOTSTRAP
+  prospectiveTenantId : TenantId
+  provisioningRequestVersion : Version
+  provisioningRequestHash : SHA256
+  sourceControlPlaneId : ControlPlaneId
+  sourceControlPlaneAuthorityEpoch : Epoch
+  targetControlPlaneId : ControlPlaneId
+  targetRecoverySafetyAuthorityEpoch : Epoch
+  initialControlHoldingManifestHash : SHA256
+  requiredHoldingCount : Integer
+  requiredHoldingHash : SHA256
+  expectedDataVersions : VersionTuple
+}
+
+entity "InitialHoldingRegistrationSafetyIntent" as HoldingIntent {
+  intentClass : HOLDING_REGISTRATION
+  tenantId : TenantId
+  lifecycleEpoch : Epoch
+  tenantEpoch : Epoch
+  sourceContextAuthorityEpoch : Epoch
+  expectedPlacement : CellEpochTuple
+  holdingManifestMemberHash : SHA256
+  expectedDataVersions : VersionTuple
+}
+
+entity "SafetyReceipt" as SafetyReceipt {
+  resultType : RES-TEN-002
+  intentClass : TENANT_BOOTSTRAP | HOLDING_REGISTRATION
+  safetyLaneId : SafetyLaneId
+  signedIntentBindingDigest : SHA256
+  evidenceObjectVersion : S3Version
+  data20Revision : Revision
+  attestation : SEC-32
+}
+
+entity "TenantAccount" as TenantAccount {
+  tenantId : TenantId
+  lifecycleState : TenantLifecycleState
+  tenantEpoch : Epoch
+  placementEpoch : Epoch
+  scope : TenantScope
+}
+
+entity "TenantIdReservation\nprotected DATA-16" as IdReservation {
+  tenantId : TenantId
+  neverReuse : Boolean
+  receiptReference : SafetyReceiptId
+}
+
+entity "TenantDataHolding" as Holding {
+  holdingId : HoldingId
+  participant : ParticipantId
+  location : LocationId
+  purpose : HoldingPurpose
+  registrationVersion : Version
+}
+
+entity "HoldingCoverageChecklist" as Checklist {
+  manifestHash : SHA256
+  expectedCount : Integer
+  registeredCount : Integer
+  revision : Version
+}
+
+entity "TenantSecurityRecoveryJournal" as SecurityJournal {
+  tenantId : TenantId
+  sequence : Long
+  transitionHash : SHA256
+}
+
+entity "TenantSemanticFact" as ProvisionedFact {
+  eventId : EventId
+  type : tenant.provisioned.v1
+  tenantId : TenantId
+  initialPolicyVersion : Version
+  initialMembershipVersion : Version
+  initialPlacementVersion : Version
+  aggregateVersion : Version
+}
+
+BootstrapIntent ..|> SafetyIntent
+HoldingIntent ..|> SafetyIntent
+ProvisioningRequest "1" --> "1" BootstrapIntent : requests bootstrap evidence
+BootstrapIntent "1" --> "1" SafetyReceipt : exact signed result
+SafetyReceipt "1" --> "0..1" IdReservation : matching bootstrap receipt permits creation
+ProvisioningRequest "1" --> "1" TenantAccount : same prospective ID
+TenantAccount "1" --> "1" IdReservation : same creation transaction; independent ledger
+TenantAccount "1" --> "many" Holding : independently retained aggregate references
+TenantAccount "1" *-- "1" Checklist
+TenantAccount "1" --> "many" SecurityJournal : sequence-conditioned
+Checklist "1" --> "many" HoldingIntent : one receipt per member
+HoldingIntent "1" --> "1" SafetyReceipt : exact signed result
+SafetyReceipt "1" --> "0..1" Holding : matching registration receipt permits member
+TenantAccount "1" --> "0..1" ProvisionedFact : only on activation
+
+enum "ProvisioningRequestState" as RequestState {
+  prospective_id_pending
+  id_receipt_pending
+  tenant_committed
+}
+
+enum "TenantProvisioningState" as AccountState {
+  provisioning
+  holding_receipt_pending
+  active
+}
+
+ProvisioningRequest .. RequestState
+TenantAccount .. AccountState
+
+note right of RequestState
+  prospective_id_pending -> id_receipt_pending occurs only with
+  the source request + DATA-21 commit. The bootstrap receipt permits
+  id_receipt_pending -> tenant_committed; retries do not advance twice.
+end note
+
+note right of AccountState
+  provisioning -> holding_receipt_pending follows the bootstrap
+  transaction. Each receipt registers one member without leaving
+  holding_receipt_pending; only exact final count/hash permits active.
+end note
+
+note bottom of ProvisioningRequest
+  The bootstrap transaction is the only mixed-scope exception.
+  Every created TenantScope control item binds the same
+  prospective ID, request version/hash and durable receipt.
+end note
+
+note bottom of IdReservation
+  The append-only never-reuse authority is independently retained DATA-16,
+  not a TenantAccount child and never inside tenant deletion authority.
+  Only the exact SEC-32 TENANT_BOOTSTRAP receipt permits its creation.
+end note
+
+note bottom of SafetyReceipt
+  SEC-32 signs the complete discriminated bootstrap or holding binding.
+  The source recomputes the typed binding digest and exact lane before
+  either broker alias can mutate local state.
+end note
+
+note bottom of Checklist
+  No business copy or serving route is enabled until every
+  initial holding is independently receipted and registered.
+  The last successful registration atomically activates the
+  tenant and writes EVT-TEN-011 to its pre-registered DATA-23 lane.
+end note
+
+@enduml

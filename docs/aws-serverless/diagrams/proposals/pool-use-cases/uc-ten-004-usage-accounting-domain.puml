@@ -1,0 +1,123 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-004
+' View: Domain UML
+@startuml PoolUcTen004UsageAccountingDomain
+title UC-TEN-004 - Usage accounting domain and state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+interface "TenantUsagePort" as UsagePort {
+  reserve(command)
+  settle(command)
+}
+
+entity "TenantAccessDecision" as AccessDecision {
+  tenantId : TenantId
+  principalId : PrincipalId
+  capability : Capability
+  membershipVersion : Version
+  grantVersion : Version
+  tenantEpoch : Epoch
+  targetContext : BoundedContext
+  targetCellId : CellId
+  contextAuthorityEpoch : Epoch
+  placementEpoch : Epoch
+  entitlementPolicyVersion : Version
+  recoveryAuthEpoch : Epoch
+  issuedAt : Instant
+  expiresAt : Instant
+  nonce : Nonce
+}
+
+entity "TenantUsageReservation" as Reservation {
+  reservationId : ReservationId
+  tenantId : TenantId
+  capability : Capability
+  window : UsageWindow
+  reservedAmount : Quantity
+  settledAmount : Quantity
+  expiresAt : Instant
+  version : Version
+}
+
+entity "UsageSettlementCommand" as SettlementCommand {
+  commandType : CMD-TEN-006
+  commandId : CommandId
+  tenantScope : TenantScope
+  systemPrincipal : ServiceId
+  reservationId : ReservationId
+  actualUsage : Quantity
+  idempotencyKey : IdempotencyKey
+}
+
+entity "UsageInboxClaim" as InboxClaim {
+  tenantId : TenantId
+  requestId : RequestId
+  requestHash : SHA256
+}
+
+entity "UsageOutboxFact" as OutboxFact {
+  eventId : EventId
+  type : tenant.usage.reservation.changed.v1
+  tenantId : TenantId
+  reservationId : ReservationId
+  reservationVersion : Version
+}
+
+class "TenantAdmissionApplication" as AdmissionApplication {
+  verifyAuthoritativeInputs()
+  createBoundDecision()
+}
+
+class "TenantUsageReconciler" as Reconciler {
+  expireOverdue()
+  reconcileSettlementGap()
+}
+
+UsagePort --> AdmissionApplication
+AdmissionApplication --> AccessDecision : creates after authoritative read
+UsagePort --> Reservation : commands
+UsagePort --> SettlementCommand : parses trusted settlement envelope
+SettlementCommand --> Reservation : tenant must equal TenantScope
+Reservation *-- InboxClaim : atomic idempotency
+Reservation *-- OutboxFact : atomic state fact
+Reconciler --> Reservation : bounded overdue query
+
+enum "UsageReservationState" as ReservationState {
+  requested
+  reserved
+  settled
+  expired
+  rejected
+}
+
+Reservation .. ReservationState
+
+note right of ReservationState
+  Admission and quota success permit requested -> reserved; denial
+  yields rejected. CMD-TEN-006 permits reserved -> settled, while
+  deadline reconciliation permits reserved -> expired. Conditional
+  conflicts cannot overwrite a terminal state.
+end note
+
+note right of AccessDecision
+  The decision is short-lived and bound to the exact request,
+  principal, tenant, grants, versions, epochs and nonce.
+  It is not inferred from a caller-supplied tenant ID.
+end note
+
+note bottom of Reservation
+  DATA-12 owns reservation, inbox and co-located outbox atomically.
+  Repeated reserve/settle commands are semantic no-ops when their
+  stable identity and hash match; conflicting reuse is rejected.
+  ReservationId alone grants no scope or settlement authority.
+end note
+
+note bottom of OutboxFact
+  EVT-TEN-007 is operational usage evidence. It supports audit,
+  allocation and reconciliation but never authorizes billing.
+end note
+
+@enduml

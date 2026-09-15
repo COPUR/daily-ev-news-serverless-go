@@ -1,0 +1,114 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-007
+' View: Domain UML
+@startuml PoolUcTen007TenantExportDomain
+title UC-TEN-007 - Tenant export domain and evidence state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+entity "TenantExportRun" as ExportRun {
+  exportRunId : ExportRunId
+  tenantId : TenantId
+  requestHash : SHA256
+  lifecycleEpoch : Epoch
+  frozenSetHash : SHA256
+  expectedParticipantCount : Integer
+  state : ExportRunState
+}
+
+entity "FrozenExportParticipant" as Participant {
+  participantId : ParticipantId
+  holdingId : HoldingId
+  runtime : RuntimeId
+  contractVersion : Version
+  leafId : CommandId
+}
+
+entity "TenantDataHolding" as Holding {
+  holdingId : HoldingId
+  location : LocationId
+  purpose : HoldingPurpose
+  authorityPhase : AuthorityPhase
+  disposition : HoldingDisposition
+}
+
+entity "ParticipantExportManifest" as ParticipantManifest {
+  manifestId : ManifestId
+  objectReference : ImmutableReference
+  itemCount : Long
+  byteCount : Long
+  contentHash : SHA256
+}
+
+entity "ExportAcknowledgementClaim" as AckClaim {
+  resultEvent : EVT-TEN-012
+  stableResultId : EventId
+  tenantId : TenantId
+  exportRunId : ExportRunId
+  holdingId : HoldingId
+  participantId : ParticipantId
+  participantKind : ParticipantKind
+  runtime : RuntimeId
+  contractVersion : Version
+  immutableManifestId : ManifestId
+  itemCount : Long
+  byteCount : Long
+  evidenceHash : SHA256
+  claimedAt : Timestamp
+}
+
+entity "AggregateExportManifest" as AggregateManifest {
+  manifestId : ManifestId
+  participantCount : Integer
+  orderedManifestHash : SHA256
+  completedAt : Timestamp
+}
+
+entity "TenantExportCompletedFact" as ExportFact {
+  eventType : EVT-TEN-008
+  tenantId : TenantId
+  exportRunId : ExportRunId
+  aggregateVersion : Version
+}
+
+enum "ExportRunState" as ExportRunState {
+  requested
+  frozen
+  dispatching
+  collecting
+  complete
+  rejected
+}
+
+ExportRun "1" *-- "many" Participant : frozen by CMD-TEN-008
+Participant "many" --> "1" Holding : registered source
+Participant "1" --> "1" ParticipantManifest : produced by CMD-TEN-011
+ParticipantManifest "1" --> "1" AckClaim : unique evidence claim
+ExportRun "1" *-- "many" AckClaim : count/hash coverage
+ExportRun "1" --> "0..1" AggregateManifest : only when complete
+ExportRun "1" --> "0..1" ExportFact : same completion transaction
+ExportRun --> ExportRunState : current state
+
+note bottom of ExportRun
+  The aggregate is export-only and immutable after freezing.
+  Creation/freeze and exactly one frozen-manifest DATA-22 fan-out
+  control commit atomically; a crash cannot strand accepted work.
+  No state transition reaches erasure, cleanup, tombstone, tenant
+  lifecycle mutation, or TenantOffboardingRun completion.
+end note
+
+note bottom of Participant
+  Physical queue ARN fixes participant, runtime, schema, and the
+  export-only worker identity. The command body cannot select a
+  deletion-capable role; repeated delivery reuses the stable leaf ID.
+end note
+
+note bottom of ExportRunState
+  The successful order is requested, frozen, dispatching, collecting,
+  then complete. Authorization, holding, participant, or evidence
+  conflicts terminate as rejected; no state enters an erasure flow.
+end note
+
+@enduml

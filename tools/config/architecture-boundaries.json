@@ -1,22 +1,190 @@
 {
+  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. The rule forbidding internal/workflowops from importing internal/*/adapters/outbound was removed in ADR-0027: its stated intent was that a process manager never reads a FOREIGN repository, which the cross-context rule already enforces, while as written it also forbade Workflow Operations from persisting its own runs. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. The layers table below is read by tools/archcheck, not merely described by it: editing it changes what the analyzer allows.",
   "schemaVersion": 1,
-  "description": "Named cross-package import prohibitions with reasons, checked by archcheck on top of the layer table in development plan section 2.2. A '*' path segment matches one directory name. Add a rule in the pull request that introduces the boundary it protects; every rule names the principle or ADR behind it. Ported from the current platform's architecture-boundaries.json and boundary-checklist.json.",
+  "module": "github.com/COPUR/daily-ev-news-serverless-go",
+  "layers": {
+    "domain": {
+      "pattern": "internal/*/domain",
+      "mayImport": [
+        "sharedkernel",
+        "domain"
+      ],
+      "reason": "P-12: dependencies point inward. A domain that knows about a transport or an SDK cannot be reasoned about, tested offline, or moved."
+    },
+    "application": {
+      "pattern": "internal/*/application",
+      "mayImport": [
+        "sharedkernel",
+        "domain",
+        "application"
+      ],
+      "reason": "P-11, P-12: use cases orchestrate their own domain through ports they declare. A transport or an SDK here would make the port fictional."
+    },
+    "adapters/inbound": {
+      "pattern": "internal/*/adapters/inbound",
+      "mayImport": [
+        "sharedkernel",
+        "platform",
+        "domain",
+        "application",
+        "contracts",
+        "self"
+      ],
+      "reason": "An inbound adapter translates a transport into a use-case call. It may speak the contract vocabulary, and it may not bind an outbound adapter: that would skip the use case, and with it the scope, the invariants and the audit."
+    },
+    "adapters/outbound": {
+      "pattern": "internal/*/adapters/outbound",
+      "mayImport": [
+        "sharedkernel",
+        "platform",
+        "domain",
+        "application",
+        "contracts",
+        "self"
+      ],
+      "reason": "An outbound adapter implements a port the application declared. It owns the keys, the records and the wire shapes, which is why it alone may speak both the domain and the contract vocabulary."
+    },
+    "cmd": {
+      "pattern": "cmd/*",
+      "mayImport": [
+        "sharedkernel",
+        "platform",
+        "application",
+        "adapters/inbound",
+        "adapters/outbound",
+        "contracts"
+      ],
+      "reason": "P-13: the composition root is the only place a port and its implementation meet, and the only package that knows both. It holds no business behaviour, so it never imports a domain."
+    },
+    "contracts": {
+      "pattern": "contracts/*",
+      "mayImport": [
+        "sharedkernel"
+      ],
+      "reason": "P-14: a transport contract is what two contexts agree on without sharing a model. It uses primitive and contract types so that neither side's domain leaks into the other's."
+    },
+    "sharedkernel": {
+      "pattern": "internal/sharedkernel",
+      "mayImport": [
+        "sharedkernel"
+      ],
+      "reason": "The shared kernel is what every context may depend on, so it may depend on nothing but itself and the standard library. A kernel that imported a context would make that context universal."
+    },
+    "platform": {
+      "pattern": "internal/platform",
+      "mayImport": [
+        "sharedkernel",
+        "platform"
+      ],
+      "reason": "P-12: platform holds reusable technical adapters. One that imported a business context would carry that context into every other."
+    },
+    "tools": {
+      "pattern": "tools/*",
+      "mayImport": [
+        "*"
+      ],
+      "reason": "The repository's own guardrails. They read the tree rather than participate in it, so the table does not constrain them."
+    },
+    "test": {
+      "pattern": "test/*",
+      "mayImport": [
+        "*"
+      ],
+      "reason": "The integration-test position wires real adapters to real use cases, which is exactly what no shipped package may do. It lives outside internal/ so that permission is visible."
+    },
+    "root": {
+      "pattern": ".",
+      "mayImport": [
+        "*"
+      ],
+      "reason": "The module root holds no package that participates in the layering."
+    }
+  },
   "forbiddenImports": [
     {
-      "fromPrefix": "internal/workflowops/",
-      "toPrefix": "internal/*/adapters/outbound/",
-      "reason": "Workflow Operations is a process manager; it coordinates through commands and never reads a foreign repository (P-11, DDD-004)."
+      "fromPrefix": "internal/*/domain",
+      "toPrefix": "internal/platform",
+      "reason": "P-12, archcheck domain-imports: platform is infrastructure. A domain that reaches it has stopped being a model of the business."
     },
     {
-      "fromPrefix": "internal/*/adapters/inbound/",
-      "toPrefix": "internal/*/adapters/outbound/",
-      "reason": "Inbound adapters call application ports; they never bind a repository or provider adapter directly (boundary checklist: routes must not import repositories)."
+      "fromPrefix": "internal/*/application",
+      "toPrefix": "internal/*/adapters",
+      "reason": "P-12: a port that names its own implementation is not a port. The composition root is the only place the two meet."
     },
     {
-      "fromPrefix": "internal/*/",
-      "toPrefix": "internal/platform/modelgateway/providers/",
+      "fromPrefix": "internal/*/adapters/inbound",
+      "toPrefix": "internal/*/adapters/outbound",
+      "reason": "DDD-004: an inbound adapter that binds an outbound one has skipped the use case, and with it the scope, the invariants and the audit."
+    },
+    {
+      "fromPrefix": "internal/*/adapters/outbound",
+      "toPrefix": "internal/*/adapters/inbound",
+      "reason": "DDD-004, the same defect mirrored: two sibling adapters that import each other are one adapter with two entry points. A port either side needs belongs in application, where both may depend on it without depending on one another."
+    },
+    {
+      "fromPrefix": "cmd",
+      "toPrefix": "internal/*/domain",
+      "reason": "P-13: a composition root that touches a domain type is making a decision. Decisions live in aggregates."
+    },
+    {
+      "fromPrefix": "internal/*",
+      "toPrefix": "internal/platform/modelgateway/providers",
       "reason": "Model providers are reached only through the governed model-gateway port; no context calls a provider strategy directly (P-23, AI-001..006)."
     }
   ],
+  "forbiddenPackageNames": {
+    "names": [
+      "utils",
+      "helpers",
+      "common",
+      "models",
+      "services",
+      "misc",
+      "shared",
+      "base",
+      "lib"
+    ],
+    "reason": "P-12: ownerless code has no contract. Every one of these becomes a place where anything may depend on anything."
+  },
+  "forbiddenDependencies": [
+    {
+      "prefix": "github.com/aws/aws-sdk-go/",
+      "reason": "P-24: AWS SDK v1 is out of support and pulls a larger binary. v2 only."
+    },
+    {
+      "prefix": "github.com/aws/aws-xray-sdk-go",
+      "reason": "P-25: tracing is configured, not instrumented by an SDK in application code."
+    },
+    {
+      "prefix": "github.com/jinzhu/gorm",
+      "reason": "P-16: access patterns before tables. An ORM hides the key, which is where tenancy is enforced."
+    }
+  ],
+  "tenantSentinels": {
+    "literals": [
+      "global",
+      "public",
+      "TENANT#platform",
+      "default-tenant"
+    ],
+    "idPrefix": "tnt_",
+    "exemptSuffixes": [
+      "_test.go"
+    ],
+    "exemptPackages": [
+      "internal/sharedkernel/tenanttest"
+    ],
+    "reason": "P-06: there is no sentinel, default or fabricated platform tenant. A hard-coded tenant id in shipped code is either a back door or a test that escaped."
+  },
+  "domainPurity": {
+    "forbiddenStructTags": [
+      "json",
+      "dynamodbav",
+      "xml",
+      "bson",
+      "yaml"
+    ],
+    "reason": "P-12, P-14: a serialization tag on a domain type couples the model to a wire or a table. Records and DTOs are separate types with explicit mappers and golden tests."
+  },
   "allowedImportCycles": []
 }

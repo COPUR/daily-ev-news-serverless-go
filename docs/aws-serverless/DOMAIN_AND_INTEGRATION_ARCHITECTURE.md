@@ -171,10 +171,31 @@ source remains tenant-scoped.
 
 ### Article
 
+Two different state axes exist and both are real. The first is what the
+acquisition and processing pipeline did to the raw item; the second is what an
+editor decided about the article. Confusing them is how a "state" becomes
+ambiguous, so they are named separately (ADR-0022).
+
+Pipeline progress, carried by `AcquisitionRun` and `RawItemReceipt` in
+Acquisition and by the processing steps in Content:
+
 ```text
 accepted → normalized → enriched → deduped → review_needed → approved
                   ↘ rejected                 ↘ rejected
 ```
+
+Editorial decision, carried by the `Article` aggregate itself:
+
+```text
+DRAFT → UNDER_REVIEW → APPROVED → PUBLISHED → ARCHIVED
+   ↖ reject ──┘            ↖ withdraw ─┘
+```
+
+`ARCHIVED` is terminal, every self-transition is absent so a repeated command
+is refused rather than absorbed, and an approval binds an exact revision and
+its content hash: withdrawal and a new revision both discard it. The
+transition table is the specification and is tested over all twenty-five
+ordered pairs.
 
 Reprocessing creates a new revision or explicit supersession. It does not mutate
 already approved evidence invisibly.
@@ -513,6 +534,16 @@ and auditing actor, target and reason; the path value alone grants nothing.
 
 Facts are past tense and owned by the context whose transaction made them true.
 The initial catalogue is deliberately small; internal step details remain local.
+Content's nine `content.article.*.v1` domain events are local in exactly that
+sense: they commit with the state they announce and are not published to other
+contexts. EVT-CNT-001 and EVT-CNT-002 remain the only facts Content exports
+(ADR-0022). Acquisition's thirteen domain events are local in the same sense,
+and exports only EVT-ACQ-001 and EVT-ACQ-002 (ADR-0023). Duplicate resolution's
+eight are local and it exports only EVT-DED-001; in particular a model's merge
+proposal is never published, because a suggestion another service consumes is a
+decision (ADR-0024). Newsletter exports only EVT-NWS-001: who approved an issue
+and when is the tenant's own record, and a context consuming it would make an
+editorial judgement its own dependency (ADR-0025).
 
 | Contract ID | Fact | Owner | Typical consumers | Ordering key |
 | --- | --- | --- | --- | --- |
@@ -520,18 +551,18 @@ The initial catalogue is deliberately small; internal step details remain local.
 | EVT-ACQ-002 | `acquisition.run.completed.v1` | Acquisition | Workflow, operations projection | run ID |
 | EVT-CNT-001 | `article.normalized.v1` | Content | Dedup, read model | article ID |
 | EVT-CNT-002 | `article.review.state.changed.v1` | Content | Publishing/Newsletter projections | article ID |
-| EVT-DED-001 | `dedup.run.completed.v1` | Duplicate resolution | Content, Workflow | run ID |
+| EVT-DED-001 | `dedup.run.completed.v1` | Duplicate resolution | Content, Workflow | run ID. Carries counts and the threshold the pass decided under, not membership: a consumer needing the membership reads the clusters the run recorded (ADR-0024) |
 | EVT-PUB-001 | `publication.approved.v1` | Publishing | FN-EVT-12 `publication-command-router`, audit | Closed event carries immutable TenantId, channel, publisherConnectionId, publicationId, approvalId/version, contentHash and stable event ID; router derives the per-connection FIFO group without a table read. Q-10 consumer reloads DATA-04 and condition-matches every field before state change |
 | EVT-PUB-002 | `publication.delivery.resolved.v1` | Publishing | Workflow, read model, audit | delivery ID |
-| EVT-NWS-001 | `newsletter.version.created.v1` | Newsletter | Workflow/read model | newsletter ID |
+| EVT-NWS-001 | `newsletter.version.created.v1` | Newsletter | Workflow/read model | newsletter ID. Carries the version number, its content hash, its item count and whether a model produced it, never the body (ADR-0025) |
 | EVT-CPO-001 | `cpo.tariff.snapshot.accepted.v1` | CPO intelligence | platform CPO fan-out planner/read model/editorial | operator ID |
 | EVT-CPO-002 | `cpo.price.change.reviewed.v1` | CPO intelligence | tenant read-model/in-app alert and editorial projections | review ID |
 | EVT-CPO-003 | `cpo.watch.changed.v1` | CPO intelligence | tenant read model/audit | watch ID |
 | EVT-CPO-004 | `cpo.watch.removed.v1` | CPO intelligence | tenant read model/audit | watch ID |
 | EVT-CPO-005 | `cpo.station.snapshot.accepted.v1` | CPO intelligence | platform CPO fan-out planner/read model | station ID |
-| EVT-CAT-001 | `catalog.import.activated.v1` | Product catalog | read model/audit | import ID |
-| EVT-WFL-001 | `pipeline.run.progressed.v1` | Workflow operations | progress/read model | run ID |
-| EVT-WFL-002 | `pipeline.run.terminated.v1` | Workflow operations | operations/read model | run ID |
+| EVT-CAT-001 | `catalog.import.activated.v1` | Product catalog | read model/audit | import ID. Carries counts and the version replaced, never the products, and distinguishes a rollback from a promotion (ADR-0028). It is the only fact this context exports; a per-product change fact is deliberately not in the catalogue |
+| EVT-WFL-001 | `pipeline.run.progressed.v1` | Workflow operations | progress/read model | run ID. Names both the stage left and the stage reached, so a consumer can tell a retry from an advance (ADR-0027) |
+| EVT-WFL-002 | `pipeline.run.terminated.v1` | Workflow operations | operations/read model | run ID. Distinguishes completed, failed and abandoned: a run someone stopped on purpose is not an incident (ADR-0027) |
 | EVT-TEN-001 | `tenant.membership.changed.v1` | Tenant Management | identity/access projections, audit | tenant ID + subject ID |
 | EVT-TEN-002 | `tenant.suspending.v1` | Tenant Management | access/routing projections and audit | Semantic fact emitted from FN-WRK-29's protected transition through the metadata-only Tenant Management semantic outbox; it never enters Q-16 or commands FN-WRK-13A. Internal work uses CMD-TEN-022 |
 | EVT-TEN-003 | `tenant.context.fenced.v1` | Named mutating business context in Go or the still-authoritative legacy runtime | tenant lifecycle controller, audit | tenant ID + context + authority runtime/contract version; payload binds fence tenant epoch and context authority epoch |

@@ -1,0 +1,112 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-002
+' View: Domain UML
+@startuml PoolUcTen002HoldingRegistrationDomain
+title UC-TEN-002 - Holding registration domain and state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+interface "HoldingRegistrationPort" as RegistrationPort {
+  register(command)
+}
+
+entity "HoldingRegistrationRequest" as Request {
+  requestId : RequestId
+  tenantId : TenantId
+  expectedTenantEpoch : Epoch
+  expectedLifecycleState : State
+  requestHash : SHA256
+}
+
+entity "TenantDataHolding" as Holding {
+  holdingId : HoldingId
+  tenantId : TenantId
+  participantId : ParticipantId
+  runtimeVersion : Version
+  location : LocationId
+  purpose : HoldingPurpose
+  authorityPhase : AuthorityPhase
+  retentionDisposition : RetentionPolicy
+}
+
+entity "SafetyRecoveryIntent" as SafetyIntent {
+  class : HOLDING_REGISTRATION
+  safetyLaneId : SafetyLaneId
+  stableIntentId : IntentId
+  expectedVersions : VersionSet
+}
+
+entity "SafetyReceipt" as Receipt {
+  receiptId : SafetyReceiptId
+  objectVersion : S3Version
+  data20Revision : Revision
+  signature : SEC32Attestation
+}
+
+entity "TenantSecurityRecoveryJournal" as Journal {
+  tenantId : TenantId
+  sequence : Long
+  holdingDeltaHash : SHA256
+}
+
+entity "TenantSemanticFact" as HoldingFact {
+  eventId : EventId
+  type : tenant.data-holding.changed.v1
+  tenantId : TenantId
+  holdingId : HoldingId
+  participantId : ParticipantId
+  location : LocationId
+  purpose : HoldingPurpose
+  authorityPhase : AuthorityPhase
+  disposition : HoldingDisposition
+  holdingVersion : Version
+}
+
+entity "TenantDataCopyOrLane" as DataCopy {
+  targetId : TargetId
+  state : Disabled | Active | Closing
+}
+
+RegistrationPort --> Request : validates and persists
+Request "1" --> "1" SafetyIntent
+SafetyIntent "1" --> "1" Receipt : off-account evidence
+Receipt "1" --> "1" Holding : permits exact registration
+Holding "1" --> "many" Journal : append-only changes
+Holding "1" --> "many" HoldingFact : closed facts
+Holding "1" --> "0..many" DataCopy : inventory covers every copy
+
+enum "HoldingRegistrationState" as RegistrationState {
+  requested
+  receipt_pending
+  registered
+  conflict
+  rejected
+  retained
+  closing
+  closed
+}
+
+Holding .. RegistrationState
+
+note right of RegistrationState
+  requested -> receipt_pending requires the request + DATA-21 commit.
+  Only the exact receipt and broker transaction permit registered;
+  mismatches yield conflict/rejected. Offboarding moves registered
+  evidence to closing, and only absence or retention closes it.
+end note
+
+note right of Holding
+  Identity, participant, location, purpose, runtime and epochs
+  are immutable registration authority. They are never inferred
+  from a key, event body, object tag or client-selected route.
+end note
+
+note bottom of DataCopy
+  The holding must be registered before the first write or copy.
+  Pending and retained lane evidence participates in export,
+  recovery and offboarding until independently closed.
+end note
+
+@enduml

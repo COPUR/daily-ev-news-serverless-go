@@ -1,0 +1,50 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-POOL-002
+' View: Sequence
+' Requirements: TEN-001, TEN-002, TEN-003, TEN-004, TEN-005, TEN-006
+@startuml PoolUcPool002TenantRequestAdmissionSequence
+title Pool UC-002 - Tenant request admission, routing, and scoped commit
+autonumber
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor "Tenant user or M2M client" as Client
+boundary "Regional API and JWT adapter" as Edge
+control "TenantContext adapter" as ContextAdapter
+control "tenant-admission-api" as Admission
+database "DATA-11\naccount, policy, placement" as TenantControl
+database "DATA-12\nusage reservation" as Usage
+boundary "Owning context API" as ContextApi
+control "Tenant-scoped repository port" as Repository
+database "Context DynamoDB\naggregate, inbox, outbox" as ContextTable
+
+Client -> Edge : business request with tenant-bound token
+Edge -> Edge : verify issuer, audience, signature, token class and expiry
+Edge -> ContextAdapter : verified claims plus request metadata
+ContextAdapter -> Admission : authorize subject, operation and candidate tenant
+Admission -> TenantControl : one bounded current account, actor membership/grant or M2M policy,\nentitlement, lifecycle, recovery and placement read
+TenantControl --> Admission : principal/membership/grant/auth versions, target context, cell,\ntenant/authority/placement/entitlement/recovery epochs and policy
+
+alt request is current, placed here and entitled
+  Admission -> Usage : conditionally reserve budget with idempotency key
+  Usage --> Admission : reservation ID
+  Admission --> ContextAdapter : nonce-bound complete TenantAccessDecision plus reservation
+  ContextAdapter -> ContextApi : immutable TenantContext carrying principal, membership/grant,\ntarget context and tenant/authority/placement/entitlement/recovery epochs
+  ContextApi -> ContextApi : condition-check complete decision and current local scope fences
+  ContextApi -> Repository : load and save with TenantScope
+  Repository -> ContextTable : tenant-prefixed aggregate, inbox and outbox transaction
+  ContextTable --> ContextApi : committed result and stable event ID
+  ContextApi -> Admission : settle reservation from committed evidence
+  Admission -> Usage : idempotent settlement plus local EVT-TEN-007 outbox
+  ContextApi --> Client : scoped response
+else forged scope, stale epoch, suspended tenant, wrong cell or exhausted budget
+  Admission --> ContextAdapter : deny fail closed
+  ContextAdapter --> Client : rejected before repository access
+end
+
+note over ContextAdapter,Repository
+  Path, body, header and queue tenant IDs are untrusted.
+  Only verified authority constructs TenantContext.
+end note
+@enduml

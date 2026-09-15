@@ -1,0 +1,38 @@
+{
+  "eventId": "evt_0000000000000001",
+  "eventType": "raw.item.accepted.v1",
+  "schemaVersion": 1,
+  "scope": {
+    "kind": "tenant",
+    "tenantId": "tnt_01J8ZQ5X6M2N4P8R9S0T1V2W3X",
+    "tenantEpoch": 1
+  },
+  "authority": {
+    "context": "acquisition",
+    "epoch": 1
+  },
+  "routing": {
+    "producerCellId": "cell-01"
+  },
+  "aggregateType": "RawItemReceipt",
+  "aggregateId": "raw_0000000000000001",
+  "aggregateVersion": 1,
+  "occurredAt": "2026-09-07T12:00:00Z",
+  "producer": "acquisition",
+  "correlationId": "cor_0000000000000001",
+  "causation": {
+    "kind": "command",
+    "id": "cmd_0000000000000001"
+  },
+  "idempotencyKey": "raw_0000000000000001",
+  "dataClassification": "internal",
+  "payload": {
+    "rawItemId": "raw_0000000000000001",
+    "runId": "run_0000000000000001",
+    "sourcePolicyId": "src_0000000000000001",
+    "sourceItemId": "item-1",
+    "contentHash": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "objectClass": "raw",
+    "fetchedAt": "2026-09-07T11:59:00Z"
+  }
+}

@@ -1,0 +1,556 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A guardrail that has never been shown to fire is a comment. These build a
+// small module with each violation in it and assert that archcheck finds it.
+
+const testModule = "example.com/fixture"
+
+func loadRealRules(t *testing.T) rules {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "config", "architecture-boundaries.json"))
+	if err != nil {
+		t.Fatalf("reading the real rules: %v", err)
+	}
+	var cfg rules
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parsing the real rules: %v", err)
+	}
+	cfg.Module = testModule
+	return cfg
+}
+
+// fixture writes files into a temporary module root and returns it.
+func fixture(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+
+	cfg := loadRealRules(t)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal rules: %v", err)
+	}
+	write(t, filepath.Join(root, "tools", "config", "architecture-boundaries.json"), string(raw))
+	write(t, filepath.Join(root, "go.mod"), "module "+testModule+"\n\ngo 1.24\n")
+
+	for name, body := range files {
+		write(t, filepath.Join(root, filepath.FromSlash(name)), body)
+	}
+	return root
+}
+
+// writeRules replaces the fixture module's rule file, so a test can prove a
+// rule change reaches the analyzer.
+func writeRules(t *testing.T, root string, cfg rules) {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal rules: %v", err)
+	}
+	write(t, filepath.Join(root, "tools", "config", "architecture-boundaries.json"), string(raw))
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func run(t *testing.T, files map[string]string) []finding {
+	t.Helper()
+	root := fixture(t, files)
+	cfg := loadRealRules(t)
+	found, err := check(root, cfg)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	return found
+}
+
+func assertRule(t *testing.T, found []finding, rule string) {
+	t.Helper()
+	for _, f := range found {
+		if f.rule == rule {
+			if f.reason == "" {
+				t.Errorf("rule %q fired with no reason; the reason is what the reviewer reads", rule)
+			}
+			return
+		}
+	}
+	t.Fatalf("rule %q did not fire; findings were %v", rule, summarise(found))
+}
+
+func summarise(found []finding) []string {
+	out := make([]string, 0, len(found))
+	for _, f := range found {
+		out = append(out, f.rule+" @ "+f.file)
+	}
+	return out
+}
+
+func TestCleanModuleProducesNoFindings(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/scope.go":        "package sharedkernel\n\ntype DataScope struct{}\n",
+		"internal/news/domain/article.go":       "package domain\n\nimport sk \"" + testModule + "/internal/sharedkernel\"\n\ntype Article struct{ scope sk.DataScope }\n",
+		"internal/news/application/service.go":  "package application\n\nimport \"" + testModule + "/internal/news/domain\"\n\ntype Service struct{ a domain.Article }\n",
+		"internal/news/adapters/outbound/db.go": "package outbound\n\nimport \"" + testModule + "/internal/news/application\"\n\ntype Repo struct{ s application.Service }\n",
+		"cmd/news-api/main.go":                  "package main\n\nimport \"" + testModule + "/internal/news/adapters/outbound\"\n\nfunc main() { _ = outbound.Repo{} }\n",
+	})
+	if len(found) != 0 {
+		t.Fatalf("a clean module produced findings: %v", summarise(found))
+	}
+}
+
+func TestDomainMayNotImportInfrastructureOrThirdParties(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/platform/aws/client.go": "package aws\n",
+		"internal/news/domain/article.go": "package domain\n\nimport (\n\t_ \"" + testModule + "/internal/platform/aws\"\n\t_ \"github.com/aws/aws-sdk-go-v2/service/dynamodb\"\n)\n",
+	})
+	assertRule(t, found, "boundary")
+	assertRule(t, found, "third-party-in-core")
+}
+
+func TestDomainTypesMayNotCarrySerializationTags(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/domain/article.go": "package domain\n\ntype Article struct {\n\tId string `json:\"id\" dynamodbav:\"id\"`\n}\n",
+	})
+	assertRule(t, found, "domain-tags")
+}
+
+func TestApplicationMayNotImportAnAdapter(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go": "package outbound\n",
+		"internal/news/application/service.go":  "package application\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+func TestInboundMayNotBindOutbound(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go":     "package outbound\n",
+		"internal/news/adapters/inbound/handler.go": "package inbound\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+func TestCompositionRootMayNotImportADomain(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/domain/article.go": "package domain\n",
+		"cmd/news-api/main.go":            "package main\n\nimport _ \"" + testModule + "/internal/news/domain\"\n\nfunc main() {}\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+func TestOneContextMayNotImportAnother(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/media/domain/asset.go":       "package domain\n",
+		"internal/news/application/service.go": "package application\n\nimport _ \"" + testModule + "/internal/media/domain\"\n",
+	})
+	assertRule(t, found, "cross-context")
+}
+
+func TestOwnerlessPackageNamesAreRefused(t *testing.T) {
+	for _, name := range []string{"utils", "helpers", "common", "models", "services", "shared"} {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{
+				"internal/news/domain/" + name + ".go": "package " + name + "\n",
+			})
+			assertRule(t, found, "package-name")
+		})
+	}
+}
+
+func TestUnknownLayerPositionsAreRefused(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/infrastructure/db.go": "package infrastructure\n",
+	})
+	assertRule(t, found, "layer-position")
+}
+
+// P-06: a tenant sentinel or a hard-coded tenant id in shipped code is either a
+// back door or a test that escaped.
+func TestTenantSentinelsAndHardCodedIdsAreRefused(t *testing.T) {
+	cases := map[string]string{
+		"global sentinel":   "package application\n\nconst scope = \"global\"\n",
+		"public sentinel":   "package application\n\nconst scope = \"public\"\n",
+		"platform sentinel": "package application\n\nconst partition = \"TENANT#platform\"\n",
+		"hard-coded id":     "package application\n\nconst tenant = \"tnt_3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{"internal/news/application/service.go": body})
+			assertRule(t, found, "tenant-sentinel")
+		})
+	}
+}
+
+// Tests and the fixtures package legitimately name tenants.
+func TestTenantLiteralsAreAllowedInTestsAndFixtures(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/application/service_test.go":  "package application\n\nconst tenant = \"tnt_3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+		"internal/sharedkernel/tenanttest/paired.go": "package tenanttest\n\nconst TenantARaw = \"tnt_3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+	})
+	for _, f := range found {
+		if f.rule == "tenant-sentinel" {
+			t.Errorf("tenant-sentinel fired in %s, where naming a tenant is the point", f.file)
+		}
+	}
+}
+
+func TestForbiddenDependenciesAreRefused(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go": "package outbound\n\nimport _ \"github.com/aws/aws-sdk-go/aws/session\"\n",
+	})
+	assertRule(t, found, "forbidden-dependency")
+	for _, f := range found {
+		if f.rule == "forbidden-dependency" && !strings.Contains(f.reason, "v1") {
+			t.Errorf("the reason does not say why v1 is refused: %q", f.reason)
+		}
+	}
+}
+
+// Nothing shipped may depend on the integration-test position.
+func TestShippedCodeMayNotImportTheTestPosition(t *testing.T) {
+	found := run(t, map[string]string{
+		"test/editorial/helpers.go":            "package editorial\n",
+		"internal/news/application/service.go": "package application\n\nimport _ \"" + testModule + "/test/editorial\"\n",
+	})
+	assertRule(t, found, "layer")
+}
+
+// The layers table in the config is the specification, not a description of
+// one. These prove that editing it changes what the analyzer allows, which is
+// the difference between a rule and a comment.
+func TestTheLayerTableIsTheSpecification(t *testing.T) {
+	t.Run("every position the classifier can return has a rule", func(t *testing.T) {
+		cfg := loadRealRules(t)
+		for _, dir := range []string{
+			"internal/sharedkernel", "internal/platform", "internal/news/domain",
+			"internal/news/application", "internal/news/adapters/inbound",
+			"internal/news/adapters/outbound", "cmd/news-api", "tools/archcheck",
+			"test/editorial", "contracts/events", ".",
+		} {
+			layer, _, ok := layerOf(dir)
+			if !ok {
+				t.Fatalf("%s is not a recognised position", dir)
+			}
+			if _, has := cfg.Layers[layer]; !has {
+				t.Errorf("position %q (from %s) has no entry in the layers table", layer, dir)
+			}
+		}
+	})
+
+	t.Run("a position with no rule is refused rather than left unrestricted", func(t *testing.T) {
+		root := fixture(t, map[string]string{
+			"internal/news/domain/a.go": "package domain\n\nimport _ \"" + testModule + "/internal/sharedkernel\"\n",
+		})
+		cfg := loadRealRules(t)
+		delete(cfg.Layers, "domain")
+		writeRules(t, root, cfg)
+		found, err := check(root, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRule(t, found, "layer")
+	})
+
+	t.Run("narrowing the table narrows what is allowed", func(t *testing.T) {
+		files := map[string]string{
+			"internal/news/application/a.go": "package application\n\nimport _ \"" + testModule + "/internal/news/domain\"\n",
+			"internal/news/domain/d.go":      "package domain\n",
+		}
+		cfg := loadRealRules(t)
+
+		// As shipped, an application may import its own domain.
+		root := fixture(t, files)
+		found, err := check(root, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range found {
+			if f.rule == "layer" {
+				t.Fatalf("the shipped table refused a legal import: %s", f.detail)
+			}
+		}
+
+		// Remove that permission and the same import is refused.
+		narrowed := cfg.Layers["application"]
+		narrowed.MayImport = []string{"sharedkernel"}
+		cfg.Layers["application"] = narrowed
+		found, err = check(root, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRule(t, found, "layer")
+	})
+}
+
+// The analyzer must scan when the root is given as ".", which is how the
+// Makefile and CI invoke it.
+//
+// This test exists because it did not, and nothing noticed. The dot-directory
+// skip that keeps the analyzer out of .git and .claude also matched the root
+// entry itself, so the walk stopped before it started and every run reported a
+// clean tree over zero files. Every other test here passes an absolute
+// temporary directory, which is exactly why none of them caught it: a guardrail
+// is only proven by the invocation that is actually used.
+func TestTheAnalyzerScansWhenTheRootIsADot(t *testing.T) {
+	root := fixture(t, map[string]string{
+		"internal/news/adapters/outbound/db.go": "package outbound\n",
+		"internal/news/application/service.go":  "package application\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+		// A dot-directory inside the tree must still be skipped.
+		".claude/worktrees/copy/internal/news/domain/x.go": "package domain\n\nimport _ \"" + testModule + "/internal/platform\"\n",
+	})
+	// The rules are loaded before changing directory, because loadRealRules
+	// reads the repository's own config by a path relative to this package.
+	cfg := loadRealRules(t)
+	t.Chdir(root)
+
+	found, err := check(".", cfg)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) == 0 {
+		t.Fatal("the analyzer reported a clean tree from \".\"; it scanned nothing")
+	}
+	assertRule(t, found, "boundary")
+	for _, f := range found {
+		if strings.HasPrefix(f.file, ".claude/") {
+			t.Errorf("the analyzer walked into a dot-directory: %s", f.file)
+		}
+	}
+}
+
+// An outbound adapter binding an inbound one is the same defect as the reverse,
+// so the rule exists in both directions.
+func TestOutboundMayNotBindInbound(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/inbound/handler.go": "package inbound\n",
+		"internal/news/adapters/outbound/db.go":     "package outbound\n\nimport _ \"" + testModule + "/internal/news/adapters/inbound\"\n",
+	})
+	assertRule(t, found, "boundary")
+}
+
+// A context's own outbound adapter is not foreign to it. This is the positive
+// half of TestOneContextMayNotImportAnother, and it exists because a rule that
+// forbade the pair outright once stopped a process manager from persisting its
+// own runs (ADR-0027).
+func TestAContextMayImportItsOwnOutboundAdapter(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/outbound/db.go":      "package outbound\n",
+		"internal/news/adapters/outbound/db_test.go": "package outbound_test\n\nimport _ \"" + testModule + "/internal/news/adapters/outbound\"\n",
+	})
+	if len(found) != 0 {
+		t.Fatalf("a context importing its own outbound adapter was refused: %v", summarise(found))
+	}
+}
+
+// The scope-first rule: an application function that serves a request says
+// which scope it serves it in. These prove it fires, and — just as important —
+// prove the shapes that must not fire do not.
+func TestScopeParameterRuleFires(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/application/service.go": `package application
+
+import "context"
+
+type Service struct{}
+
+func (Service) Read(ctx context.Context, id string) error { return nil }
+`,
+	})
+	assertRule(t, found, "scope-parameter")
+}
+
+func TestScopeParameterRuleFiresOnAPortMethod(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/application/ports.go": `package application
+
+import "context"
+
+type Repository interface {
+	Load(ctx context.Context, id string) error
+}
+`,
+	})
+	assertRule(t, found, "scope-parameter")
+}
+
+func TestScopeParameterRuleIsQuietWhenTheScopeIsThere(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/content/application/service.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type Service struct{}
+
+func (Service) Read(ctx context.Context, scope sk.DataScope, id string) error { return nil }
+
+type Repository interface {
+	Load(ctx context.Context, caller sk.TenantContext, id string) error
+}
+
+func Describe(id string) string { return id }
+`,
+	})
+	for _, f := range found {
+		if f.rule == "scope-parameter" {
+			t.Fatalf("rule fired on a compliant signature: %+v", f)
+		}
+	}
+}
+
+// Admission is the one function that may take a context without already
+// holding a scope, because it is what produces one. The exemption is narrow:
+// returning a scope while taking none is a lookup that crosses tenants.
+func TestScopeParameterRuleExemptsAdmissionOnly(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/tenantmanagement/application/admission.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type Service struct{}
+
+func (Service) Admit(ctx context.Context, subject string) (sk.AdmissionDecision, error) {
+	return sk.AdmissionDecision{}, nil
+}
+`,
+	})
+	for _, f := range found {
+		if f.rule == "scope-parameter" {
+			t.Fatalf("admission must be exempt: %+v", f)
+		}
+	}
+
+	// A system actor is admitted straight to a context rather than to a
+	// decision: it holds no membership, so there is no subject or membership
+	// version for a decision to carry, and the kernel mints its context from
+	// the service name alone. That path admits exactly as much as the actor
+	// path does, so the exemption has to cover it — otherwise the rule would
+	// push admission into taking a scope it is supposed to be deriving.
+	found = run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/tenantmanagement/application/service.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type SystemService struct{}
+
+func (SystemService) AdmitService(ctx context.Context, service string) (sk.TenantContext, error) {
+	return sk.TenantContext{}, nil
+}
+`,
+	})
+	for _, f := range found {
+		if f.rule == "scope-parameter" {
+			t.Fatalf("admitting a system actor must be exempt too: %+v", f)
+		}
+	}
+
+	found = run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/content/application/lookup.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+func ScopeFor(ctx context.Context, id string) (sk.DataScope, error) {
+	return sk.DataScope{}, nil
+}
+`,
+	})
+	assertRule(t, found, "scope-parameter")
+}
+
+// Scope travels as a parameter, never as a context value.
+func TestContextValueRuleFires(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a read in application": {
+			"internal/sharedkernel/k.go": "package sharedkernel\n",
+			"internal/content/application/service.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+func Read(ctx context.Context, scope sk.DataScope) any { return ctx.Value("tenant") }
+`,
+		},
+		"a write in application": {
+			"internal/sharedkernel/k.go": "package sharedkernel\n",
+			"internal/content/application/with.go": `package application
+
+import (
+	"context"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+func With(parent context.Context, scope sk.DataScope) context.Context {
+	return context.WithValue(parent, "k", 1)
+}
+`,
+		},
+		"a read in domain": {
+			"internal/content/domain/read.go": `package domain
+
+import "context"
+
+func Read(ctx context.Context) any { return ctx.Value("tenant") }
+`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRule(t, run(t, files), "context-value")
+		})
+	}
+}
+
+// A Value method on something that is not a context is not a context read.
+func TestContextValueRuleIsQuietOnUnrelatedValueMethods(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/domain/money.go": `package domain
+
+type Money struct{}
+
+func (Money) Value() int { return 0 }
+
+func Read(m Money) int { return m.Value() }
+`,
+	})
+	for _, f := range found {
+		if f.rule == "context-value" {
+			t.Fatalf("rule fired on an unrelated Value method: %+v", f)
+		}
+	}
+}

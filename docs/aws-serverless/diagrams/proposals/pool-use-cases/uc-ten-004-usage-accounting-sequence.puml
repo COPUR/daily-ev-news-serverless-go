@@ -1,0 +1,61 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-004
+' View: Sequence
+@startuml PoolUcTen004UsageAccountingSequence
+title UC-TEN-004 - Usage reservation, settlement, and expiry
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Named business context" as BusinessContext
+participant "tenant-admission-api\nFN-API-11" as AdmissionApi
+database "DATA-11\nprotected admission state" as AdmissionState
+database "DATA-12\nusage + inbox + local outbox" as UsageState
+participant "Owning context\napplication" as Application
+participant "tenant-usage-reconciler\nFN-WRK-14" as UsageReconciler
+participant "DATA-12 scoped FN-EVT-01/02\ndispatch / reconcile" as UsageDispatch
+participant "Exact custom EventBridge bus" as EventBus
+participant "Requesting context and\nusage/audit projections" as Consumers
+
+BusinessContext -> AdmissionApi : CMD-TEN-005 via TenantUsagePort\nTenantScope + capability + window + idempotency
+AdmissionApi -> AdmissionState : Bounded version-fenced read of lifecycle,\nmembership, grants, entitlement and current epochs
+AdmissionState --> AdmissionApi : Current authoritative admission inputs
+AdmissionApi -> AdmissionApi : Bind nonce, principal, scope, grant, versions,\nepochs and short expiry in TenantAccessDecision
+
+alt Admission or quota check fails
+  AdmissionApi --> BusinessContext : Rejected; no usage reservation
+else Reservation is allowed
+  AdmissionApi -> UsageState : Atomic inbox/idempotency claim + reservation\n+ stable EVT-TEN-007 local outbox item
+  AdmissionApi --> BusinessContext : Accepted reservation ID + access decision
+  BusinessContext -> Application : Execute only the scoped accepted operation
+
+  alt Owning work completes with measured usage
+    Application -> AdmissionApi : CMD-TEN-006 settle with TenantScope, trusted system principal,\nreservation ID, bounded actual usage and stable idempotency
+    AdmissionApi -> AdmissionState : Revalidate system identity and current scope/command authority
+    AdmissionApi -> UsageState : Condition reservation tenant equals trusted TenantScope;\natomic idempotency claim + settlement + stable EVT-TEN-007 outbox item
+    AdmissionApi --> Application : Settled or idempotent duplicate
+  else Caller or worker crashes before settlement
+    UsageReconciler -> UsageState : Query bounded overdue reservation index
+    UsageReconciler -> UsageState : Conditional expire or reconcile\n+ stable EVT-TEN-007 outbox item
+  end
+
+  UsageState -> UsageDispatch : Stream wake or fixed-shard overdue query
+  UsageDispatch -> EventBus : Publish tenant.usage.reservation.changed.v1\nwith stable event ID and fixed source/type
+  EventBus -> Consumers : At-least-once scoped fact delivery
+end
+
+note over AdmissionApi,UsageState
+  DATA-12 is the sole usage aggregate authority. A business
+  context does not update a central usage record in its own
+  transaction; the reservation ID follows the accepted work.
+  A reservation ID is never tenant authority for settlement.
+end note
+
+note over UsageDispatch,EventBus
+  These FN-EVT-01/02 deployments read only DATA-12 and cannot
+  access DATA-11/16/18 or DATA-23. Operational usage allocation
+  is not commercial billing authority.
+end note
+
+@enduml

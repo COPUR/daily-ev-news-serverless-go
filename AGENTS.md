@@ -63,8 +63,9 @@ authority.
 
 ## Skills
 
-Seven project skills under `.claude/skills/` carry these rules into every
-Claude Code session: `ev-architecture-principles` (P-01..P-32 applied to
+Twelve project skills under `.claude/skills/` carry these rules into every
+Claude Code session. Seven are technical and governance skills:
+`ev-architecture-principles` (P-01..P-32 applied to
 design and review), `ev-scope-first-go` (Go-on-Lambda and scope-first coding
 standards, fixtures, `make verify`), `ev-change-governance` (pre-G0 boundary,
 ADRs, gates, naming, pull-request sequence), `ev-dependency-admission`
@@ -73,7 +74,25 @@ ADRs, gates, naming, pull-request sequence), `ev-dependency-admission`
 prohibitions in `tools/config/architecture-boundaries.json`),
 `ev-architecture-audit` (drift audit procedure and report) and
 `ev-source-policy-acquisition` (compliance-first connectors and enablement
-records). They point at the authoritative documents rather than restating
+records).
+
+Three carry the business and design knowledge those rules serve:
+`ev-newsroom-domain-map` (what each bounded context is for, its ubiquitous
+language and aggregates, and which context owns a given fact, with a
+reference file per context), `ev-ddd-context-design` (how a boundary is
+derived, classified and validated before code exists) and
+`ev-multi-agent-ownership` (how several agents or sessions divide work along
+context boundaries without colliding on the shared kernel, contracts,
+identifier allocation or the manifest).
+
+Two carry the cloud and SaaS reasoning those choices sit inside:
+`ev-aws-well-architected` (how a design is reviewed against this package's
+own NFRs, SLOs and gates rather than generic best practice, and which
+landing-zone controls will later accept or reject the infrastructure) and
+`ev-saas-tenancy-models` (how an isolation model is chosen, defended and
+revisited, and where external SaaS material is superseded here).
+
+They point at the authoritative documents rather than restating
 them; a rule change is made in the document first and the skill second.
 
 ## Working rules
@@ -113,6 +132,16 @@ Before opening a pull request, confirm each item in the description:
 ## Artifact changes
 
 1. Until the architecture owner accepts WP-0.4's pinned renderer-container ADR
+   before G0, keep the ten baseline PlantUML/rendered SVG paths byte-unchanged.
+   A user-explicit architecture task may add self-contained, source-only
+   proposals only under
+   `docs/aws-serverless/diagrams/proposals/pool-use-cases/`; every proposal is
+   marked non-evidentiary, has no SVG, external include, URI or generated
+   output, and passes the pinned-JAR syntax-only gate. Other essential new
+   relationships remain clearly labeled text/Mermaid with manual review.
+2. Source-only proposals do not accept the renderer ADR, update the frozen
+   baseline, or become G0 evidence. After the renderer-container ADR is accepted,
+   edit reviewed PlantUML source, never a
    before G0, do not change PlantUML/rendered SVG paths; use a clearly labeled
    source-only text/Mermaid view and manual review for essential new detail.
 2. After the renderer-container ADR is accepted, edit PlantUML source, never a
@@ -120,9 +149,10 @@ Before opening a pull request, confirm each item in the description:
    PlantUML/JRE/Graphviz/font image digest.
 3. Keep local Markdown links and source/render pairs complete.
 4. Update requirements, BOM, ADR, or contract references affected by the change.
-5. Run `scripts/verify_rendered_diagrams.sh` in the recorded renderer environment.
-6. Run `python3 scripts/verify_artifacts.py --write-manifest` last.
-7. Run `python3 scripts/verify_artifacts.py` and inspect the diff.
+5. Run `scripts/verify_proposed_plantuml.sh` for source-only proposal syntax.
+6. Run `scripts/verify_rendered_diagrams.sh` in the recorded renderer environment.
+7. Run `python3 scripts/verify_artifacts.py --write-manifest` last.
+8. Run `python3 scripts/verify_artifacts.py` and inspect the diff.
 
 Do not weaken a check merely to make an invalid artifact pass. Changes to
 security, authority, migration, IAM, identity, external publication, or model

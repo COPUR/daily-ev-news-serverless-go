@@ -1,0 +1,312 @@
+package domain_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
+)
+
+func runId(t *testing.T) domain.RunId {
+	t.Helper()
+	id, err := domain.ParseRunId("drn_4k7m2q9x3b8vn5htgpr61z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func defaultThreshold(t *testing.T) domain.Threshold {
+	t.Helper()
+	th, err := domain.NewThreshold(domain.DefaultThresholdBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return th
+}
+
+func acceptedRun(t *testing.T, scope sk.DataScope) *domain.DedupRun {
+	t.Helper()
+	r, events, err := domain.AcceptRun(scope, runId(t), defaultThreshold(t), t0)
+	if err != nil {
+		t.Fatalf("AcceptRun: %v", err)
+	}
+	if len(events) != 1 || events[0].EventName() != domain.EventRunAccepted {
+		t.Fatalf("accepting a run produced %v", events)
+	}
+	return r
+}
+
+// A pass runs from admission to a recorded set of clusters, and every step is
+// a fact somebody can read afterwards.
+func TestAPassRecordsWhatItDecidedAndUnderWhichPolicy(t *testing.T) {
+	p := tenanttest.Paired(t)
+	run := acceptedRun(t, p.A.Scope)
+	if run.State() != domain.StateAccepted || run.Threshold().Bits() != domain.DefaultThresholdBits {
+		t.Fatalf("a new run is %+v", run)
+	}
+
+	if _, err := run.Start(3, t0.Add(time.Minute)); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if run.State() != domain.StateClustering || run.CandidateCount() != 3 {
+		t.Errorf("a started run is %+v", run)
+	}
+
+	first := candidate(t, 1, "https://news.example/a", "Corridor opens", "One.", t0)
+	second := candidate(t, 2, "https://news.example/a?utm_source=x", "Corridor opens", "Two.", t0.Add(time.Hour))
+	cluster, err := domain.NewCluster(p.A.Scope, clusterId(t), []domain.Candidate{first, second}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	events, err := run.Complete([]domain.DuplicateCluster{cluster}, t0.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if run.State() != domain.StateCompleted || run.ClusterCount() != 1 || run.DuplicateCount() != 1 {
+		t.Errorf("a completed run is %+v", run)
+	}
+	if len(run.Clusters()) != 1 || run.Clusters()[0].String() != cluster.Id().String() {
+		t.Errorf("a completed run does not name its clusters: %v", run.Clusters())
+	}
+
+	// The facts: one cluster formed, then the pass completed. The completion is
+	// EVT-DED-001, and it carries the threshold so the decision is reproducible.
+	if len(events) != 2 || events[0].EventName() != domain.EventClusterFormed || events[1].EventName() != domain.EventRunCompleted {
+		t.Fatalf("the facts are %v", names(events))
+	}
+	completed, ok := events[1].(domain.RunCompleted)
+	if !ok {
+		t.Fatalf("the completion fact is %T", events[1])
+	}
+	if completed.ThresholdBits != domain.DefaultThresholdBits || completed.CandidateCount != 3 ||
+		completed.ClusterCount != 1 || completed.DuplicateCount != 1 {
+		t.Errorf("the completion fact is %+v", completed)
+	}
+	for _, e := range events {
+		if !e.Scope().Equal(p.A.Scope) || e.AggregateId() == "" || e.OccurredAt().IsZero() {
+			t.Errorf("a fact does not carry its scope and subject: %+v", e)
+		}
+	}
+	formed := events[0].(domain.ClusterFormed)
+	if formed.RunId != run.Id().String() || formed.Primary.Id() != first.Ref().Id() || len(formed.Members) != 2 {
+		t.Errorf("the cluster fact is %+v", formed)
+	}
+}
+
+// A pass that stopped decided nothing, and says why.
+func TestAFailedPassDecidesNothing(t *testing.T) {
+	p := tenanttest.Paired(t)
+	run := acceptedRun(t, p.A.Scope)
+	if _, err := run.Start(2, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Fail("", t0); !errors.Is(err, domain.ErrIllegalTransition) {
+		t.Error("a run failed for no recorded reason")
+	}
+	events, err := run.Fail("the candidate source was unreadable", t0.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("Fail: %v", err)
+	}
+	if run.State() != domain.StateFailed || run.ClusterCount() != 0 || run.DuplicateCount() != 0 ||
+		run.TerminalReason() == "" || len(events) != 1 || events[0].EventName() != domain.EventRunFailed {
+		t.Errorf("a failed run is %+v with facts %v", run, names(events))
+	}
+
+	// Both ends are terminal: a finished pass is evidence, and another attempt
+	// is another pass with its own identity.
+	if _, err := run.Complete(nil, t0); !errors.Is(err, domain.ErrIllegalTransition) {
+		t.Error("a failed run was completed afterwards")
+	}
+	if _, err := run.Start(2, t0); !errors.Is(err, domain.ErrIllegalTransition) {
+		t.Error("a failed run was restarted")
+	}
+}
+
+// The state table is the specification, self-transitions included.
+func TestTheRunStateTableIsTheSpecification(t *testing.T) {
+	legal := map[string]bool{
+		"ACCEPTED>CLUSTERING": true, "ACCEPTED>FAILED": true,
+		"CLUSTERING>COMPLETED": true, "CLUSTERING>FAILED": true,
+	}
+	states := domain.AllRunStates()
+	if len(states) != 4 {
+		t.Fatalf("there are %d states", len(states))
+	}
+	for _, from := range states {
+		for _, to := range states {
+			key := from.String() + ">" + to.String()
+			err := domain.CheckRunTransition(from, to)
+			if legal[key] && err != nil {
+				t.Errorf("%s is refused: %v", key, err)
+			}
+			if !legal[key] && err == nil {
+				t.Errorf("%s is allowed", key)
+			}
+		}
+	}
+	if !domain.StateCompleted.IsTerminal() || !domain.StateFailed.IsTerminal() ||
+		domain.StateAccepted.IsTerminal() || domain.StateClustering.IsTerminal() {
+		t.Error("the terminal states are wrong")
+	}
+	for _, bad := range []string{"", "accepted", "DONE", "CLUSTERED"} {
+		if _, err := domain.ParseRunState(bad); !errors.Is(err, domain.ErrUnknownState) {
+			t.Errorf("ParseRunState(%q) was accepted", bad)
+		}
+	}
+}
+
+// A pass refuses the things that would make its record untrue: another
+// tenant's cluster, an article in two clusters, more candidates than one pass
+// may compare, and a run with no recorded policy.
+func TestAPassRefusesARecordItCouldNotJustify(t *testing.T) {
+	p := tenanttest.Paired(t)
+
+	if _, _, err := domain.AcceptRun(sk.PlatformScope(), runId(t), defaultThreshold(t), t0); !errors.Is(err, domain.ErrInvalidScope) {
+		t.Error("a run was admitted under the platform scope")
+	}
+	if _, _, err := domain.AcceptRun(p.A.Scope, domain.RunId{}, defaultThreshold(t), t0); !errors.Is(err, domain.ErrInvalidId) {
+		t.Error("a run with no id was admitted")
+	}
+	if _, _, err := domain.AcceptRun(p.A.Scope, runId(t), domain.Threshold{}, t0); !errors.Is(err, domain.ErrInvalidThreshold) {
+		t.Error("a run was admitted with no recorded threshold")
+	}
+	for _, bad := range []string{"", "drn", "drn_short", "dcl_4k7m2q9x3b8vn5htgpr61z"} {
+		if _, err := domain.ParseRunId(bad); !errors.Is(err, domain.ErrInvalidId) {
+			t.Errorf("ParseRunId(%q) was accepted", bad)
+		}
+	}
+
+	run := acceptedRun(t, p.A.Scope)
+	if _, err := run.Start(domain.MaxCandidatesPerRun+1, t0); !errors.Is(err, domain.ErrInvalidMember) {
+		t.Error("a pass was started over an unbounded candidate set")
+	}
+	if _, err := run.Start(4, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	first := candidate(t, 1, "https://news.example/a", "Corridor opens", "One.", t0)
+	second := candidate(t, 2, "https://news.example/a?utm_source=x", "Corridor opens", "Two.", t0.Add(time.Hour))
+	third := candidate(t, 3, "https://news.example/a?ref=x", "Corridor opens", "Three.", t0.Add(2*time.Hour))
+
+	mine, err := domain.NewCluster(p.A.Scope, clusterId(t), []domain.Candidate{first, second}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := domain.NewCluster(p.B.Scope, clusterId(t), []domain.Candidate{first, second}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Complete([]domain.DuplicateCluster{theirs}, t0); !errors.Is(err, domain.ErrInvalidScope) {
+		t.Error("a run recorded another tenant's cluster")
+	}
+
+	otherId, err := domain.ParseClusterId("dcl_7h3k9m2q4x8vn5btgpr61z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlapping, err := domain.NewCluster(p.A.Scope, otherId, []domain.Candidate{second, third}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Complete([]domain.DuplicateCluster{mine, overlapping}, t0); !errors.Is(err, domain.ErrDuplicateMember) {
+		t.Error("a run placed one article in two clusters")
+	}
+	if run.State() != domain.StateClustering {
+		t.Error("a refused completion still moved the run")
+	}
+}
+
+// A stored pass is re-checked when it is read back.
+func TestAStoredPassIsRecheckedWhenItIsReadBack(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ids := []domain.ClusterId{clusterId(t)}
+
+	stored, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, defaultThreshold(t), 4, ids, 1, "", 3, t0, t0)
+	if err != nil {
+		t.Fatalf("RehydrateRun: %v", err)
+	}
+	if stored.ClusterCount() != 1 || stored.CandidateCount() != 4 || stored.Version() != 3 ||
+		stored.AcceptedAt().IsZero() || stored.UpdatedAt().IsZero() {
+		t.Errorf("a stored run did not rebuild: %+v", stored)
+	}
+
+	for name, call := range map[string]func() error{
+		"platform scope": func() error {
+			_, err := domain.RehydrateRun(sk.PlatformScope(), runId(t), domain.StateCompleted, defaultThreshold(t), 4, ids, 1, "", 3, t0, t0)
+			return err
+		},
+		"no id": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, domain.RunId{}, domain.StateCompleted, defaultThreshold(t), 4, ids, 1, "", 3, t0, t0)
+			return err
+		},
+		"unknown state": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.RunState("DONE"), defaultThreshold(t), 4, ids, 1, "", 3, t0, t0)
+			return err
+		},
+		"no threshold": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, domain.Threshold{}, 4, ids, 1, "", 3, t0, t0)
+			return err
+		},
+		"no version": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, defaultThreshold(t), 4, ids, 1, "", 0, t0, t0)
+			return err
+		},
+		"unbounded candidates": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, defaultThreshold(t), domain.MaxCandidatesPerRun+1, ids, 1, "", 3, t0, t0)
+			return err
+		},
+		"failed with no reason": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateFailed, defaultThreshold(t), 4, nil, 0, "", 3, t0, t0)
+			return err
+		},
+		"more clusters than candidates": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, defaultThreshold(t), 0, ids, 1, "", 3, t0, t0)
+			return err
+		},
+	} {
+		if err := call(); err == nil {
+			t.Errorf("a stored run with %s was accepted", name)
+		}
+	}
+}
+
+// TestTenantIsolationARunNeverRecordsAnotherTenantsDecision keeps the scope on
+// the aggregate rather than on the caller's word.
+func TestTenantIsolationARunNeverRecordsAnotherTenantsDecision(t *testing.T) {
+	p := tenanttest.Paired(t)
+	mine := acceptedRun(t, p.A.Scope)
+	if _, err := mine.Start(2, t0); err != nil {
+		t.Fatal(err)
+	}
+	first := candidate(t, 1, "https://news.example/a", "Corridor opens", "One.", t0)
+	second := candidate(t, 2, "https://news.example/a?utm_source=x", "Corridor opens", "Two.", t0.Add(time.Hour))
+	theirs, err := domain.NewCluster(p.B.Scope, clusterId(t), []domain.Candidate{first, second}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mine.Complete([]domain.DuplicateCluster{theirs}, t0); !errors.Is(err, domain.ErrInvalidScope) {
+		t.Fatalf("tenant A's run recorded tenant B's cluster: %v", err)
+	}
+	events, err := mine.Complete(nil, t0)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	for _, e := range events {
+		if !e.Scope().Equal(p.A.Scope) || e.Scope().Equal(p.B.Scope) {
+			t.Errorf("a fact escaped its scope: %+v", e)
+		}
+	}
+}
+
+func names(events []domain.Event) []string {
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		out = append(out, e.EventName())
+	}
+	return out
+}

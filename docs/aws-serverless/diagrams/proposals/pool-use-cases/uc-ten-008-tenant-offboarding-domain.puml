@@ -1,0 +1,270 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-008
+' View: Domain UML
+@startuml PoolUcTen008TenantOffboardingDomain
+title UC-TEN-008 - Offboarding and erasure domain state
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty methods
+
+entity "TenantAccount\nprotected DATA-11 AUTH" as TenantAccount {
+  tenantId : TenantId
+  lifecycleState : TenantLifecycleState
+  tenantEpoch : Epoch
+  serving : Boolean
+}
+
+entity "TenantOffboardingRun\nDATA-11 ORCH" as OffboardingRun {
+  runId : OffboardingRunId
+  tenantId : TenantId
+  frozenSetHash : SHA256
+  expectedHoldingCount : Integer
+  legalHoldDecisionVersion : Version
+  state : OffboardingRunState
+}
+
+entity "ErasureDecision\nprotected DATA-16" as Decision {
+  decisionId : DecisionId
+  commandType : CMD-TEN-020
+  decisionKind : DecisionKind
+  reasonCode : ReasonCode
+  approvalReference : ApprovalId
+  legalHoldDecisionVersion : Version
+  retentionPolicyVersion : Version
+  deletionPolicyVersion : Version
+  sequence : Long
+}
+
+entity "TenantDataHolding\nprotected DATA-11" as Holding {
+  holdingId : HoldingId
+  participantId : ParticipantId
+  location : LocationId
+  runtime : RuntimeId
+  disposition : open | staged | absent | retained_until
+}
+
+entity "ParticipantErasureEvidence" as StagedEvidence {
+  eventType : EVT-TEN-013
+  offboardingRunId : OffboardingRunId
+  tenantId : TenantId
+  holdingId : HoldingId
+  participantId : ParticipantId
+  participantKind : ParticipantKind
+  runtime : RuntimeId
+  contractVersion : Version
+  erasureStartReceiptId : SafetyReceiptId
+  deletedCount : Long
+  residualMarkerHash : SHA256
+  stableResultId : EventId
+}
+
+entity "ParticipantAbsenceResult" as AbsenceResult {
+  resultType : RES-TEN-001
+  resultId : ResultId
+  verificationRound : Integer
+  offboardingRunId : OffboardingRunId
+  tenantId : TenantId
+  holdingId : HoldingId
+  participantId : ParticipantId
+  location : LocationId
+  stableEmptyEvidenceHash : SHA256
+  verifierPolicyVersion : Version
+  attestation : SEC-27
+}
+
+entity "SafetyRecoveryIntent" as SafetyIntent {
+  commandType : CMD-TEN-021
+  intentClass : ERASURE_START_FENCE | ERASURE_TERMINAL_INTENT
+  safetyLaneId : SafetyLaneId
+  expectedVersions : VersionTuple
+  frozenSetHash : SHA256
+}
+
+entity "SafetyReceipt" as SafetyReceipt {
+  resultType : RES-TEN-002
+  evidenceObjectVersion : S3Version
+  data20Revision : Revision
+  attestation : SEC-32
+}
+
+entity "TenantErasureRecord\nprotected DATA-16" as ErasureRecord {
+  tenantId : TenantId
+  sequence : Long
+  kind : legal_hold | deletion | tombstone
+  manifestHash : SHA256
+  neverReuse : Boolean
+}
+
+entity "TenantSecurityRecoveryRecord\nprotected DATA-18" as SecurityRecord {
+  tenantId : TenantId
+  sequence : Long
+  transitionKind : SecurityTransition
+  transitionHash : SHA256
+}
+
+entity "OffboardingFanOutControl\nDATA-22" as FanOutControl {
+  controlId : ControlId
+  action : erasure | cleanup
+  origin : BROKER_RECEIPT | ORCH_CLEANUP
+  frozenSetHash : SHA256
+  expectedCount : Integer
+  coverageHighWater : Cursor
+}
+
+entity "OffboardingCommandLeaf\nDATA-22" as CommandLeaf {
+  stableCommandId : CommandId
+  action : CMD-TEN-012 | CMD-TEN-015
+  participantOrHoldingId : StableTargetId
+  manifestEntryHash : SHA256
+  deliveryState : pending | claimed | delivered
+}
+
+entity "AggregateDeletionManifest" as DeletionManifest {
+  manifestId : ManifestId
+  frozenSetHash : SHA256
+  absenceCoverageHash : SHA256
+  retainedDispositionHash : SHA256
+}
+
+entity "ErasureCompletedFact" as CompletedFact {
+  eventType : EVT-TEN-014
+  tenantId : TenantId
+  runId : OffboardingRunId
+  terminalReceiptId : SafetyReceiptId
+  terminalEvidenceObjectVersion : S3Version
+  terminalData20Revision : Revision
+  manifestHash : SHA256
+}
+
+interface "ParticipantErasurePort" as ErasurePort {
+  CMD-TEN-012
+}
+
+interface "ParticipantCleanupPort" as CleanupPort {
+  CMD-TEN-015
+}
+
+interface "AbsenceVerificationPort\nQ-25 participant lane" as VerifyPort {
+  CMD-TEN-016
+}
+
+interface "OffboardingOrchPort\nFN-WRK-18A" as OrchPort {
+  freezeManifest
+  claimParticipantResult
+  requireStagedCoverage
+  commitSingleCleanupControl
+  requireCleanupCoverage
+}
+
+interface "OffboardingMutationAliases\nFN-WRK-29" as BrokerAliases {
+  applyProtectedDecision
+  createReceiptGatedErasureFanOut
+  closeHolding
+  commitTerminalTombstone
+}
+
+interface "OffboardingFanOutPlanner\nFN-WRK-30" as FanOutPlanner {
+  loadFrozenManifest
+  materializeBoundedPage
+  advanceCountHashHighWater
+}
+
+interface "OffboardingLeafDispatcher\nFN-EVT-13/14" as LeafDispatcher {
+  reconstructClosedCommand
+  deliverFixedQ22Lane
+  markDelivered
+}
+
+enum "OffboardingRunState" as OffboardingRunState {
+  suspended
+  offboarding_requested
+  fencing
+  start_receipt_pending
+  deleting
+  cleanup
+  verifying
+  terminal_receipt_pending
+  tombstoned
+  blocked
+}
+
+TenantAccount "1" --> "0..1" OffboardingRun : protected account references ORCH run
+OffboardingRun "1" --> "many" Decision : protected sequence references only
+OffboardingRun "1" --> "many" Holding : frozen IDs and versions only
+OffboardingRun "1" --> "many" FanOutControl : erasure broker or cleanup ORCH
+FanOutControl "1" *-- "many" CommandLeaf : deterministic bounded pages
+Holding "1" --> "0..1" StagedEvidence : staged erasure claim
+Holding "1" --> "0..1" AbsenceResult : independent closure proof
+OffboardingRun "1" --> "2" SafetyIntent : start and terminal
+SafetyIntent "1" --> "1" SafetyReceipt : off-account evidence
+OffboardingRun "1" --> "1" DeletionManifest : exact terminal input
+TenantAccount "1" --> "many" ErasureRecord : independently retained
+TenantAccount "1" --> "many" SecurityRecord : sequence-conditioned
+OffboardingRun "1" --> "0..1" CompletedFact : terminal transaction only
+ErasurePort ..> StagedEvidence : emits EVT-TEN-013
+CleanupPort ..> Holding : removes bounded residual identities
+VerifyPort ..> AbsenceResult : signs RES-TEN-001
+OffboardingRun --> OffboardingRunState : current state
+OrchPort ..> OffboardingRun : ORCH-only freeze and claims
+OrchPort ..> FanOutControl : same-transaction cleanup control
+FanOutPlanner ..> OffboardingRun : strong-read frozen manifest
+FanOutPlanner ..> FanOutControl : cursor/count/hash/high-water only
+FanOutPlanner ..> CommandLeaf : stable per-target leaves
+LeafDispatcher ..> CommandLeaf : one physical action/target lane
+BrokerAliases ..> Decision : protected DATA-16 append
+BrokerAliases ..> Holding : protected closure
+BrokerAliases ..> SecurityRecord : matching DATA-18 append
+BrokerAliases ..> FanOutControl : receipt-gated erasure control only
+BrokerAliases ..> OffboardingRun : same-transaction ORCH transition
+
+note bottom of Holding
+  EVT-TEN-017 records each registration, closure, or explicit retained
+  disposition without business payload. Export, erasure, cleanup, and
+  verification use separate physical identities; a body field cannot
+  select another role.
+end note
+
+note bottom of ErasureRecord
+  The never-reuse ledger, DATA-18 security journal, required audit,
+  and legally retained evidence are outside tenant deletion authority.
+  EVT-TEN-014 is written only with the unique terminal tombstone and
+  the exact RES-TEN-002-backed aggregate manifest.
+end note
+
+note bottom of CommandLeaf
+  FN-WRK-30 alone materializes bounded stable erasure or cleanup leaves
+  and condition-advances count/hash/high-water coverage. FN-EVT-13/14
+  only reconstruct and deliver a leaf to its deployment-fixed Q-22 lane.
+  Neither role can invoke broker aliases, read protected state, select a
+  sibling lane, or send Q-30/Q-31.
+end note
+
+note bottom of OffboardingRunState
+  The successful order is suspended, offboarding requested, fencing,
+  start receipt pending, complete staged deletion coverage, one cleanup
+  wave with complete leaf coverage, verifying, terminal receipt pending,
+  then tombstoned. Missing or conflicting safety, coverage, absence, or
+  retention evidence enters blocked and remains non-serving.
+  A legal hold or destructive-policy prerequisite blocks before the
+  ERASURE_START_FENCE intent, so no erasure or cleanup leaf can exist.
+end note
+
+note bottom of OrchPort
+  FN-WRK-18A may freeze the manifest and condition-claim staged or
+  absence results in DATA-11 ORCH. Only after every staged result and
+  exact erasure count/hash/high-water coverage may it atomically co-write
+  one cleanup DATA-22 control. Absence verification begins only after
+  complete cleanup leaf materialization/delivery count/hash/high-water
+  coverage. It cannot raw-write
+  protected DATA-11/16/18 or direct-send Q-22.
+end note
+
+note bottom of BrokerAliases
+  FN-WRK-29 aliases own protected state and the receipt-gated erasure
+  DATA-22 control. The exact FN-WRK-18B start continuation is required
+  before that control; a separate terminal continuation is required
+  before tombstone and EVT-TEN-014.
+end note
+
+@enduml

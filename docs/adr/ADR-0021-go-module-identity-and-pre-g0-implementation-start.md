@@ -32,13 +32,34 @@ in the scaffold ADR.
    path. The repository is private and the module is not published to a
    proxy or index. The toolchain is pinned by the `go` and `toolchain`
    directives in `go.mod` and by `.tool-versions`.
-3. **Scope of the first implementation slice (M1 foundation).**
+3. **Scope of the implementation slices.** The first slice (M1 foundation) is
    `internal/sharedkernel` (`TenantId`, `DataScope`, principal and tenant
    contexts, clock), the paired Tenant A / Tenant B / Platform fixtures, the
-   `test/tenantisolation` suite, `tools/archcheck`, `tools/repocheck`, the
-   Makefile and the `pr-verify` workflow. No `cmd/` deployable exists until
-   its owning work package creates it with its BOM ID, IaC function,
-   execution role and requirement IDs (P-13).
+   tenant-isolation suite, `tools/archcheck`, `tools/repocheck`,
+   `tools/covercheck`, the Makefile and the `pr-verify` workflow.
+   **Amended 2026-09-13** to add `contracts/` (versioned transport contracts,
+   which the machine check already admitted but this list did not name) and
+   the Content and Editorial slice of ADR-0022, including its one deployable
+   `cmd/content-editorial-api`. A deployable still arrives with its BOM ID,
+   IaC function, execution role and requirement IDs (P-13); FN-API-16 records
+   this one. No further deployable is created until its owning work package
+   creates it the same way.
+   **Amended 2026-09-14** to add `tools/tracecheck`, which resolves every cited
+   BOM, NFR and requirement identifier against its register, and the Tenant
+   Management context — the aggregates and admission use case that implement
+   ADR-0012 and ADR-0013. Tenant Management has no deployable: admission is
+   consumed in-process by the contexts that need a scope, so nothing here
+   creates one. The same amendment adds the cloud-free part of the CPO
+   intelligence read pilot — `internal/cpointelligence` and the governed
+   egress client at `internal/platform/httpclient` that it reads through.
+   That client makes no outbound call without an explicit policy naming the
+   exact host, path prefix and media types; it permits GET and HEAD only, and
+   its loopback relaxation is refused outside `go test`. It holds no
+   credential, which is what keeps it inside the exception (P-32). The same
+   amendment adds the Product catalog context of ADR-0028, which has no
+   deployable and reaches no network: an import holds a caller-declared
+   source digest and the chunks a reader hands it, and the flow that reads the
+   vendor file and computes that digest is not part of this slice.
 4. **Status of the code.** Everything built under the exception is Proposed
    code with no authority. It is candidate G1 evidence and is not evidence
    that G0 or G1 passed. The Node.js/MongoDB platform remains the sole

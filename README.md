@@ -30,13 +30,19 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Development plan](docs/aws-serverless/DEVELOPMENT_PLAN.md)
 - [Implementation roadmap](docs/aws-serverless/IMPLEMENTATION_ROADMAP.md)
 - [Media and Document Storage architecture](docs/aws-serverless/MEDIA_AND_DOCUMENT_STORAGE_ARCHITECTURE.md)
+- [Tenant access implementation plan](docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
+- [Invariants and boundaries](docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md)
+- [Target API catalogue](docs/api/API_CATALOGUE.md) with the generated [OpenAPI skeleton](docs/api/contracts/openapi-v1.yaml)
 - [Architecture decision records](docs/adr/README.md)
 - [Gate records](docs/gates/README.md) (G0 is not held)
 - [Naming and guardrails](docs/NAMING_AND_GUARDRAILS.md)
-- Project skills for Claude Code: `.claude/skills/` (principles, scope-first Go, change governance, dependency admission, hexagonal boundaries, architecture audit, source-policy acquisition)
+- Project skills for Claude Code: `.claude/skills/` (principles, scope-first Go, change governance, dependency admission, hexagonal boundaries, architecture audit, source-policy acquisition, newsroom domain map, DDD context design, multi-agent ownership,
+  AWS Well-Architected review, SaaS tenancy models)
 - [Source provenance](docs/SOURCE_PROVENANCE.md)
 - [Current API catalogue snapshot](docs/current-platform/API_CATALOGUE.md)
 - [Current data-ownership snapshot](docs/current-platform/CURRENT_DOMAIN_DATA_OWNERSHIP.md)
+- [Current API inventory by bounded context](docs/current-platform/API_CATALOGUE_BY_BOUNDED_CONTEXT.md)
+- [Route-to-operation disposition (WP-0.1)](docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md)
 
 PlantUML source under `docs/aws-serverless/diagrams/` is authoritative for each
 frozen source/render pair. Those pre-tenancy diagrams are historical context;
@@ -61,6 +67,7 @@ authority. Neither authorizes provisioning or cutover.
 
 ```sh
 python3 scripts/verify_artifacts.py
+sh scripts/verify_proposed_plantuml.sh
 scripts/verify_rendered_diagrams.sh
 ```
 
@@ -88,6 +95,14 @@ make verify
 ```
 
 The CI workflow uses read-only GitHub permissions, an exact commit pin for every
+action, and no AWS credentials or deployment permissions. The proposal gate
+downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects
+non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR
+main class and embedded version before Java loads it. Separately, its portable
+diagram gate decodes each SVG's embedded PlantUML source and requires an exact
+match with the authoritative `.puml` file, XML-parses it, and rejects active or
+external SVG content. Pull requests cannot change rendered SVGs until the
+architecture owner
 action, and no AWS credentials or deployment permissions. Its portable diagram
 gate decodes each SVG's embedded PlantUML source and requires an exact match with
 the authoritative `.puml` file, XML-parses it, and rejects active or external SVG

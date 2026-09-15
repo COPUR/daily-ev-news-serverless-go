@@ -1,0 +1,130 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-006
+' View: Sequence
+@startuml PoolUcTen006PlacementChangeSequence
+title UC-TEN-006 - Pool-to-cell, cell-to-cell, or Silo placement change
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Platform operator" as Operator
+participant "tenant-api\nplatform operator adapter" as Api
+database "DATA-11 ORCH\nplacement request" as Orch
+database "DATA-22\nplacement control and source-fence leaf lanes" as ControlOutbox
+participant "FN-WRK-30\nsource-fence fan-out planner" as Planner
+participant "FN-EVT-13/14\nfixed-lane dispatch / reconcile" as Dispatch
+queue "Q-18\nplacement control and evidence lanes" as Q18
+queue "Q-15\nexact placement source-fence leaves" as Q15
+participant "FN-WRK-15A\nplacement controller" as Controller
+participant "FN-WRK-29\nmutation broker aliases" as Broker
+database "DATA-11 / DATA-18\nplacement, authority, holdings" as ControlState
+participant "Target placement data workers\nper context" as Target
+queue "Q-24\ndeployment-fixed target-context data lane" as Q24
+participant "Source context fence workers\nper context/runtime" as Source
+queue "Q-30\nexact safety-intent lane" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as SafetyWriter
+database "S3-02 Object Lock\n+ DATA-20" as SafetyEvidence
+queue "Q-31\nexact receipt lane" as Q31
+participant "Exact holding-registration\nreceipt continuation" as HoldingContinuation
+participant "FN-WRK-15B\nplacement-start continuation" as StartContinuation
+participant "FN-WRK-15B\nplacement-final continuation" as FinalContinuation
+database "DATA-23\nholding and placement fact lanes" as FactLane
+participant "Trusted routing and\naccess projections" as Routing
+
+Operator -> Api : POST /v1/platform/tenants/{tenantId}/placements\nexplicit target, destination, reason, idempotency
+Api -> Api : Verify ActorContext and platform grant;\nresolve TenantScope, lifecycle and current placement
+Api -> Orch : Atomic CMD-TEN-003 ORCH pending
+Api -> ControlOutbox : Same transaction: producer-bound placement control intent
+Api --> Operator : 202 Accepted + status reference
+
+ControlOutbox -> Dispatch : Stream wake or bounded overdue query
+Dispatch -> Q18 : Fixed queue and closed command schema
+Q18 -> Controller : CMD-TEN-003 placement change
+Controller -> Orch : ORCH-only freeze of context set, source/target cells,\nexpected and proposed placement epochs
+
+loop Each target context before any copy
+  Controller -> Q30 : CMD-TEN-021 HOLDING_REGISTRATION\nfor the exact target copy
+  Q30 -> SafetyWriter : Fixed SafetyLaneId and source action
+  SafetyWriter -> SafetyEvidence : Persist WORM intent, then advance DATA-20
+  SafetyWriter -> Q31 : Signed RES-TEN-002
+  Q31 -> HoldingContinuation : Exact holding receipt
+  HoldingContinuation -> Broker : Invoke matching registration alias only
+  Broker -> ControlState : One transaction: CMD-TEN-017 holding registry\nplus matching DATA-18 append
+  Broker -> FactLane : Same transaction: EVT-TEN-017 holding changed
+  Controller -> Q24 : CMD-TEN-009 prepare for exact context/cell lane
+  Q24 -> Target : Exact tenant/context, expected epochs and bounded manifest
+  Target -> Target : Copy pending rows/objects; reconcile bounded deltas;\nexclude pending data from serving indexes
+  Target -> Q18 : EVT-TEN-010 with tenant/run/context, target cell, runtime/contract,\nexpected/new placement epochs and pre-copy counts/hashes/references
+  Controller -> Orch : Idempotently claim prepared evidence in ORCH
+end
+
+Controller -> Q30 : CMD-TEN-021 PLACEMENT_START_FENCE\nwith frozen prepared set and proposed epochs
+Q30 -> SafetyWriter : At-least-once fixed-lane delivery
+SafetyWriter -> SafetyEvidence : Durable intent and monotonic index
+SafetyWriter -> Q31 : Signed RES-TEN-002
+Q31 -> StartContinuation : Exact placement-start receipt
+StartContinuation -> Broker : Invoke placement-start alias only
+Broker -> ControlState : Claim receipt and enter protected placement-fencing phase
+Broker -> ControlOutbox : Same transaction: receipt-bound source-fence fan-out control
+
+ControlOutbox -> Planner : Control stream or bounded overdue wake
+loop Bounded deterministic pages of the frozen source set
+  Planner -> Orch : Strong-read exact frozen manifest and epochs
+  Planner -> ControlOutbox : Condition-materialize stable per-context leaves;\nadvance cursor, count/hash and high-water coverage
+end
+
+loop Each source context in the frozen set
+  ControlOutbox -> Dispatch : Exact source-fence leaf stream or overdue query
+  Dispatch -> Q15 : Deliver reconstructed CMD-TEN-013 only to\nthe deployment-fixed context/runtime queue
+  Q15 -> Source : Receipt, context, epochs and source/target cells
+  Source -> Source : Reverify SEC-32 and current protected phase;\nclose leases, drain or classify work, freeze watermark
+  Source -> Q18 : EVT-TEN-009 with tenant/run/context, runtime/contract, source/target cells,\nexpected/new placement epochs, continuation manifest and final watermark
+  Controller -> Orch : Idempotently claim fenced evidence in ORCH
+  Controller -> Q24 : CMD-TEN-014 finalize through exact source watermark
+  Q24 -> Target : Deployment-fixed context command and manifest
+  Target -> Q18 : EVT-TEN-015 with tenant/run/context, runtime/contract, target cell,\nexact epochs, final hashes/references and source-fence event/watermark
+  Controller -> Orch : Idempotently claim ready evidence in ORCH
+end
+
+Controller -> Orch : Condition-advance ORCH run to activating only after\nplanner leaf count/hash/high-water and fenced/ready coverage; no broker alias
+loop Each target context
+  Controller -> Q24 : CMD-TEN-018 activate on deployment-fixed context lane
+  Q24 -> Target : Exact tenant/context/cell and proposed epochs
+  Target -> ControlState : Strong-reload central placement, target binding and protected phase;\ncondition exact tenant, target cell, proposed placement/authority epochs and activating
+  alt Central state and every epoch match the activation command
+    Target -> Target : Materialize active indexes and flip local fence;\ncentral state is still non-serving
+    Target -> Q18 : EVT-TEN-018 with tenant/run/context, runtime/contract, target cell,\nnew placement/authority epochs, activation manifest and local fence revision
+    Controller -> Orch : Idempotently claim activation evidence in ORCH
+  else Move is abandoned, stale, mismatched or no longer activating
+    Target -> Q18 : Rejected/no-effect result; pending inventory remains non-serving
+    Controller -> Orch : Claim blocking evidence; never count activation
+  end
+end
+
+Controller -> Q30 : CMD-TEN-021 SECURITY_NEGATIVE\nfor final placement/authority versions
+Q30 -> SafetyWriter : Fixed final-action lane
+SafetyWriter -> SafetyEvidence : Durable terminal safety intent
+SafetyWriter -> Q31 : Signed RES-TEN-002
+Q31 -> FinalContinuation : Exact final receipt
+FinalContinuation -> Broker : Invoke placement-final alias only
+Broker -> ControlState : One bounded conditional transaction:\nactivate TenantPlacement and all moved authority bindings;\nappend DATA-18
+Broker -> Orch : Same transaction: complete placement ORCH
+Broker -> FactLane : Same transaction: EVT-TEN-005
+FactLane -> Routing : tenant.placement.changed.v1
+
+note over Controller,Routing
+  FN-WRK-15A can update only placement ORCH and dispatch bounded
+  target work; it has no protected broker-alias or source-fence command
+  authority. FN-WRK-30 alone pages stable source-fence leaves. FN-EVT-13/14
+  only deliver those leaves to fixed Q-15 lanes and cannot create fan-out
+  controls or leaves. Only the exact FN-WRK-15B receipt continuations invoke
+  placement-start and placement-final aliases.
+
+  Routing and new-token issuance remain disabled until the final
+  transaction. Missing, duplicate, stale, or disagreeing evidence
+  leaves the move non-serving and retryable; two cells never accept
+  the same placement epoch.
+end note
+
+@enduml

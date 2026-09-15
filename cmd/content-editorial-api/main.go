@@ -1,0 +1,151 @@
+// Command content-editorial-api serves the Content and editorial context.
+//
+// This is a composition root and nothing else: it reads configuration, builds
+// the clients, transports and handler once, and starts serving. It contains no
+// business rule, it composes exactly one context, and it does not import that
+// context's domain — if a decision has to be made here, it belongs in an
+// aggregate instead.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	if err := run(log); err != nil {
+		log.Error("content-editorial-api: exiting", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+}
+
+type config struct {
+	addr               string
+	admissionEndpoint  string
+	admissionTimeout   time.Duration
+	admissionStaleness time.Duration
+	maxBodyBytes       int64
+	shutdownGrace      time.Duration
+}
+
+// loadConfig reads the environment. Every value is named, and a missing
+// security-relevant value is a startup failure rather than a permissive default:
+// deny by default means the process does not start, not that it starts open.
+func loadConfig() (config, error) {
+	cfg := config{
+		addr:               envOr("CONTENT_API_ADDR", ":8080"),
+		admissionEndpoint:  os.Getenv("TENANT_ADMISSION_ENDPOINT"),
+		admissionTimeout:   envDuration("TENANT_ADMISSION_TIMEOUT", 2*time.Second),
+		admissionStaleness: envDuration("TENANT_ADMISSION_MAX_STALENESS", 60*time.Second),
+		maxBodyBytes:       int64(envInt("CONTENT_API_MAX_BODY_BYTES", int(inbound.DefaultMaxBodyBytes))),
+		shutdownGrace:      envDuration("CONTENT_API_SHUTDOWN_GRACE", 10*time.Second),
+	}
+	if cfg.admissionEndpoint == "" {
+		return config{}, errors.New("TENANT_ADMISSION_ENDPOINT is required: there is no local fallback for tenant admission")
+	}
+	// An admission decision may be reused for minutes, never for a session.
+	if cfg.admissionStaleness <= 0 || cfg.admissionStaleness > 5*time.Minute {
+		return config{}, errors.New("TENANT_ADMISSION_MAX_STALENESS must be positive and at most 5m")
+	}
+	return cfg, nil
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+
+	// Ports. The repository here is the in-memory implementation, which is the
+	// one this work package owns; the table-backed implementation arrives with
+	// its own IaC, execution role and access-pattern fixtures.
+	articles := outbound.NewMemoryArticleRepository()
+	media := outbound.NewStaticMediaGateway()
+
+	admission, err := outbound.NewHTTPAdmission(cfg.admissionEndpoint, cfg.admissionTimeout)
+	if err != nil {
+		return err
+	}
+
+	svc, err := application.NewService(articles, media, sk.SystemClock{}, sk.RandomIdGenerator{})
+	if err != nil {
+		return err
+	}
+
+	handler, err := inbound.NewHandler(svc, inbound.RequestContextPrincipals{}, admission, sk.SystemClock{}, inbound.Options{
+		MaxStaleness: cfg.admissionStaleness,
+		MaxBodyBytes: cfg.maxBodyBytes,
+		Logger:       log,
+	})
+	if err != nil {
+		return err
+	}
+
+	server := &http.Server{
+		Addr:              cfg.addr,
+		Handler:           handler.Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errs := make(chan error, 1)
+	go func() {
+		log.Info("content-editorial-api: listening", slog.String("addr", cfg.addr))
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errs <- err
+		}
+	}()
+
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownGrace)
+	defer cancel()
+	return server.Shutdown(shutdownCtx)
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(name string, fallback int) int {
+	v, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
+}
+
+func envDuration(name string, fallback time.Duration) time.Duration {
+	d, err := time.ParseDuration(os.Getenv(name))
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}

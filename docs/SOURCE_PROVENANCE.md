@@ -27,7 +27,7 @@ Export date: 2026-09-01
   documents, one diagram catalogue, ten PlantUML sources, and ten rendered SVG
   outputs. The target-native refactor below adds the ninth architecture document,
   and the WP-0.0 consolidation below adds six more documents, bringing the
-  current package to 36 files without changing the frozen diagram or
+  current package to 38 files without changing the frozen diagram or
   current-platform evidence.
 - `docs/GO_AWS_SERVERLESS_REPOSITORY_PLAN.md`.
 - Read-only current-platform evidence snapshots:
@@ -65,6 +65,37 @@ directory (`docs/adr/`, records 0016–0020 as `Proposed`), the gate records
 (`docs/gates/`, G0 `Not held`), and the pre-G0 boundary and ADR checks in
 `scripts/verify_artifacts.py`. The ten frozen diagram pairs and the two
 current-platform snapshots are byte-unchanged.
+
+## Tenant access implementation plan
+
+On 2026-09-08 the tenant access implementation plan was added to
+`docs/aws-serverless/` (37 files). Its input is the current-platform API
+catalogue evidence generated the same day from `COPUR/daily-ev-news-agent` at
+`07fc717`; only route paths, scope names, topic names, collection names and
+configuration keys were used, never values. The two frozen current-platform
+snapshots are unchanged.
+
+## Content and Editorial slice
+
+On 2026-09-13 the Content and Editorial vertical slice was contributed as a
+standalone Go module declaring this repository's module path, together with its
+specification. The specification became
+`docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md` (38 files), with its line
+citations replaced by the symbols they named. The code is target analysis, not
+evidence extracted from the origin application, and it is Proposed under the
+ADR-0021 exception. The two frozen current-platform snapshots are unchanged.
+## Source-only Pool use-case proposals
+
+On 2026-09-02 an explicit architecture task added one proposal catalogue and
+twenty-eight source-only Pool use-case PlantUML files, bringing the current
+`docs/aws-serverless/` package to 59 files. They are new target-native analysis,
+not source-application evidence. The files are isolated below
+`diagrams/proposals/pool-use-cases/`, syntax-checked with the SHA-pinned
+PlantUML JAR under its no-local-file/no-network `SANDBOX` profile, and
+deliberately have no rendered SVG. The original ten
+PlantUML/SVG pairs and both current-platform snapshots remain byte-unchanged.
+This proposal lane does not fill the missing font/JRE/Graphviz container digest,
+accept WP-0.4, or make DIA-011 through DIA-038 G0 evidence.
 
 ## Deliberately excluded
 

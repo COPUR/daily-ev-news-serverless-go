@@ -1,0 +1,82 @@
+' Status: Proposed source-only; not G0/render evidence
+' Use case: UC-TEN-003
+' View: Sequence
+@startuml PoolUcTen003PolicyChangeSequence
+title UC-TEN-003 - Membership, grant, or entitlement policy change
+
+skinparam shadowing false
+skinparam responseMessageBelowArrow true
+autonumber
+
+actor "Tenant administrator" as TenantAdmin
+actor "Platform administrator" as PlatformAdmin
+participant "tenant-api\nFN-API-09" as Api
+database "DATA-11 ORCH" as Orch
+database "DATA-21\nSECURITY_NEGATIVE lane" as SafetyOutbox
+participant "FN-EVT-10/11\ndispatch / reconcile" as SafetyDispatch
+queue "Q-30\npolicy-reduction lane" as Q30
+participant "FN-WRK-26\nsafety evidence writer" as EvidenceWriter
+database "S3-02 Object Lock\n+ DATA-20" as Evidence
+queue "Q-31\npolicy receipt lane" as Q31
+participant "FN-WRK-27\npolicy continuation" as Continuation
+participant "FN-WRK-29\nmutation broker" as Broker
+database "DATA-11 AUTH\n+ DATA-18 journal" as ProtectedState
+database "DATA-23\nfixed policy fact lane" as FactLane
+participant "FN-EVT-15/16\nfact dispatch / reconcile" as FactDispatch
+participant "Identity, access, admission\nand audit projections" as Projections
+
+alt Membership or grant change
+  TenantAdmin -> Api : POST /v1/tenant/memberships\nCMD-TEN-001 + expected version
+  Api -> Api : Derive target TenantScope from current\nverified TenantContext; no body-selected tenant
+else Entitlement change
+  PlatformAdmin -> Api : PUT /v1/platform/tenants/{tenantId}/entitlements\nCMD-TEN-004 + expected policy version
+  Api -> Api : Resolve and audit explicit target tenant\nunder separate platform-admin grant
+end
+
+alt Access-increasing add, grant, quota, or entitlement change
+  Api -> Orch : Persist idempotent expected-version increase request
+  Api -> Broker : Invoke only the immutable monotonic-increase alias
+  Broker -> ProtectedState : Strong reload lifecycle, fences, readiness\nand expected current version
+  Broker -> ProtectedState : Atomic protected change + DATA-18 append
+  Broker -> Orch : Same transaction: complete request
+  Broker -> FactLane : Same transaction: EVT-TEN-001 tenant/subject/membership version\nor EVT-TEN-006 tenant/policy version
+  Broker --> Api : Applied or explicit conflict/rejection
+  Api --> TenantAdmin : Synchronous outcome when membership route was used
+  Api --> PlatformAdmin : Synchronous outcome when entitlement route was used
+else Access-reducing revoke, grant reduction, or entitlement reduction
+  group One atomic Tenant Management transaction
+    Api -> Orch : Persist expected-version pending reduction delta
+    Api -> SafetyOutbox : Create stable CMD-TEN-021 SECURITY_NEGATIVE item
+  end
+  Api --> TenantAdmin : 202 pending receipt when membership route was used
+  Api --> PlatformAdmin : 202 pending receipt when entitlement route was used
+  SafetyOutbox -> SafetyDispatch : Stream wake or overdue query
+  SafetyDispatch -> Q30 : Send stable intent to action-specific lane
+  Q30 -> EvidenceWriter : At-least-once delivery
+  EvidenceWriter -> Evidence : Deterministic WORM object + DATA-20 advance
+  EvidenceWriter -> Q31 : Signed RES-TEN-002
+  Q31 -> Continuation : Queue ARN fixes action schema
+  Continuation -> Continuation : Verify tenant, versions, epochs, lane and signature
+  Continuation -> Broker : Invoke only matching reduction alias
+  Broker -> ProtectedState : Strong reload and condition-check exact receipt
+  Broker -> ProtectedState : Atomic protected reduction + DATA-18 append
+  Broker -> Orch : Same transaction: complete pending delta
+  Broker -> FactLane : Same transaction: exact versioned EVT-TEN-001 or EVT-TEN-006 variant
+end
+
+FactLane -> FactDispatch : Stream wake or overdue fixed-fact query
+FactDispatch -> Projections : Publish fixed changed fact with stable event ID
+
+note over Api,Broker
+  API and continuation roles cannot raw-write AUTH or DATA-18.
+  A reduction cannot become visible or publish changed before
+  the exact off-account receipt is claimed by the broker transaction.
+end note
+
+note over Q31,Broker
+  Retries reuse the request, intent and event identities. A stale
+  version, wrong lane, duplicate with different hash, or fenced
+  lifecycle fails closed; a duplicate after commit is a no-op.
+end note
+
+@enduml

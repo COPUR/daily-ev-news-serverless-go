@@ -153,7 +153,14 @@ milestone is item ARCH-001; keep the two records pointing at each other.
 | 7 | WP-0.5 Compute/TCO benchmark | Reproducible latency, cold-start, cost, package and operations report for Node baseline vs Go Arm/x86 Lambda and Fargate | WP-0.6, G0 |
 | 8 | WP-0.6 First-context decision | Go/no-go record naming the first shadow context (EPDK/read projection expected), owner and rollback | G0 |
 | 9 | WP-0.7 Current architecture views | Post-Pool/safety source and render views under the pinned renderer, including DIA-039; verifier counts raised in the same pull request | G0 input |
-| 10 | Name owners for every RACI row | Named people with on-call/approval identity | G0 |
+| 10 | **WP-0.8 Client scope migration (new, `Proposed`)**: allocate, own and schedule the move of every endpoint the reconciled inventory takes from `baseline` to a named read grant — the grant, the identity-provider client-scope change and an IDOR fixture per endpoint; held jointly by the security owner and the API owner | The grant per endpoint, the client-scope change and the identity-provider configuration decision recorded at G0; the live-tenant measurement recorded at G3 | **G3** (first tenant-facing read) |
+| 11 | Name owners for every RACI row | Named people with on-call/approval identity | G0 |
+
+WP-0.8 is allocated as the next free M0 number after WP-0.7. It depends on the
+identity ADR (serverless ADR-0006) because the grant model follows the token
+model, and on one operation inventory existing on `main` for the endpoint list.
+It is the only item the contract reconciliation leaves open that blocks a gate,
+and the gate it blocks is G3, not G0.
 
 Exit (G0): the ratification criteria in the project plan, plus the reconciled
 package, reviewed ADR-16..19 drafts, MEDIA rows in the register (those that
@@ -205,6 +212,15 @@ Entry: G2. Order: WP-3.1 → WP-3.2 → WP-3.3 → WP-3.4. Unchanged by Media. E
 (G3): Tenant A/B/Platform serializer and security parity plus approved
 latency/skew/cost/availability targets. G3 is the first point at which the
 Lambda/Pool decision is re-validated with cloud measurements.
+
+Code status (Proposed, under the ADR-0021 owner exception): the cloud-free
+parts of WP-3.1 and WP-3.2 are in the repository as `internal/cpointelligence`
+(domain, application ports and queries, EPDK anti-corruption adapter) over
+`internal/platform/httpclient` and `sharedkernel.Money`, with paired Tenant
+A/B/Platform golden fixtures. The entry gate, ADR-0009 (egress and
+external-source compliance), the persistence adapters (ADR-0003/0004/0012),
+the query API deployable and the cloud benchmark are untouched; none of this
+is evidence that G2 or G3 passed.
 
 ### M4 — Acquisition shadow
 
@@ -402,7 +418,16 @@ is inside M0 and requires no G0 approval, no code and no AWS resource.
    blocker by rule.
 7. **Run WP-0.4.** Accept or reject ADR-1..15 and 16/17; accept the
    renderer-container ADR; resolve the DATA-23 bootstrap-lane question.
-   Unblocks WP-0.7 and the G0 review.
+   Unblocks WP-0.7 and the G0 review. ADR-0001..0015 are authored and carry
+   `Status: Proposed`; authoring is not acceptance, and the owner's accept or
+   reject decision is what closes G0 evidence row 6. Recording the identity
+   ADR (ADR-6) is what releases WP-0.8 and is also what lets NFR-SEC-001 leave
+   `Decision pending` and NFR-SEC-002, NFR-TEN-004 and NFR-SEC-009's TTL values
+   leave `Proposed`; until then the token class, token lifetime, staleness
+   window and capability TTLs are all open.
+7a. **Allocate and own WP-0.8.** Name the joint security and API owner and
+   schedule the grant, client-scope change and IDOR fixture per endpoint. It
+   blocks G3, not G0, so it is scheduled here and proved at M3.
 8. **Run WP-0.5 and WP-0.6.** Benchmark against pre-recorded thresholds and
    record the first-context go/no-go.
 9. **Run WP-0.7.** Generate current source/render views under the pinned

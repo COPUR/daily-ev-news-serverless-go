@@ -29,10 +29,12 @@ jobs:
       - name: Validate documentation and manifest
         run: |
           python3 scripts/verify_artifacts.py
+          sh scripts/verify_proposed_plantuml.sh
           sh -n scripts/verify_rendered_diagrams.sh
 
-      - name: Enforce pre-G0 rendered-output freeze
-        if: github.event_name == 'pull_request'
+      - name: Enforce pre-G0 baseline diagram freeze
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/verify_svg_change_policy.py "$BASE_SHA"
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          COMPARE_MODE: ${{ github.event_name == 'pull_request' && 'pull-request' || 'push' }}
+        run: python3 scripts/verify_svg_change_policy.py "$BASE_SHA" "$COMPARE_MODE"
