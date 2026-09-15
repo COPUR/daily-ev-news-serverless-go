@@ -1,19 +1,17 @@
 // Package application holds the Product catalog use cases and the ports they
 // need.
 //
-// Ports are declared here, where they are consumed. Every tenant-owned method
-// takes an explicit scope or the tenant context it was admitted under, so the
-// compiler asks which tenant on every call (P-06).
-//
-// One rule in this context is worth stating up front. The current platform's
-// catalogue routes accept an `X-Catalog-Actor-Id` header as an alternative to
-// the operator session, which is recorded as finding A-1: a caller-supplied
-// header naming the actor is the confused-deputy pattern. Nothing here takes an
-// actor from a command. Every use case reads the subject from the verified
-// tenant context, and the command types have no field one could be put in.
+// Ports are declared here, where they are consumed. Every method takes an
+// explicit [sharedkernel.DataScope], so the compiler asks which tenant on every
+// call.
 package application
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/domain"
+)
 
 // Code is the stable reason a use case refused.
 type Code string
@@ -23,10 +21,13 @@ const (
 	CodeAlreadyExists   Code = "catalog_already_exists"
 	CodeVersionConflict Code = "catalog_version_conflict"
 	CodeNotAdmitted     Code = "catalog_not_admitted"
-	CodeForbidden       Code = "catalog_forbidden"
 	CodeInvalidCommand  Code = "catalog_invalid_command"
 	CodeMisconfigured   Code = "catalog_service_misconfigured"
 	CodeRefused         Code = "catalog_refused"
+	// CodeConfirmationRequired is separate from CodeInvalidCommand on purpose.
+	// The command is well formed; what is missing is the operator's answer to
+	// a specific question, and the response has to say which question.
+	CodeConfirmationRequired Code = "catalog_confirmation_required"
 )
 
 // Error is a typed refusal carrying the cause without exposing it to a caller.
@@ -62,12 +63,27 @@ func wrapError(code Code, cause error, format string, args ...any) *Error {
 
 // Sentinels for errors.Is.
 var (
-	ErrNotFound        = &Error{Code: CodeNotFound}
-	ErrAlreadyExists   = &Error{Code: CodeAlreadyExists}
-	ErrVersionConflict = &Error{Code: CodeVersionConflict}
-	ErrNotAdmitted     = &Error{Code: CodeNotAdmitted}
-	ErrForbidden       = &Error{Code: CodeForbidden}
-	ErrInvalidCommand  = &Error{Code: CodeInvalidCommand}
-	ErrMisconfigured   = &Error{Code: CodeMisconfigured}
-	ErrRefused         = &Error{Code: CodeRefused}
+	ErrNotFound             = &Error{Code: CodeNotFound}
+	ErrAlreadyExists        = &Error{Code: CodeAlreadyExists}
+	ErrVersionConflict      = &Error{Code: CodeVersionConflict}
+	ErrNotAdmitted          = &Error{Code: CodeNotAdmitted}
+	ErrInvalidCommand       = &Error{Code: CodeInvalidCommand}
+	ErrMisconfigured        = &Error{Code: CodeMisconfigured}
+	ErrRefused              = &Error{Code: CodeRefused}
+	ErrConfirmationRequired = &Error{Code: CodeConfirmationRequired}
 )
+
+func asError(err error, target **Error) bool { return errors.As(err, target) }
+
+func asDomainError(err error, target **domain.Error) bool { return errors.As(err, target) }
+
+// IsNotFound reports whether a port said the aggregate does not exist in this
+// scope. One that exists for another tenant is not found here, and the
+// difference is never observable.
+func IsNotFound(err error) bool {
+	var e *Error
+	if ok := asError(err, &e); ok {
+		return e.Code == CodeNotFound
+	}
+	return false
+}

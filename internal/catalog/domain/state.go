@@ -1,84 +1,78 @@
 package domain
 
-// ProductState is where a product sits in its life.
+// ImportState is where one import sits.
 //
 // The table below is the whole specification: a pair absent from it is illegal,
-// including every self-transition. A retried command is therefore refused
-// rather than absorbed, so a caller never believes a product moved when it did
-// not — and a bulk reclassification cannot produce rollback evidence that would
-// restore a value the product already had.
-type ProductState string
-
-const (
-	// StateActive is sold and stocked. Everything is permitted here.
-	StateActive ProductState = "ACTIVE"
-	// StateDiscontinued is withdrawn from sale. Its record and its history stay
-	// readable, because a catalogue that forgets what it used to sell cannot
-	// answer a question about an order that was placed.
-	StateDiscontinued ProductState = "DISCONTINUED"
-)
-
-// AllProductStates returns every state in lifecycle order.
-func AllProductStates() []ProductState { return []ProductState{StateActive, StateDiscontinued} }
-
-var productTransitions = map[ProductState]map[ProductState]struct{}{
-	StateActive: {
-		StateDiscontinued: {},
-	},
-	// Discontinued is terminal. Reinstating a withdrawn line is a new product
-	// with its own identity rather than a resurrection, because the thing being
-	// sold again is rarely the thing that was withdrawn.
-	StateDiscontinued: {},
-}
-
-func (s ProductState) canMoveTo(next ProductState) bool {
-	_, ok := productTransitions[s][next]
-	return ok
-}
-
-// ImportState is where a catalogue import run sits.
+// including every self-transition, so a retried command is refused rather than
+// absorbed.
 type ImportState string
 
 const (
-	// ImportAccepted has a validated object reference and has not yet run.
-	ImportAccepted ImportState = "ACCEPTED"
-	// ImportApplied finished and names what it changed.
-	ImportApplied ImportState = "APPLIED"
-	// ImportRejected failed validation and changed nothing.
-	ImportRejected ImportState = "REJECTED"
+	// StateReceived has a source file and no chunks read yet.
+	StateReceived ImportState = "RECEIVED"
+	// StateValidating is reading and checking the file's chunks.
+	StateValidating ImportState = "VALIDATING"
+	// StateValidated has every declared chunk read and checked. It is ready to
+	// be activated and nobody can see it yet.
+	StateValidated ImportState = "VALIDATED"
+	// StateActivated has been the catalogue at least once. Its contents are
+	// immutable from this point, which is what makes it a rollback target.
+	StateActivated ImportState = "ACTIVATED"
+	// StateRejected stopped for a recorded reason and will never be activated.
+	StateRejected ImportState = "REJECTED"
 )
 
-var importTransitions = map[ImportState]map[ImportState]struct{}{
-	ImportAccepted: {
-		ImportApplied:  {},
-		ImportRejected: {},
+// AllImportStates returns every state in lifecycle order.
+func AllImportStates() []ImportState {
+	return []ImportState{StateReceived, StateValidating, StateValidated, StateActivated, StateRejected}
+}
+
+var transitions = map[ImportState]map[ImportState]struct{}{
+	StateReceived: {
+		StateValidating: {},
+		StateRejected:   {},
 	},
-	ImportApplied:  {},
-	ImportRejected: {},
+	StateValidating: {
+		StateValidated: {},
+		StateRejected:  {},
+	},
+	StateValidated: {
+		StateActivated: {},
+		// A validated import can still be rejected: validation says the file is
+		// well formed, not that anyone wants it live.
+		StateRejected: {},
+	},
+	// Activated is terminal, and that is the point. An activated version is a
+	// rollback target, and a target that could change is not one. Superseding
+	// it is another import becoming active, which does not touch this one.
+	StateActivated: {},
+	StateRejected:  {},
 }
 
-func (s ImportState) canMoveTo(next ImportState) bool {
-	_, ok := importTransitions[s][next]
-	return ok
+// IsTerminal reports whether an import has reached its final state.
+func (s ImportState) IsTerminal() bool { return s == StateActivated || s == StateRejected }
+
+// IsVisible reports whether anyone outside this context can see the import's
+// products. Only an activated import is visible, and only while it is the
+// active version, which the catalogue decides rather than the import.
+func (s ImportState) IsVisible() bool { return s == StateActivated }
+
+// CheckTransition returns a typed error for an illegal pair, naming both states
+// so a reviewer can see what was attempted.
+func CheckTransition(from, to ImportState) error {
+	if _, ok := transitions[from][to]; !ok {
+		return newError(CodeIllegalTransition, "a catalogue import cannot move from %s to %s", from, to)
+	}
+	return nil
 }
 
-// MigrationState is where a reclassification run sits.
-type MigrationState string
-
-const (
-	// MigrationApplied has changed products and can still be rolled back.
-	MigrationApplied MigrationState = "APPLIED"
-	// MigrationRolledBack has been undone. It is terminal: rolling back a
-	// rollback would make the evidence trail ambiguous about what is in force.
-	MigrationRolledBack MigrationState = "ROLLED_BACK"
-)
-
-var migrationTransitions = map[MigrationState]map[MigrationState]struct{}{
-	MigrationApplied:    {MigrationRolledBack: {}},
-	MigrationRolledBack: {},
+// ParseImportState validates a state read back from storage or a contract.
+func ParseImportState(raw string) (ImportState, error) {
+	s := ImportState(raw)
+	if _, ok := transitions[s]; !ok {
+		return "", newError(CodeUnknownState, "a catalogue import state is not one of the %d known states", len(transitions))
+	}
+	return s, nil
 }
 
-func (s MigrationState) canMoveTo(next MigrationState) bool {
-	_, ok := migrationTransitions[s][next]
-	return ok
-}
+func (s ImportState) String() string { return string(s) }

@@ -1,62 +1,26 @@
 package domain
 
 import (
-	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// Bounds. Each one is a data-quality rule rather than a storage limit: a value
-// past these bounds is far more likely to be a broken import than a real
-// catalogue, and accepting it would put the bad row beyond the reach of every
-// later check.
+// Bounds. Each is what keeps one import a thing a person can reason about.
 const (
-	// MaxSkuLength bounds a vendor's own identifier.
-	MaxSkuLength = 128
-	// MaxReferenceLength bounds a vendor, category or warehouse reference.
-	MaxReferenceLength = 64
+	// MaxChunksPerImport bounds one import file's parts.
+	MaxChunksPerImport = 500
+	// MaxProductsPerChunk bounds one part.
+	MaxProductsPerChunk = 1000
 	// MaxNameLength bounds a product's display name.
 	MaxNameLength = 300
-	// MaxOnHand bounds a stock quantity. A larger number is a unit error.
-	MaxOnHand = 100_000_000
-	// MaxInventoryLevels bounds how many warehouses one product is stocked in.
-	MaxInventoryLevels = 200
-	// MaxReasonLength bounds the reason recorded against a governed command.
-	MaxReasonLength = 500
+	// MaxReferenceLength bounds a vendor, category or warehouse name.
+	MaxReferenceLength = 120
 )
 
-// referenceRe is the grammar for a vendor, category or warehouse reference:
-// lowercase, digits and single separators. It is deliberately narrow, because
-// these strings are carried into keys and a reference that could contain a
-// separator this context also uses would let one reference impersonate another.
-var referenceRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
-// ProductId identifies a product within one tenant's catalogue.
-type ProductId struct{ value string }
-
-// ParseProductId validates a product identifier.
-//
-// The identity is ours and opaque, never the vendor's SKU. Two tenants may
-// legitimately stock the same SKU, and an identifier a caller could guess is an
-// identifier a caller can enumerate.
-func ParseProductId(raw string) (ProductId, error) {
-	if err := sk.ValidateOpaqueId("prd", raw); err != nil {
-		return ProductId{}, newError(CodeInvalidId, "a product id is a prd_ identifier in the opaque grammar")
-	}
-	return ProductId{value: raw}, nil
-}
-
-func (p ProductId) String() string { return p.value }
-
-// IsZero reports whether the id was never set.
-func (p ProductId) IsZero() bool { return p.value == "" }
-
-// Equal compares two product identities.
-func (p ProductId) Equal(other ProductId) bool { return p.value == other.value }
-
-// ImportId identifies one catalogue import run.
+// ImportId identifies one attempt to load a product file.
 type ImportId struct{ value string }
 
 // ParseImportId validates an import identifier.
@@ -68,54 +32,91 @@ func ParseImportId(raw string) (ImportId, error) {
 }
 
 func (i ImportId) String() string { return i.value }
+func (i ImportId) IsZero() bool   { return i.value == "" }
 
-// IsZero reports whether the id was never set.
-func (i ImportId) IsZero() bool { return i.value == "" }
+// Equal compares two import identities. Two unset ones are never equal.
+func (i ImportId) Equal(other ImportId) bool { return i.value != "" && i.value == other.value }
 
-// MigrationRunId identifies one reclassification run.
-type MigrationRunId struct{ value string }
+// ProductId identifies one product across imports.
+//
+// It is derived from the vendor's own stable key rather than minted, because a
+// product that got a new identity on every import would make "the same product"
+// unanswerable and every import a complete replacement.
+type ProductId struct{ value string }
 
-// ParseMigrationRunId validates a migration run identifier.
-func ParseMigrationRunId(raw string) (MigrationRunId, error) {
-	if err := sk.ValidateOpaqueId("mig", raw); err != nil {
-		return MigrationRunId{}, newError(CodeInvalidId, "a migration run id is a mig_ identifier in the opaque grammar")
+// ParseProductId validates a product identifier.
+func ParseProductId(raw string) (ProductId, error) {
+	if err := sk.ValidateOpaqueId("prd", raw); err != nil {
+		return ProductId{}, newError(CodeInvalidId, "a product id is a prd_ identifier in the opaque grammar")
 	}
-	return MigrationRunId{value: raw}, nil
+	return ProductId{value: raw}, nil
 }
 
-func (m MigrationRunId) String() string { return m.value }
+func (p ProductId) String() string { return p.value }
+func (p ProductId) IsZero() bool   { return p.value == "" }
 
-// IsZero reports whether the id was never set.
-func (m MigrationRunId) IsZero() bool { return m.value == "" }
-
-// Equal compares two run identities.
-func (m MigrationRunId) Equal(other MigrationRunId) bool { return m.value == other.value }
-
-// Sku is the vendor's own identifier for a product.
+// Sku is the vendor's own key for a product.
 //
-// It is carried so that a person can reconcile against a supplier, and it is
-// deliberately not the product's identity.
+// It is normalised to one canonical spelling, because a vendor sending
+// "EV-1234" and "ev-1234" in the same file means one product, and treating them
+// as two would put the same thing in the catalogue twice.
 type Sku struct{ value string }
 
-// ParseSku validates a vendor SKU.
+// ParseSku validates and canonicalises a vendor key.
 func ParseSku(raw string) (Sku, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return Sku{}, newError(CodeInvalidSku, "a product carries the vendor's SKU")
+		return Sku{}, newError(CodeInvalidProduct, "a product has a vendor key")
 	}
-	if utf8.RuneCountInString(trimmed) > MaxSkuLength {
-		return Sku{}, newError(CodeInvalidSku, "a SKU is at most %d characters", MaxSkuLength)
+	if len(trimmed) > 64 {
+		return Sku{}, newError(CodeInvalidProduct, "a vendor key is at most 64 characters")
 	}
-	if strings.ContainsAny(trimmed, "\n\r\x00") {
-		return Sku{}, newError(CodeInvalidSku, "a SKU is a single line")
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(unicode.ToLower(r))
+		default:
+			return Sku{}, newError(CodeInvalidProduct,
+				"a vendor key is letters, digits, hyphen, underscore and dot, so one spelling cannot become two products")
+		}
 	}
-	return Sku{value: trimmed}, nil
+	return Sku{value: b.String()}, nil
 }
 
 func (s Sku) String() string { return s.value }
+func (s Sku) IsZero() bool   { return s.value == "" }
 
-// IsZero reports whether the SKU was never set.
-func (s Sku) IsZero() bool { return s.value == "" }
+// Reference is a vendor, category or warehouse name.
+//
+// These are values rather than aggregates on purpose. A category is not
+// something this platform owns: it is something a vendor said, recorded as
+// said. Making it an entity would invite an editor to correct a vendor's file.
+type Reference struct{ value string }
+
+// ParseReference validates a reference value.
+func ParseReference(raw string) (Reference, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return Reference{}, newError(CodeInvalidProduct, "a reference value is not empty")
+	}
+	if utf8.RuneCountInString(trimmed) > MaxReferenceLength {
+		return Reference{}, newError(CodeInvalidProduct, "a reference value is at most %d characters", MaxReferenceLength)
+	}
+	if strings.ContainsAny(trimmed, "\n\r\x00") {
+		return Reference{}, newError(CodeInvalidProduct, "a reference value is a single line")
+	}
+	return Reference{value: trimmed}, nil
+}
+
+func (r Reference) String() string { return r.value }
+func (r Reference) IsZero() bool   { return r.value == "" }
+
+// Equal compares two references. Two unset ones are never equal.
+func (r Reference) Equal(other Reference) bool { return r.value != "" && r.value == other.value }
 
 // Name is a product's display name.
 type Name struct{ value string }
@@ -136,140 +137,37 @@ func ParseName(raw string) (Name, error) {
 }
 
 func (n Name) String() string { return n.value }
+func (n Name) IsZero() bool   { return n.value == "" }
 
-// IsZero reports whether the name was never set.
-func (n Name) IsZero() bool { return n.value == "" }
-
-// ReferenceRef names a vendor, a category or a warehouse.
+// ConfirmationPhrase is what an operator types to confirm a governed command.
 //
-// All three share one type because this context treats them identically: it
-// holds the reference, validates its shape, and never creates or resolves the
-// thing referred to. Giving them three near-identical types would suggest this
-// context knows something about them that it does not.
-type ReferenceRef struct{ value string }
+// It is bound to a digest of what the command will do, so confirming is an act
+// about one specific change rather than a habit. A phrase that matched anything
+// would be a checkbox.
+type ConfirmationPhrase struct{ value string }
 
-func parseReference(raw, kind string) (ReferenceRef, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ReferenceRef{}, newError(CodeInvalidReference, "a %s reference is required", kind)
-	}
-	if len(trimmed) > MaxReferenceLength {
-		return ReferenceRef{}, newError(CodeInvalidReference, "a %s reference is at most %d characters", kind, MaxReferenceLength)
-	}
-	if !referenceRe.MatchString(trimmed) {
-		return ReferenceRef{}, newError(CodeInvalidReference, "a %s reference is lowercase words joined by single hyphens", kind)
-	}
-	return ReferenceRef{value: trimmed}, nil
-}
-
-// ParseVendorRef validates a vendor reference.
-func ParseVendorRef(raw string) (ReferenceRef, error) { return parseReference(raw, "vendor") }
-
-// ParseCategoryRef validates a category reference.
-func ParseCategoryRef(raw string) (ReferenceRef, error) { return parseReference(raw, "category") }
-
-// ParseWarehouseRef validates a warehouse reference.
-func ParseWarehouseRef(raw string) (ReferenceRef, error) { return parseReference(raw, "warehouse") }
-
-func (r ReferenceRef) String() string { return r.value }
-
-// IsZero reports whether the reference was never set.
-func (r ReferenceRef) IsZero() bool { return r.value == "" }
-
-// Equal compares two references.
-func (r ReferenceRef) Equal(other ReferenceRef) bool { return r.value == other.value }
-
-// InventoryLevel is the quantity of one product held at one warehouse.
+// ConfirmationFor derives the phrase a given change requires.
 //
-// Inventory lives inside the Product aggregate rather than beside it, because a
-// stock level is only meaningful against the product it counts and the two have
-// to change together. Warehouses themselves stay references: this context
-// counts stock, it does not run warehouses.
-type InventoryLevel struct {
-	warehouse ReferenceRef
-	onHand    int64
+// It is derived rather than chosen so that a caller cannot learn one phrase and
+// reuse it, and so that a confirmation captured from one request cannot be
+// replayed against a different one.
+func ConfirmationFor(what string, digest sk.ContentHash) (ConfirmationPhrase, error) {
+	if what == "" || digest.IsZero() {
+		return ConfirmationPhrase{}, newError(CodeConfirmationMissing,
+			"a confirmation phrase is derived from what the command will do; without that it confirms nothing")
+	}
+	// The last twelve characters of the digest are enough to be specific and
+	// short enough to be typed. The action name is included so a phrase for one
+	// command cannot be used for another.
+	raw := digest.String()
+	return ConfirmationPhrase{value: what + "-" + raw[len(raw)-12:]}, nil
 }
 
-// NewInventoryLevel records a quantity at a warehouse.
-//
-// Negative stock is refused rather than clamped. A negative count is not a
-// smaller number, it is a different fact — usually a double-decrement — and
-// recording it as zero would hide the defect that produced it.
-func NewInventoryLevel(warehouse ReferenceRef, onHand int64) (InventoryLevel, error) {
-	if warehouse.IsZero() {
-		return InventoryLevel{}, newError(CodeInvalidInventory, "a stock level names its warehouse")
-	}
-	if onHand < 0 {
-		return InventoryLevel{}, newError(CodeInvalidInventory, "stock on hand cannot be negative")
-	}
-	if onHand > MaxOnHand {
-		return InventoryLevel{}, newError(CodeInvalidInventory, "stock on hand above %d is a unit error, not a quantity", MaxOnHand)
-	}
-	return InventoryLevel{warehouse: warehouse, onHand: onHand}, nil
+func (c ConfirmationPhrase) String() string { return c.value }
+func (c ConfirmationPhrase) IsZero() bool   { return c.value == "" }
+
+// Matches compares a typed phrase against the required one in constant-ish
+// terms: it is not a secret, so this is about correctness, not timing.
+func (c ConfirmationPhrase) Matches(typed string) bool {
+	return c.value != "" && c.value == strings.TrimSpace(typed)
 }
-
-// Warehouse returns the warehouse this level counts.
-func (l InventoryLevel) Warehouse() ReferenceRef { return l.warehouse }
-
-// OnHand returns the quantity.
-func (l InventoryLevel) OnHand() int64 { return l.onHand }
-
-// IsZero reports whether the level was never constructed.
-func (l InventoryLevel) IsZero() bool { return l.warehouse.IsZero() }
-
-// ObjectRef names an uploaded object by the reference the upload flow issued
-// and the hash it was accepted under.
-//
-// A caller never names a storage key: the reference comes from
-// uploads.complete.catalog, and the hash is what lets a later reader prove the
-// bytes it fetched are the bytes the import was accepted for.
-type ObjectRef struct {
-	value string
-	hash  sk.ContentHash
-}
-
-// NewObjectRef binds an object reference to its content hash.
-func NewObjectRef(raw string, hash sk.ContentHash) (ObjectRef, error) {
-	if err := sk.ValidateOpaqueId("obj", raw); err != nil {
-		return ObjectRef{}, newError(CodeInvalidObjectRef, "an object reference is an obj_ identifier, never a storage key")
-	}
-	if hash.IsZero() {
-		return ObjectRef{}, newError(CodeInvalidObjectRef, "an object reference carries the hash it was accepted under")
-	}
-	return ObjectRef{value: raw, hash: hash}, nil
-}
-
-func (o ObjectRef) String() string { return o.value }
-
-// Hash returns the content hash the object was accepted under.
-func (o ObjectRef) Hash() sk.ContentHash { return o.hash }
-
-// IsZero reports whether the reference was never set.
-func (o ObjectRef) IsZero() bool { return o.value == "" }
-
-// Reason is the recorded justification for a governed command.
-//
-// Reclassification and rollback both require one. It is not decoration: these
-// commands rewrite a tenant's catalogue in bulk, and the reason is what a
-// reviewer reads when asking why.
-type Reason struct{ value string }
-
-// ParseReason validates a recorded reason.
-func ParseReason(raw string) (Reason, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return Reason{}, newError(CodeInvalidReason, "a governed command records why it was issued")
-	}
-	if utf8.RuneCountInString(trimmed) > MaxReasonLength {
-		return Reason{}, newError(CodeInvalidReason, "a reason is at most %d characters", MaxReasonLength)
-	}
-	if strings.ContainsAny(trimmed, "\x00") {
-		return Reason{}, newError(CodeInvalidReason, "a reason is text")
-	}
-	return Reason{value: trimmed}, nil
-}
-
-func (r Reason) String() string { return r.value }
-
-// IsZero reports whether the reason was never set.
-func (r Reason) IsZero() bool { return r.value == "" }

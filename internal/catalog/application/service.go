@@ -2,344 +2,671 @@ package application
 
 import (
 	"context"
-	"time"
+	"errors"
+	"fmt"
+	"sort"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// MaxReclassificationScan bounds how many products one reclassification may
-// move. It is the blast radius a single command can have, and it is smaller
-// than the aggregate's own bound so the use case refuses before the domain has
-// to.
-const MaxReclassificationScan = 1000
+// Listings are bounded here, not trusted from the caller.
+const (
+	DefaultPageLimit = 25
+	MaxPageLimit     = 100
+)
 
-// ImportCatalogCommand asks for a catalogue file to be imported.
-//
-// It names an object reference the upload flow issued, never a storage key, and
-// it carries no actor: the subject comes from the verified tenant context, so
-// there is no field in which a caller could nominate someone else (finding A-1).
-type ImportCatalogCommand struct {
-	ObjectRef string
-}
+// The grants this context requires, from the grant register in the tenant
+// access implementation plan.
+const (
+	// GrantRead reads what the catalogue says.
+	GrantRead sk.Grant = "catalog:read"
+	// GrantAdmin loads a file, activates a version, reclassifies and rolls back.
+	GrantAdmin sk.Grant = "catalog:admin"
+)
 
-// ReclassifyCommand moves every product in one category to another.
-type ReclassifyCommand struct {
-	From           string
-	To             string
-	Reason         string
-	ExpectedTotal  int
-	IdempotencyKey string
-}
-
-// RollbackCommand undoes one reclassification run.
-type RollbackCommand struct {
-	RunId  string
-	Reason string
-}
-
-// Service is the Product catalog use-case surface.
+// Service is the Product catalog use-case layer.
 type Service struct {
-	products   ProductRepository
-	imports    ImportRepository
-	migrations MigrationRepository
-	objects    ObjectValidator
-	ids        IdGenerator
-	clock      sk.Clock
+	imports  ImportRepository
+	catalogs CatalogRepository
+	products ProductReader
+	clock    sk.Clock
+	ids      sk.IdGenerator
 }
 
-// NewService wires the use cases to their ports.
-func NewService(
-	products ProductRepository,
-	imports ImportRepository,
-	migrations MigrationRepository,
-	objects ObjectValidator,
-	ids IdGenerator,
-	clock sk.Clock,
-) (*Service, error) {
-	if products == nil || imports == nil || migrations == nil || objects == nil || ids == nil || clock == nil {
-		return nil, newError(CodeMisconfigured, "every port is required")
+// NewService wires the ports.
+func NewService(imports ImportRepository, catalogs CatalogRepository, products ProductReader, clock sk.Clock, ids sk.IdGenerator) (*Service, error) {
+	switch {
+	case imports == nil:
+		return nil, newError(CodeMisconfigured, "the import repository port is not wired")
+	case catalogs == nil:
+		return nil, newError(CodeMisconfigured, "the catalogue repository port is not wired")
+	case products == nil:
+		return nil, newError(CodeMisconfigured, "the product reader port is not wired")
+	case clock == nil:
+		return nil, newError(CodeMisconfigured, "no clock was injected")
+	case ids == nil:
+		return nil, newError(CodeMisconfigured, "no id generator was injected")
 	}
-	return &Service{products: products, imports: imports, migrations: migrations, objects: objects, ids: ids, clock: clock}, nil
+	return &Service{imports: imports, catalogs: catalogs, products: products, clock: clock, ids: ids}, nil
 }
 
-// admitActor establishes that a person may act for this tenant and returns the
-// scope and the subject to attribute the act to.
+// scopeFor derives the scope for one call and checks the grant it needs.
 //
-// The subject is returned rather than taken from a command. That is the whole
-// of the fix for finding A-1: an actor a caller could name is an actor a caller
-// could impersonate, so the only source of one here is the context that
-// admission issued.
-func admitActor(caller sk.TenantContext, grant sk.Grant) (sk.DataScope, string, error) {
-	if caller.IsZero() {
-		return sk.DataScope{}, "", newError(CodeNotAdmitted, "a tenant context is required")
+// A missing grant is refused exactly like a failed admission, so a caller
+// cannot tell "you are not in this tenant" from "you are, but you lack this
+// capability" and learn its own membership by comparing errors.
+func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.Grant) (sk.DataScope, error) {
+	scope := tctx.Scope()
+	if err := scope.Validate(); err != nil {
+		return sk.DataScope{}, wrapError(CodeNotAdmitted, err, "the request carries no admitted tenant context")
 	}
-	if err := caller.Scope().Validate(); err != nil {
-		return sk.DataScope{}, "", wrapError(CodeNotAdmitted, err, "the caller's scope is not usable")
+	if !scope.IsTenant() {
+		return sk.DataScope{}, newError(CodeNotAdmitted, "a product catalogue is tenant-owned; a platform context cannot act here")
 	}
-	if caller.IsSystem() {
-		return sk.DataScope{}, "", newError(CodeForbidden, "this is a person's act; a system actor holds no membership and no grant")
+	if asserted != "" {
+		if err := tctx.AssertTenant(asserted); err != nil {
+			return sk.DataScope{}, wrapError(CodeNotAdmitted, err, "the tenant asserted by the caller does not match the admitted tenant")
+		}
 	}
-	if !caller.HasGrant(grant) {
-		return sk.DataScope{}, "", newError(CodeForbidden, "membership lacks %s", grant)
+	// A system principal holds no membership and so no grant; its authority is
+	// the service allowlist. It is still confined to the scope it names.
+	if !tctx.IsSystem() && !tctx.HasGrant(required) {
+		return sk.DataScope{}, newError(CodeNotAdmitted, "the admitted membership does not carry the %s grant", required)
 	}
-	if caller.Subject() == "" {
-		return sk.DataScope{}, "", newError(CodeNotAdmitted, "an admitted actor carries a subject")
-	}
-	return caller.Scope(), caller.Subject(), nil
+	return scope, nil
 }
 
-// admitSystem establishes that an allowlisted service may act for this tenant.
+// operator returns the admitted subject, refusing a service principal.
 //
-// A service carries no membership and therefore no tenant grant, so asking it
-// for one would refuse every scheduler the command family names. What it is
-// checked for instead is that it is a system actor at all and that it holds a
-// usable scope.
-func admitSystem(caller sk.TenantContext) (sk.DataScope, error) {
-	if caller.IsZero() {
-		return sk.DataScope{}, newError(CodeNotAdmitted, "a tenant context is required")
+// Activating a catalogue, reclassifying it and rolling it back all change what
+// every reader sees. A worker doing that unattended is how a bad vendor file
+// becomes everybody's problem at three in the morning.
+func (s *Service) operator(tctx sk.TenantContext) (string, error) {
+	if tctx.IsSystem() {
+		return "", newError(CodeNotAdmitted,
+			"changing what the catalogue says is a person's decision; a service principal has no grant that permits it")
 	}
-	if !caller.IsSystem() {
-		return sk.DataScope{}, newError(CodeForbidden, "this step is queue-driven work, not a person's act")
+	if tctx.Subject() == "" {
+		return "", newError(CodeNotAdmitted, "this decision names the person who made it; the admitted context names nobody")
 	}
-	if err := caller.Scope().Validate(); err != nil {
-		return sk.DataScope{}, wrapError(CodeNotAdmitted, err, "the caller's scope is not usable")
-	}
-	return caller.Scope(), nil
+	return tctx.Subject(), nil
 }
 
-// ImportCatalog accepts a catalogue file for import.
+// RequestImport offers a vendor file, or returns the import an earlier
+// identical offer already created.
+func (s *Service) RequestImport(ctx context.Context, tctx sk.TenantContext, cmd RequestImportCommand) (ImportSummary, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantAdmin)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	actor, err := s.operator(tctx)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	hash, err := sk.ParseContentHash(cmd.SourceHash)
+	if err != nil {
+		return ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command carries no usable source hash")
+	}
+
+	if existing, err := s.imports.LoadBySource(ctx, scope, hash); err == nil {
+		return summaryOf(existing, domain.ImportId{}), nil
+	} else if !IsNotFound(err) {
+		return ImportSummary{}, s.translate(err, "the import could not be read")
+	}
+
+	vendor, err := domain.ParseReference(cmd.Vendor)
+	if err != nil {
+		return ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command names no usable vendor")
+	}
+	raw := cmd.ImportId
+	if raw == "" {
+		raw = "imp_" + s.ids.NewId()
+	}
+	id, err := domain.ParseImportId(raw)
+	if err != nil {
+		return ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command names no valid import id")
+	}
+
+	imp, events, err := domain.RequestImport(scope, id, hash, vendor, cmd.ChunkCount, actor, s.clock.Now())
+	if err != nil {
+		return ImportSummary{}, s.translate(err, "the import was refused")
+	}
+	err = s.imports.Create(ctx, scope, imp, events)
+	if err == nil {
+		return summaryOf(imp, domain.ImportId{}), nil
+	}
+	if !errors.Is(err, ErrAlreadyExists) {
+		return ImportSummary{}, s.translate(err, "the import could not be recorded")
+	}
+	existing, loadErr := s.imports.LoadBySource(ctx, scope, hash)
+	if loadErr != nil {
+		return ImportSummary{}, s.translate(loadErr, "the import could not be read")
+	}
+	return summaryOf(existing, domain.ImportId{}), nil
+}
+
+// ReadChunk records one part of an import file.
+func (s *Service) ReadChunk(ctx context.Context, tctx sk.TenantContext, cmd ReadChunkCommand) (ImportSummary, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantAdmin)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	imp, err := s.loadImport(ctx, scope, cmd.ImportId, cmd.ExpectedVersion)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	products, err := productsOf(cmd.Products, imp.Id(), cmd.Chunk)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	expected := imp.Version()
+	events, err := imp.ReadChunk(cmd.Chunk, products, s.clock.Now())
+	if err != nil {
+		return ImportSummary{}, s.translate(err, "the chunk was refused")
+	}
+	if err := s.imports.Save(ctx, scope, imp, expected, events); err != nil {
+		return ImportSummary{}, s.translate(err, "the chunk could not be recorded")
+	}
+	return summaryOf(imp, domain.ImportId{}), nil
+}
+
+// FailChunk records one part that could not be read.
+func (s *Service) FailChunk(ctx context.Context, tctx sk.TenantContext, cmd FailChunkCommand) (ImportSummary, error) {
+	return s.mutateImport(ctx, tctx, ImportCommand{
+		AssertedTenant: cmd.AssertedTenant, ImportId: cmd.ImportId, ExpectedVersion: cmd.ExpectedVersion,
+	}, func(imp *domain.CatalogImport) ([]domain.Event, error) {
+		return imp.FailChunk(cmd.Chunk, cmd.Problem, s.clock.Now())
+	})
+}
+
+// ValidateImport declares a file complete and well formed.
+func (s *Service) ValidateImport(ctx context.Context, tctx sk.TenantContext, cmd ImportCommand) (ImportSummary, error) {
+	return s.mutateImport(ctx, tctx, cmd, func(imp *domain.CatalogImport) ([]domain.Event, error) {
+		return imp.MarkValidated(s.clock.Now())
+	})
+}
+
+// RejectImport stops an import for a recorded reason.
+func (s *Service) RejectImport(ctx context.Context, tctx sk.TenantContext, cmd ImportCommand) (ImportSummary, error) {
+	return s.mutateImport(ctx, tctx, cmd, func(imp *domain.CatalogImport) ([]domain.Event, error) {
+		return imp.Reject(cmd.Reason, s.clock.Now())
+	})
+}
+
+// ActivateImport makes a validated import the live catalogue.
 //
-// It binds the import to the hash the validation chain settled on, so the
-// worker that later reads the object can prove it read the bytes the tenant
-// asked for. Nothing is parsed here: this use case accepts, it does not apply.
-func (s *Service) ImportCatalog(ctx context.Context, caller sk.TenantContext, command ImportCatalogCommand) (*domain.CatalogImport, error) {
-	scope, actor, err := admitActor(caller, GrantCatalogAdmin)
+// The catalogue and the import commit together. They are two aggregates and one
+// decision: a catalogue pointing at an import that storage does not record as
+// activated is a state no reader can make sense of.
+func (s *Service) ActivateImport(ctx context.Context, tctx sk.TenantContext, cmd ImportCommand) (CatalogState, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantAdmin)
 	if err != nil {
-		return nil, err
+		return CatalogState{}, err
 	}
-	hash, err := s.objects.Validated(ctx, scope, command.ObjectRef)
+	actor, err := s.operator(tctx)
 	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the object has not passed validation")
+		return CatalogState{}, err
 	}
-	object, err := domain.NewObjectRef(command.ObjectRef, hash)
+	imp, err := s.loadImport(ctx, scope, cmd.ImportId, cmd.ExpectedVersion)
 	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the object reference is not usable")
+		return CatalogState{}, err
 	}
-	id, err := domain.ParseImportId(s.ids.NewId())
+	catalog, err := s.loadCatalog(ctx, scope)
 	if err != nil {
-		return nil, wrapError(CodeMisconfigured, err, "the id generator produced an unusable import id")
+		return CatalogState{}, err
 	}
+	expectedCatalog, expectedImport := catalog.Version(), imp.Version()
 
-	run, events, err := domain.AcceptImport(scope, id, object, actor, s.clock.Now())
+	events, err := catalog.Activate(imp, actor, s.clock.Now())
 	if err != nil {
-		return nil, wrapError(CodeRefused, err, "the import was refused")
+		return CatalogState{}, s.translate(err, "the activation was refused")
 	}
-	if err := s.imports.Create(ctx, scope, run, events); err != nil {
-		return nil, wrapError(CodeRefused, err, "the import could not be recorded")
+	if err := s.catalogs.SaveWithImport(ctx, scope, catalog, expectedCatalog, imp, expectedImport, events); err != nil {
+		return CatalogState{}, s.translate(err, "the activation could not be recorded")
 	}
-	return run, nil
+	return catalogStateOf(catalog), nil
 }
 
-// ApplyImport records that a worker ran an accepted import.
+// RollBack returns the catalogue to a version that was live before.
 //
-// It is the system branch: CMD-CAT-001 names services as the issuers, so an
-// actor is refused here however many grants it holds, exactly as the actor
-// branch refuses a service.
-func (s *Service) ApplyImport(ctx context.Context, caller sk.TenantContext, id domain.ImportId, read sk.ContentHash, affected int) (*domain.CatalogImport, error) {
-	scope, err := admitSystem(caller)
+// With no confirmation it previews and changes nothing. The preview's digest
+// covers the exact versions involved, so a confirmation cannot be replayed once
+// the catalogue has moved on.
+func (s *Service) RollBack(ctx context.Context, tctx sk.TenantContext, cmd RollBackCommand) (Preview, CatalogState, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantAdmin)
 	if err != nil {
-		return nil, err
+		return Preview{}, CatalogState{}, err
 	}
-	run, err := s.loadImport(ctx, scope, id)
+	actor, err := s.operator(tctx)
 	if err != nil {
-		return nil, err
+		return Preview{}, CatalogState{}, err
 	}
-	applied, events, err := run.Apply(read, affected, run.Version(), s.clock.Now())
+	if cmd.Reason == "" {
+		return Preview{}, CatalogState{}, newError(CodeInvalidCommand, "a rollback records why")
+	}
+	target, err := domain.ParseImportId(cmd.To)
 	if err != nil {
-		return nil, wrapError(CodeRefused, err, "the import could not be applied")
+		return Preview{}, CatalogState{}, wrapError(CodeInvalidCommand, err, "the command names no valid version to return to")
 	}
-	if err := s.imports.Save(ctx, scope, applied, run.Version(), events); err != nil {
-		return nil, wrapError(CodeRefused, err, "the import could not be saved")
+	catalog, err := s.loadCatalog(ctx, scope)
+	if err != nil {
+		return Preview{}, CatalogState{}, err
 	}
-	return applied, nil
+
+	preview, phrase, err := previewFor("rollback",
+		fmt.Sprintf("return the catalogue from %s to %s", catalog.Active(), target), 1,
+		catalog.Active().String()+">"+target.String())
+	if err != nil {
+		return Preview{}, CatalogState{}, err
+	}
+	if cmd.Confirmation == "" {
+		return preview, catalogStateOf(catalog), nil
+	}
+	if err := confirm(phrase, cmd.Confirmation); err != nil {
+		return preview, CatalogState{}, err
+	}
+
+	expected := catalog.Version()
+	events, err := catalog.RollBackTo(target, actor, cmd.Reason, s.clock.Now())
+	if err != nil {
+		return preview, CatalogState{}, s.translate(err, "the rollback was refused")
+	}
+	if err := s.catalogs.Save(ctx, scope, catalog, expected, events); err != nil {
+		return preview, CatalogState{}, s.translate(err, "the rollback could not be recorded")
+	}
+	return preview, catalogStateOf(catalog), nil
 }
 
-func (s *Service) loadImport(ctx context.Context, scope sk.DataScope, id domain.ImportId) (*domain.CatalogImport, error) {
-	run, err := s.imports.Load(ctx, scope, id)
-	if err != nil {
-		return nil, wrapError(CodeNotFound, err, "no such import")
-	}
-	if run == nil {
-		return nil, newError(CodeNotFound, "no such import")
-	}
-	if err := run.AssertScope(scope); err != nil {
-		return nil, wrapError(CodeNotFound, err, "no such import")
-	}
-	return run, nil
-}
-
-// GetProduct reads one product.
+// Reclassify moves every product in one category to another.
 //
-// A product belonging to another tenant is reported as absent rather than as
-// forbidden: telling a caller that a product exists but is not theirs is how a
-// catalogue gets enumerated across tenants.
-func (s *Service) GetProduct(ctx context.Context, caller sk.TenantContext, id domain.ProductId) (*domain.Product, error) {
-	scope, _, err := admitActor(caller, GrantCatalogRead)
+// It builds a new import derived from the live one and leaves it validated but
+// not activated. Someone still has to activate it, which means a migration is
+// two decisions rather than one, and the version it came from is untouched and
+// still a rollback target.
+func (s *Service) Reclassify(ctx context.Context, tctx sk.TenantContext, cmd ReclassifyCommand) (Preview, ImportSummary, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantAdmin)
 	if err != nil {
-		return nil, err
+		return Preview{}, ImportSummary{}, err
 	}
-	product, err := s.products.Load(ctx, scope, id)
+	actor, err := s.operator(tctx)
 	if err != nil {
-		return nil, wrapError(CodeNotFound, err, "no such product")
+		return Preview{}, ImportSummary{}, err
 	}
-	if product == nil {
-		return nil, newError(CodeNotFound, "no such product")
+	if cmd.Reason == "" {
+		return Preview{}, ImportSummary{}, newError(CodeInvalidCommand, "a reclassification records why")
 	}
-	if err := product.AssertScope(scope); err != nil {
-		return nil, wrapError(CodeNotFound, err, "no such product")
+	from, err := domain.ParseReference(cmd.From)
+	if err != nil {
+		return Preview{}, ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command names no usable category to move from")
 	}
-	return product, nil
+	to, err := domain.ParseReference(cmd.To)
+	if err != nil {
+		return Preview{}, ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command names no usable category to move to")
+	}
+	if from.Equal(to) {
+		return Preview{}, ImportSummary{}, newError(CodeInvalidCommand, "a reclassification moves products between two different categories")
+	}
+
+	catalog, err := s.loadCatalog(ctx, scope)
+	if err != nil {
+		return Preview{}, ImportSummary{}, err
+	}
+	if catalog.Active().IsZero() {
+		return Preview{}, ImportSummary{}, newError(CodeRefused, "a catalogue with no live version has nothing to reclassify")
+	}
+	live, err := s.imports.Load(ctx, scope, catalog.Active())
+	if err != nil {
+		return Preview{}, ImportSummary{}, s.translate(err, "the live version could not be read")
+	}
+
+	affected := 0
+	for _, p := range live.Products() {
+		if p.Category().Equal(from) {
+			affected++
+		}
+	}
+	preview, phrase, err := previewFor("reclassify",
+		fmt.Sprintf("move %d products from %s to %s in version %s", affected, from, to, live.Id()),
+		affected, live.Id().String()+":"+from.String()+">"+to.String())
+	if err != nil {
+		return Preview{}, ImportSummary{}, err
+	}
+	if cmd.Confirmation == "" {
+		return preview, summaryOf(live, catalog.Active()), nil
+	}
+	if err := confirm(phrase, cmd.Confirmation); err != nil {
+		return preview, ImportSummary{}, err
+	}
+	if affected == 0 {
+		return preview, ImportSummary{}, newError(CodeRefused,
+			"no product in the live version is in that category, so this migration would change nothing")
+	}
+
+	_, summary, err := s.deriveReclassified(ctx, scope, live, from, to, cmd.ImportId, actor)
+	if err != nil {
+		return preview, ImportSummary{}, err
+	}
+	return preview, summary, nil
 }
 
-// Reclassify moves every product in one category to another, as one governed
-// run with the evidence a rollback needs.
-//
-// The caller states how many products it expects to move. A run that would move
-// a different number is refused rather than applied: a bulk command written
-// against a catalogue that has since changed is the case where "it did what I
-// asked" and "it did what I meant" come apart, and the count is the cheapest
-// way for the caller to say what it meant.
-func (s *Service) Reclassify(ctx context.Context, caller sk.TenantContext, command ReclassifyCommand) (*domain.ReclassificationRun, error) {
-	scope, actor, err := admitActor(caller, GrantCatalogAdmin)
-	if err != nil {
-		return nil, err
-	}
-	from, err := domain.ParseCategoryRef(command.From)
-	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the source category is not usable")
-	}
-	to, err := domain.ParseCategoryRef(command.To)
-	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the target category is not usable")
-	}
-	reason, err := domain.ParseReason(command.Reason)
-	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the reason is not usable")
-	}
-
-	found, err := s.products.ListByCategory(ctx, scope, from, MaxReclassificationScan)
-	if err != nil {
-		return nil, wrapError(CodeRefused, err, "the catalogue could not be read")
-	}
-	if len(found) != command.ExpectedTotal {
-		return nil, newError(CodeVersionConflict,
-			"the command expected %d products in %s and found %d; the catalogue moved under it",
-			command.ExpectedTotal, from, len(found))
-	}
-	if len(found) == 0 {
-		return nil, newError(CodeInvalidCommand, "no product is in %s", from)
-	}
-
-	runId, err := domain.ParseMigrationRunId(s.ids.NewId())
-	if err != nil {
-		return nil, wrapError(CodeMisconfigured, err, "the id generator produced an unusable run id")
-	}
+// deriveReclassified builds the superseding import and stores it validated.
+func (s *Service) deriveReclassified(ctx context.Context, scope sk.DataScope, live *domain.CatalogImport,
+	from, to domain.Reference, rawId, actor string) (*domain.CatalogImport, ImportSummary, error) {
 	now := s.clock.Now()
-
-	ids := make([]domain.ProductId, 0, len(found))
-	for _, product := range found {
-		if err := product.AssertScope(scope); err != nil {
-			return nil, wrapError(CodeRefused, err, "the catalogue returned a product from another scope")
-		}
-		ids = append(ids, product.Id())
+	raw := rawId
+	if raw == "" {
+		raw = "imp_" + s.ids.NewId()
 	}
-	run, runEvents, err := domain.ApplyReclassification(scope, runId, from, to, ids, actor, reason, now)
+	id, err := domain.ParseImportId(raw)
 	if err != nil {
-		return nil, wrapError(CodeRefused, err, "the reclassification was refused")
+		return nil, ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command names no valid import id")
+	}
+	// The derived import's source hash names exactly what produced it: the
+	// version it came from and the move. Two identical migrations are then one
+	// import, for the same reason two identical files are.
+	sourceHash := sk.ContentHashOf([]byte("reclassify:" + live.Id().String() + ":" + from.String() + ">" + to.String()))
+
+	derived, events, err := domain.RequestImport(scope, id, sourceHash, live.Vendor(), 1, actor, now)
+	if err != nil {
+		return nil, ImportSummary{}, s.translate(err, "the derived import was refused")
+	}
+	if err := derived.DerivedFrom(live.Id()); err != nil {
+		return nil, ImportSummary{}, s.translate(err, "the derived import could not name what it supersedes")
 	}
 
-	// Each product is moved and stamped with the run, so the rollback can find
-	// exactly what this run touched and no more.
-	for _, product := range found {
-		moved, events, err := product.Reclassify(to, actor, reason, product.Version(), now)
+	restated := make([]domain.CatalogProduct, 0, live.ProductCount())
+	for _, p := range live.Products() {
+		if !p.Category().Equal(from) {
+			moved, err := p.WithCategory(p.Category(), derived.Id(), 1)
+			if err != nil {
+				return nil, ImportSummary{}, s.translate(err, "a product could not be restated")
+			}
+			restated = append(restated, moved)
+			continue
+		}
+		moved, err := p.WithCategory(to, derived.Id(), 1)
 		if err != nil {
-			return nil, wrapError(CodeRefused, err, "product %s could not be reclassified", product.Id())
+			return nil, ImportSummary{}, s.translate(err, "a product could not be reclassified")
 		}
-		stamped, err := moved.AttributeToRun(runId)
-		if err != nil {
-			return nil, wrapError(CodeRefused, err, "product %s could not be attributed to the run", product.Id())
-		}
-		if err := s.products.Save(ctx, scope, stamped, product.Version(), events); err != nil {
-			return nil, wrapError(CodeRefused, err, "product %s could not be saved", product.Id())
-		}
+		restated = append(restated, moved)
 	}
+	sort.Slice(restated, func(i, j int) bool { return restated[i].Sku().String() < restated[j].Sku().String() })
 
-	if err := s.migrations.Create(ctx, scope, run, runEvents); err != nil {
-		return nil, wrapError(CodeRefused, err, "the run could not be recorded")
+	readEvents, err := derived.ReadChunk(1, restated, now)
+	if err != nil {
+		return nil, ImportSummary{}, s.translate(err, "the derived import could not be assembled")
 	}
-	return run, nil
+	validateEvents, err := derived.MarkValidated(now)
+	if err != nil {
+		return nil, ImportSummary{}, s.translate(err, "the derived import did not validate")
+	}
+	all := append(append(events, readEvents...), validateEvents...)
+	if err := s.imports.Create(ctx, scope, derived, all); err != nil {
+		if errors.Is(err, ErrAlreadyExists) {
+			existing, loadErr := s.imports.LoadBySource(ctx, scope, sourceHash)
+			if loadErr != nil {
+				return nil, ImportSummary{}, s.translate(loadErr, "the derived import could not be read")
+			}
+			return existing, summaryOf(existing, domain.ImportId{}), nil
+		}
+		return nil, ImportSummary{}, s.translate(err, "the derived import could not be recorded")
+	}
+	return derived, summaryOf(derived, domain.ImportId{}), nil
 }
 
-// RollbackReclassification undoes one run, restoring every product it moved.
+// GetProduct reads one product from the live version.
+func (s *Service) GetProduct(ctx context.Context, tctx sk.TenantContext, assertedTenant, productId string) (ProductSummary, error) {
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
+	if err != nil {
+		return ProductSummary{}, err
+	}
+	id, err := domain.ParseProductId(productId)
+	if err != nil {
+		return ProductSummary{}, wrapError(CodeInvalidCommand, err, "the request names no valid product id")
+	}
+	active, err := s.activeVersion(ctx, scope)
+	if err != nil {
+		return ProductSummary{}, err
+	}
+	product, err := s.products.Product(ctx, scope, active, id)
+	if err != nil {
+		return ProductSummary{}, s.translate(err, "the product could not be read")
+	}
+	return productSummaryOf(product), nil
+}
+
+// ListProducts pages what the catalogue currently says.
+func (s *Service) ListProducts(ctx context.Context, tctx sk.TenantContext, assertedTenant string, page PageRequest) (ProductPage, error) {
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
+	if err != nil {
+		return ProductPage{}, err
+	}
+	active, err := s.activeVersion(ctx, scope)
+	if err != nil {
+		return ProductPage{}, err
+	}
+	out, err := s.products.Products(ctx, scope, active, clamp(page))
+	if err != nil {
+		return ProductPage{}, s.translate(err, "the catalogue could not be listed")
+	}
+	return out, nil
+}
+
+// ListImports pages a tenant's imports.
+func (s *Service) ListImports(ctx context.Context, tctx sk.TenantContext, assertedTenant string, page PageRequest) (ImportPage, error) {
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
+	if err != nil {
+		return ImportPage{}, err
+	}
+	out, err := s.imports.List(ctx, scope, clamp(page))
+	if err != nil {
+		return ImportPage{}, s.translate(err, "the imports could not be listed")
+	}
+	return out, nil
+}
+
+// GetCatalogState reports where the catalogue is.
+func (s *Service) GetCatalogState(ctx context.Context, tctx sk.TenantContext, assertedTenant string) (CatalogState, error) {
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
+	if err != nil {
+		return CatalogState{}, err
+	}
+	catalog, err := s.loadCatalog(ctx, scope)
+	if err != nil {
+		return CatalogState{}, err
+	}
+	return catalogStateOf(catalog), nil
+}
+
+// activeVersion refuses a read against a catalogue nobody has activated, rather
+// than returning an empty page that reads as "no products".
+func (s *Service) activeVersion(ctx context.Context, scope sk.DataScope) (domain.ImportId, error) {
+	catalog, err := s.loadCatalog(ctx, scope)
+	if err != nil {
+		return domain.ImportId{}, err
+	}
+	if catalog.Active().IsZero() {
+		return domain.ImportId{}, newError(CodeNotFound,
+			"this catalogue has no live version; nothing has been activated")
+	}
+	return catalog.Active(), nil
+}
+
+func (s *Service) mutateImport(ctx context.Context, tctx sk.TenantContext, cmd ImportCommand,
+	apply func(*domain.CatalogImport) ([]domain.Event, error)) (ImportSummary, error) {
+	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantAdmin)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	imp, err := s.loadImport(ctx, scope, cmd.ImportId, cmd.ExpectedVersion)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	expected := imp.Version()
+	events, err := apply(imp)
+	if err != nil {
+		return ImportSummary{}, s.translate(err, "the command was refused")
+	}
+	if err := s.imports.Save(ctx, scope, imp, expected, events); err != nil {
+		return ImportSummary{}, s.translate(err, "the change could not be recorded")
+	}
+	return summaryOf(imp, domain.ImportId{}), nil
+}
+
+func (s *Service) loadImport(ctx context.Context, scope sk.DataScope, rawId string, expected uint64) (*domain.CatalogImport, error) {
+	id, err := domain.ParseImportId(rawId)
+	if err != nil {
+		return nil, wrapError(CodeInvalidCommand, err, "the request names no valid import id")
+	}
+	imp, err := s.imports.Load(ctx, scope, id)
+	if err != nil {
+		return nil, s.translate(err, "the import could not be read")
+	}
+	if !imp.Scope().Equal(scope) {
+		return nil, newError(CodeNotAdmitted, "the stored import belongs to a different scope than the request")
+	}
+	if expected != 0 && imp.Version() != expected {
+		return nil, newError(CodeVersionConflict, "the import moved on since it was read; re-read it and decide again")
+	}
+	return imp, nil
+}
+
+// loadCatalog reads a tenant's catalogue, creating an empty one the first time.
+// A tenant has exactly one, so an absent row is a catalogue nobody has used
+// rather than a missing aggregate.
+func (s *Service) loadCatalog(ctx context.Context, scope sk.DataScope) (*domain.Catalog, error) {
+	catalog, err := s.catalogs.Load(ctx, scope)
+	if err == nil {
+		if !catalog.Scope().Equal(scope) {
+			return nil, newError(CodeNotAdmitted, "the stored catalogue belongs to a different scope than the request")
+		}
+		return catalog, nil
+	}
+	if !IsNotFound(err) {
+		return nil, s.translate(err, "the catalogue could not be read")
+	}
+	fresh, err := domain.NewCatalog(scope, s.clock.Now())
+	if err != nil {
+		return nil, s.translate(err, "a catalogue could not be started")
+	}
+	return fresh, nil
+}
+
+// previewFor derives what a governed command will do and the phrase confirming
+// it requires.
 //
-// Each product is restored through RestoreCategory, which refuses unless the
-// product's own evidence names this run and the value being restored. A run
-// therefore cannot undo a change it did not make, even if a later run moved the
-// same product somewhere else in the meantime.
-func (s *Service) RollbackReclassification(ctx context.Context, caller sk.TenantContext, command RollbackCommand) (*domain.ReclassificationRun, error) {
-	scope, actor, err := admitActor(caller, GrantCatalogAdmin)
+// The phrase comes from a digest of the material the command acts on, so a
+// confirmation cannot be reused for a different change, nor replayed once the
+// catalogue has moved on and the material differs.
+func previewFor(action, summary string, affected int, material string) (Preview, domain.ConfirmationPhrase, error) {
+	digest := sk.ContentHashOf([]byte(action + ":" + material))
+	phrase, err := domain.ConfirmationFor(action, digest)
 	if err != nil {
-		return nil, err
+		return Preview{}, domain.ConfirmationPhrase{}, wrapError(CodeInvalidCommand, err, "the command could not be previewed")
 	}
-	runId, err := domain.ParseMigrationRunId(command.RunId)
-	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the run id is not usable")
-	}
-	reason, err := domain.ParseReason(command.Reason)
-	if err != nil {
-		return nil, wrapError(CodeInvalidCommand, err, "the reason is not usable")
-	}
-
-	run, err := s.migrations.Load(ctx, scope, runId)
-	if err != nil {
-		return nil, wrapError(CodeNotFound, err, "no such run")
-	}
-	if run == nil {
-		return nil, newError(CodeNotFound, "no such run")
-	}
-	if err := run.AssertScope(scope); err != nil {
-		return nil, wrapError(CodeNotFound, err, "no such run")
-	}
-
-	now := s.clock.Now()
-	for _, id := range run.Products() {
-		product, err := s.products.Load(ctx, scope, id)
-		if err != nil || product == nil {
-			return nil, wrapError(CodeRefused, err, "product %s could not be read back", id)
-		}
-		if err := product.AssertScope(scope); err != nil {
-			return nil, wrapError(CodeRefused, err, "the catalogue returned a product from another scope")
-		}
-		restored, events, err := product.RestoreCategory(runId, run.From(), actor, reason, product.Version(), now)
-		if err != nil {
-			return nil, wrapError(CodeRefused, err, "product %s could not be restored", id)
-		}
-		if err := s.products.Save(ctx, scope, restored, product.Version(), events); err != nil {
-			return nil, wrapError(CodeRefused, err, "product %s could not be saved", id)
-		}
-	}
-
-	rolled, events, err := run.RollBack(actor, reason, run.Version(), now)
-	if err != nil {
-		return nil, wrapError(CodeRefused, err, "the run could not be rolled back")
-	}
-	if err := s.migrations.Save(ctx, scope, rolled, run.Version(), events); err != nil {
-		return nil, wrapError(CodeRefused, err, "the run could not be saved")
-	}
-	return rolled, nil
+	return Preview{
+		Action: action, Summary: summary, AffectedCount: affected,
+		Digest: digest.String(), Confirmation: phrase.String(),
+	}, phrase, nil
 }
 
-// Now exposes the service clock for a caller that needs to reason about the
-// same instant the service used.
-func (s *Service) Now() time.Time { return s.clock.Now() }
+// confirm checks what an operator typed against the phrase this exact change
+// requires. The comparison is the domain's, so the trimming rule lives in one
+// place rather than at every call site.
+func confirm(phrase domain.ConfirmationPhrase, typed string) error {
+	if !phrase.Matches(typed) {
+		return newError(CodeConfirmationRequired,
+			"the confirmation does not match this change; re-read the preview and confirm the phrase it names")
+	}
+	return nil
+}
+
+func productsOf(in []ProductInput, importId domain.ImportId, chunk uint32) ([]domain.CatalogProduct, error) {
+	out := make([]domain.CatalogProduct, 0, len(in))
+	for _, raw := range in {
+		sku, err := domain.ParseSku(raw.Sku)
+		if err != nil {
+			return nil, wrapError(CodeInvalidCommand, err, "a product carries no usable vendor key")
+		}
+		name, err := domain.ParseName(raw.Name)
+		if err != nil {
+			return nil, wrapError(CodeInvalidCommand, err, "a product carries no usable name")
+		}
+		vendor, err := domain.ParseReference(raw.Vendor)
+		if err != nil {
+			return nil, wrapError(CodeInvalidCommand, err, "a product names no usable vendor")
+		}
+		var category, warehouse domain.Reference
+		if raw.Category != "" {
+			if category, err = domain.ParseReference(raw.Category); err != nil {
+				return nil, wrapError(CodeInvalidCommand, err, "a product names no usable category")
+			}
+		}
+		if raw.Warehouse != "" {
+			if warehouse, err = domain.ParseReference(raw.Warehouse); err != nil {
+				return nil, wrapError(CodeInvalidCommand, err, "a product names no usable warehouse")
+			}
+		}
+		product, err := domain.NewProduct(sku, name, vendor, category, warehouse, raw.UnitCount, importId, chunk)
+		if err != nil {
+			return nil, wrapError(CodeInvalidCommand, err, "a product is not well formed")
+		}
+		out = append(out, product)
+	}
+	return out, nil
+}
+
+func clamp(page PageRequest) PageRequest {
+	if page.Limit <= 0 {
+		page.Limit = DefaultPageLimit
+	}
+	if page.Limit > MaxPageLimit {
+		page.Limit = MaxPageLimit
+	}
+	return page
+}
+
+func summaryOf(imp *domain.CatalogImport, active domain.ImportId) ImportSummary {
+	return ImportSummary{
+		ImportId: imp.Id().String(), Vendor: imp.Vendor().String(), State: imp.State().String(),
+		ChunkCount: imp.ChunkCount(), ChunksRead: len(imp.Chunks()), ProductCount: imp.ProductCount(),
+		Reason: imp.Reason(), Version: imp.Version(), Live: imp.Id().Equal(active),
+	}
+}
+
+func productSummaryOf(p domain.CatalogProduct) ProductSummary {
+	return ProductSummary{
+		ProductId: p.Id().String(), Sku: p.Sku().String(), Name: p.Name().String(),
+		Vendor: p.Vendor().String(), Category: p.Category().String(), Warehouse: p.Warehouse().String(),
+		UnitCount: p.UnitCount(), StatedBy: p.ImportId().String(),
+	}
+}
+
+func catalogStateOf(c *domain.Catalog) CatalogState {
+	return CatalogState{
+		ActiveImportId: c.Active().String(), Activations: len(c.History()), Version: c.Version(),
+	}
+}
+
+// translate turns a domain refusal or a port failure into a use-case error.
+func (s *Service) translate(err error, detail string) error {
+	var applicationError *Error
+	if asError(err, &applicationError) {
+		return err
+	}
+	var domainError *domain.Error
+	if asDomainError(err, &domainError) {
+		switch domainError.Code {
+		case domain.CodeVersionConflict, domain.CodeIllegalTransition, domain.CodeImmutableVersion, domain.CodeDuplicateChunk:
+			// Each means the aggregate moved on since the caller read it, so a
+			// caller retrying a stale intent deserves a conflict.
+			return wrapError(CodeVersionConflict, err, "%s", detail)
+		case domain.CodeInvalidScope:
+			return wrapError(CodeNotAdmitted, err, "%s", detail)
+		default:
+			return wrapError(CodeRefused, err, "%s", detail)
+		}
+	}
+	return wrapError(CodeRefused, err, "%s", detail)
+}

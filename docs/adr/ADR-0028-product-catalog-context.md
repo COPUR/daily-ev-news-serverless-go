@@ -1,4 +1,4 @@
-# ADR-0028: Product catalog context — governed bulk change, and an actor a caller cannot name
+# ADR-0028: Product catalog, and why a version you can go back to must be frozen
 
 Status: Proposed
 
@@ -6,160 +6,167 @@ Date: 2026-09-14
 
 ## Context
 
-Product catalog is the Supporting subdomain that
-[ADR-0002](ADR-0002-bounded-context-extraction-order-and-data-ownership.md)
-places alongside CPO intelligence in the extraction order, before Newsletter.
-Newsletter, CPO intelligence and four other contexts already exist in this
-repository; this one did not, so the order was being followed everywhere except
-here.
+Product catalog is a supporting context: an anti-corruption layer around vendor
+import contracts, and a supplier of product projections.
+[Domain and integration architecture](../aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md)
+§3 states its invariants as "import is idempotent; chunk validation completes
+before an atomic active-version pointer switch; rollback target remains
+immutable" for `CatalogImport`, and "product identity, version and provenance is
+stable within one import revision" for `CatalogProduct`.
 
-The context is small and its shape is already settled by documents on this
-branch. `docs/api/API_CATALOGUE.md` section 4.14 names five operations,
-`docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` section 5.7 dispositions
-the five surfaces the current platform serves, and
-`docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md` section 3.7 names the
-aggregate: "`Product` aggregate with embedded inventory; vendors, categories,
-warehouses as reference values; import and migration runs under Workflow
-evidence". This record states what the code decided where those documents left
-a choice open, and nothing more.
+Those three clauses are unusually specific, and each of them fails in a
+different way if taken loosely. This record states how each is made checkable
+rather than promised.
 
-One finding drove the design more than the rest. The disposition records, of
-every row in this context:
-
-> Every row in this context currently accepts `X-Catalog-Actor-Id` as an
-> alternative to the operator session. A caller-supplied header naming the
-> actor is the confused-deputy pattern the domain map's supersession table
-> names, and it is finding A-1.
-
-A context whose every route lets the caller nominate who is acting cannot
-produce evidence, because the actor on the evidence is whoever the caller said.
-Since this context's whole job at G7 is governed bulk change — reclassify a
-category, roll it back — evidence is most of what it is for.
+The context is Proposed code under the ADR-0021 exception, alongside the five
+contexts already recorded.
 
 ## Decision
 
-1. **The actor is never a parameter a caller controls.** `ImportCatalogCommand`,
-   `ReclassifyCommand` and `RollbackCommand` have no actor field. Each use case
-   takes the subject from the verified `TenantContext` that admission issued, and
-   the domain refuses any command carrying a blank actor. Finding A-1 is closed
-   by the type, not by a validation rule that a later route could forget.
+1. **An import's identity for retry purposes is the hash of the file, not an
+   identifier a caller supplies.** A hash of the bytes cannot disagree with the
+   bytes. The source-hash row is written in the same commit as the import, so a
+   second offer of the same file collides on a row that already exists. Keys are
+   per tenant, so two tenants may load the same vendor file.
 
-2. **Inventory lives inside the `Product` aggregate; vendors, categories and
-   warehouses stay references.** A stock level is meaningless apart from the
-   product it counts and the two have to change together, so inventory is inside
-   the consistency boundary. The other three are held as opaque references and
-   never created here, so importing a catalogue cannot quietly make this context
-   the authority for a fact another context states (P-01).
+2. **An import declares its chunk count up front.** Without it, completeness is
+   unanswerable: a file that stopped early looks finished. A missing chunk and a
+   failed chunk both fail the same check, which is why a partial file cannot be
+   activated.
 
-3. **An import is bound to the bytes it was accepted for.** The payload arrives
-   through the bounded upload flow; this context holds the object reference and
-   the content hash the validation chain settled on, never a storage key and
-   never the rows. The worker that later applies the import presents the hash of
-   what it actually read, and a mismatch is refused. A file swapped between
-   acceptance and application is caught rather than imported.
+3. **A chunk is accounted for once.** Re-reading one would let a second attempt
+   change what an earlier check approved, which is the immutability defect one
+   step earlier than the version that suffers from it.
 
-4. **Bulk reclassification is version-checked against a count the caller
-   states.** `ReclassifyCommand` carries `ExpectedTotal`. A run that would move a
-   different number of products is refused. A bulk command written against a
-   catalogue that has since changed is exactly where "it did what I asked" and
-   "it did what I meant" come apart, and the count is the cheapest way for the
-   caller to say what it meant.
+4. **The active-version pointer lives on the `Catalog` aggregate, not on the
+   import.** Switching it is then a single write. An import that could mark
+   itself active would make activation two writes, and between them a catalogue
+   with no active version, or two, is reachable. The repository commits the
+   catalogue and the import it activated together, checking both expected
+   versions before either row moves.
 
-5. **A run records every product it moved, and a rollback restores only those.**
-   The run holds the product list rather than the filter that produced it,
-   because a filter re-run later matches a different set. Each product carries
-   its own reclassification evidence stamped with the run id, and
-   `Product.RestoreCategory` refuses unless the run id and the original value
-   both match what the product itself recorded. A run therefore cannot undo a
-   change it did not make, even when a later change moved the same product
-   somewhere else.
+5. **An activated import is terminal.** It takes no more chunks and cannot be
+   rejected. That is exactly what makes it a rollback target: a target that
+   could change is not one. Superseding it is another import becoming active,
+   which does not touch it.
 
-6. **Rolling back a rollback is refused.** `MigrationRolledBack` is terminal. A
-   second reversal would make the evidence trail ambiguous about which
-   classification is in force.
+6. **A rollback target must be a version this catalogue actually served.**
+   Rolling back to something merely validated would point the catalogue at a
+   version nobody ever saw and which is not frozen.
 
-7. **No state has a self-transition, in any of the three tables.** A redelivered
-   command is refused rather than absorbed, so a caller never believes something
-   moved when it did not, and a "reclassification" to the category a product is
-   already in cannot record rollback evidence that would restore nothing.
+7. **A product's identity is derived from the vendor's key, and what it says
+   belongs to the import that said it.** Deriving makes "the same product"
+   answerable across imports; scoping the statement to the import is what leaves
+   an earlier version readable exactly as it was. Product rows are keyed
+   import-first, so a newer version writes different rows rather than
+   overwriting older ones. The immutability rule is a key layout, not a promise.
 
-8. **Applying an import is the system branch; everything else is a person's.**
-   CMD-CAT-001 names services as the issuers of the apply step, so `ApplyImport`
-   refuses an actor however many grants it holds, and the other use cases refuse
-   a system actor. `catalog:read` and `catalog:admin` are separate grants,
-   because the people who look up a product are not the people who rewrite a
-   category.
+8. **A reclassification supersedes rather than edits.** It derives a new import
+   from the live one, restating every product and moving the ones in scope, and
+   leaves it **validated but not activated**. A migration is therefore two
+   decisions, and the version it came from is untouched.
+
+9. **Governed commands preview before they act.** A rollback or a
+   reclassification with no confirmation returns what it would do, how many
+   products it affects, and the phrase required to confirm it. The phrase is
+   derived from a digest of the material involved, so it cannot be learned once
+   and reused, and a confirmation cannot be replayed once the catalogue has
+   moved on.
+
+10. **Changing what the catalogue says is a person's decision.** A service
+    principal is refused every path that alters what readers see. A worker doing
+    that unattended is how a bad vendor file becomes everybody's problem at
+    three in the morning.
+
+11. **Reading and administering are separate grants**, `catalog:read` and
+    `catalog:admin`. Holding one never implies the other.
+
+12. **One fact crosses the context boundary:** EVT-CAT-001
+    `catalog.import.activated.v1`, carrying counts and the version replaced,
+    never the products. It distinguishes a rollback from a promotion, because
+    the two mean opposite things to anyone watching and a consumer that could
+    not tell them apart would treat a recovery as a release.
+
+## A contradiction between two package documents, resolved
+
+[Tenant access implementation plan](../aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
+§3.7 lists the current platform's `catalog.product.changed` topic as porting to
+a `catalog.product.changed.v1` tenant fact. The integration event catalogue in
+§7 of the domain document lists only EVT-CAT-001 for this context, and its
+preamble says the catalogue is deliberately small and internal step details stay
+local.
+
+The domain document wins, and the plan's row is amended in this change rather
+than left contradicting it. A fact per product for a whole import is an
+unbounded fan-out of internal steps, and an activation already tells a read
+model that everything it holds for this tenant is superseded. If a per-product
+fact is later shown to be needed, it is a catalogue addition with its own
+record, not an assumption.
 
 ## Consequences
 
 ### Positive
 
-- Finding A-1 is closed structurally. There is no field for a caller-supplied
-  actor, so no future route can accidentally honour one.
-- The rollback is exact rather than approximate, and provably so: the tests
-  include a product moved again after the run, which the rollback then refuses
-  rather than silently restoring to the wrong value.
-- A swapped import file is a refusal rather than a silent data change.
+- "What did the catalogue say last Tuesday, and who changed it" is answerable
+  from the record, because no version is ever edited.
+- A migration that would change nothing is refused rather than run, so an
+  operator learns that from the preview rather than from a no-op activation.
 
 ### Negative and accepted risks
 
-- `ExpectedTotal` makes a bulk reclassification fail on a busy catalogue that
-  changed between the caller reading it and issuing the command. That is the
-  intended trade: a refused command is cheaper than an unintended bulk move, and
-  the caller re-reads and re-issues.
-- Holding the product list on the run bounds a run at `MaxProductsPerRun`
-  (10,000) and at `MaxReclassificationScan` (1,000) in the use case. A larger
-  reclassification needs a different design — probably a Workflow-driven run in
-  batches — and this record does not provide one.
-- Discontinued is terminal, so reinstating a withdrawn line means a new product
-  with a new identity. That is deliberate, and it will be wrong for the case
-  where a line genuinely returns unchanged.
+- Every version stores its own product rows, so a catalogue with many versions
+  stores each product many times. That is the price of immutability, bounded by
+  200 activations per catalogue; beyond that the catalogue is refused rather
+  than trimmed, because trimming is the deletion this decision exists to avoid.
+- A reclassification restates the whole live version into one chunk, which caps
+  a reclassifiable catalogue at the per-chunk product bound. A larger catalogue
+  needs chunked derivation, which is not built.
+- The confirmation phrase is not a secret and is not rate-limited here. It
+  prevents mistakes and replay, not a determined operator.
+- Products are read through the active version only. There is no way to read a
+  superseded version's products through the use cases, though the rows remain.
 
 ### Alternatives considered
 
-- **Inventory as its own aggregate.** Rejected: every stock change would then
-  need a cross-aggregate transaction to stay consistent with the product it
-  counts, which is the coupling an aggregate boundary exists to avoid.
-- **Rollback by re-running the filter inverted.** Rejected: a filter re-run later
-  matches a different set, so the rollback would touch products the run never
-  did.
-- **Taking the actor from the command and validating it against the context.**
-  Rejected: a field that is sometimes authoritative is a field someone will one
-  day trust. Removing it is cheaper than guarding it.
+| Alternative | Why rejected or deferred |
+| --- | --- |
+| A caller-supplied idempotency key for imports | A hash of the file cannot disagree with the file; a key can |
+| The active pointer on the import | Activation becomes two writes, with a no-active or two-active state between them |
+| Editing products in place | Every earlier version becomes a description of the present rather than a record of the past |
+| Activating the reclassified version automatically | A migration should be two decisions, not one |
+| A generic "yes" confirmation | A phrase that matches anything is a checkbox |
+| Emitting a fact per changed product | Unbounded fan-out of internal steps; the activation already says everything changed |
 
 ### Affected requirement, NFR and principle IDs
 
-`P-01` (one authority per fact), `P-06` (explicit `DataScope`), `P-07` (tenant
-identity only from verified admission), `P-11` (context integration through
-contracts and commands), `NFR-MNT-002` (coverage), `NFR-TEN-001` (tenant
-isolation), CMD-CAT-001 and EVT-CAT-001.
+P-06 (explicit scope), P-07 (verified identity), P-11, P-12 (dependencies
+inward), P-14, P-16 (access patterns before tables), P-21 (governed operator
+commands: preview, reason, confirmation phrase). Event EVT-CAT-001. Command
+CMD-CAT-001. Grants `catalog:read`, `catalog:admin`.
 
 ### Enforcement
 
-- `tools/archcheck` rules `layer`, `layer-position`, `boundary`, `cross-context`,
-  `package-name`, `domain-tags`, `scope-parameter` and `context-value` all apply
-  to `internal/catalog` and pass.
-- `make cover` holds the domain at 85% and the application at 75%; this context
-  measures 96.6% and 84.9%.
-- `make test-tenant-isolation` selects this context's isolation tests by their
-  `TestTenantIsolation` prefix along with every other context's.
-- What is **not** enforced by tooling: nothing yet checks that a route handler
-  ignores an `X-Catalog-Actor-Id` header, because no inbound adapter for this
-  context exists. When WP-7.2 adds one, that check belongs with it. Until then
-  clause 1 is enforced by the absence of a field, which an inbound adapter
-  cannot reintroduce without changing the command type this record names.
+`make verify`. Specifically
+`TestNothingIsVisibleUntilEveryChunkHasBeenChecked`,
+`TestAnActivatedVersionIsFrozenAndIsTheOnlyRollbackTarget`,
+`TestTheActiveVersionSwitchesInOneWrite`,
+`TestAChunkIsReadOnceAndAProductAppearsOnce`,
+`TestTheSameFileOfferedTwiceIsOneImport`,
+`TestAnEarlierVersionIsUnchangedAndRollingBackRestoresIt`,
+`TestAReclassificationSupersedesAndLeavesTheOldVersionIntact`,
+`TestAConfirmationPhraseIsBoundToWhatItConfirms`,
+`TestChangingTheCatalogueIsAnOperatorsDecision` and
+`TestTenantIsolationACatalogueIsReadableOnlyInsideItsOwnTenant`.
+
+Dropping the tenant from the catalogue partition, removing the completeness
+check, and skipping the confirmation comparison each fail a named test.
 
 ### Ratified at
 
-G7 ratifies this record with WP-7.2. Until then everything under
-`internal/catalog` is Proposed code with no authority under
-[ADR-0021](ADR-0021-go-module-identity-and-pre-g0-implementation-start.md), and
-no gate outcome depends on it.
+G0.
 
 ## Related backlog items
 
-WP-7.2 (the catalogue work package), WP-8.x (porting the seven `catalog_*`
-collections), and the DATA-11 key design that
-[ADR-0003](ADR-0003-dynamodb-keys-indexes-consistency-and-retention.md) proposes,
-which the outbound adapter for this context will need and which the owner has
-not accepted.
+WP-7.2, WP-7.4, WP-8.x (the seven `catalog_*` collections), ADR-0006 (identity
+provider), ADR-0003/0004 (AWS SDK admission), ADR-0027 (the governed-command
+shape this follows).

@@ -6,11 +6,9 @@ import (
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// Event is a fact this context produces.
-//
-// Every event carries its scope, so a consumer never infers which tenant a fact
-// belongs to from a queue it happens to trust. Delivery is at least once and
-// consumers are idempotent; nothing here promises otherwise.
+// Event is a fact this context produces. Every event carries its scope, so a
+// consumer never infers which tenant a fact belongs to from a queue it happens
+// to trust.
 type Event interface {
 	EventName() string
 	Scope() sk.DataScope
@@ -36,41 +34,88 @@ func (e eventBase) AggregateId() string      { return e.aggregate }
 func (e eventBase) AggregateVersion() uint64 { return e.version }
 func (e eventBase) OccurredAt() time.Time    { return e.at }
 
-// Aggregate names carried on every fact so one stream stays readable.
+// Aggregate type names, carried on every fact so one stream stays readable.
 const (
-	AggregateProduct      = "Product"
-	AggregateImport       = "CatalogImport"
-	AggregateMigrationRun = "ReclassificationRun"
+	AggregateImport  = "CatalogImport"
+	AggregateCatalog = "Catalog"
 )
 
-// Event names. Adding a field is a minor change; removing or re-meaning one
-// needs a new major version and a new name.
+// Event names.
+const (
+	EventImportRequested = "catalog.import.requested.v1"
+	EventChunkRead       = "catalog.import.chunk_read.v1"
+	EventChunkFailed     = "catalog.import.chunk_failed.v1"
+	EventImportValidated = "catalog.import.validated.v1"
+	EventImportRejected  = "catalog.import.rejected.v1"
+
+	EventImportActivated = "catalog.import.activated.v1"
+	EventRolledBack      = "catalog.version.rolled_back.v1"
+)
+
+// ImportRequested records a vendor file offered for loading.
+type ImportRequested struct {
+	eventBase
+	Vendor      string
+	SourceHash  string
+	ChunkCount  uint32
+	RequestedBy string
+}
+
+// ChunkRead records one part read and checked, and how many remain.
+type ChunkRead struct {
+	eventBase
+	Chunk        uint32
+	ProductCount int
+	Remaining    uint32
+}
+
+// ChunkFailed records one part that could not be read, and why.
+type ChunkFailed struct {
+	eventBase
+	Chunk   uint32
+	Problem string
+}
+
+// ImportValidated records a file complete and well formed. It is not visible
+// yet: that is the catalogue's decision.
+type ImportValidated struct {
+	eventBase
+	ProductCount int
+	ChunkCount   uint32
+}
+
+// ImportRejected records an import that will never be activated.
+type ImportRejected struct {
+	eventBase
+	Reason string
+}
+
+// ImportActivated is EVT-CAT-001: this import is now what the catalogue says.
 //
-// EventProductChanged is EVT-CAT-001 as the bill of materials names it. The
-// others are this context's own, and none of them leaves the platform: a
-// consumer that needs "something about this product changed" subscribes to
-// EVT-CAT-001 and does not have to learn this context's internal vocabulary.
-const (
-	EventProductChanged      = "catalog.product.changed.v1"
-	EventProductCreated      = "catalog.product.created.v1"
-	EventProductReclassified = "catalog.product.reclassified.v1"
-	EventProductRepriced     = "catalog.product.repriced.v1"
-	EventProductRestocked    = "catalog.product.restocked.v1"
-	EventProductDiscontinued = "catalog.product.discontinued.v1"
-	EventImportAccepted      = "catalog.import.accepted.v1"
-	EventImportApplied       = "catalog.import.applied.v1"
-	EventImportRejected      = "catalog.import.rejected.v1"
-	EventMigrationApplied    = "catalog.migration.applied.v1"
-	EventMigrationRolledBack = "catalog.migration.rolled-back.v1"
-)
+// It carries counts and the version it replaced, not the products. A consumer
+// that needs the products reads them; putting a whole catalogue on the bus
+// would make an unbounded payload out of a fact whose purpose is to say that
+// the catalogue changed.
+type ImportActivated struct {
+	eventBase
+	ImportId     string
+	Vendor       string
+	ProductCount int
+	SourceHash   string
+	Replaced     string
+	ActivatedBy  string
+	// Rollback is true when this activation restored an earlier version rather
+	// than promoting a new one. The two mean different things to anyone
+	// watching, so the fact keeps them apart.
+	Rollback bool
+}
 
-func productEvent(name string, p *Product, at time.Time) Event {
-	return eventBase{
-		name:          name,
-		scope:         p.scope,
-		aggregateType: AggregateProduct,
-		aggregate:     p.id.String(),
-		version:       p.version,
-		at:            at.UTC(),
-	}
+// RolledBack records the catalogue being returned to an earlier version, as a
+// separate local fact alongside the activation the outside world sees.
+type RolledBack struct {
+	eventBase
+	To      string
+	From    string
+	Reason  string
+	ActedBy string
 }

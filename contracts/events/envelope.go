@@ -21,6 +21,7 @@ const (
 	NewsletterVersionCreated  = "newsletter.version.created.v1"
 	PipelineRunProgressed     = "pipeline.run.progressed.v1"
 	PipelineRunTerminated     = "pipeline.run.terminated.v1"
+	CatalogImportActivated    = "catalog.import.activated.v1"
 
 	// SchemaVersion is the envelope schema version; it never means the
 	// aggregate version.

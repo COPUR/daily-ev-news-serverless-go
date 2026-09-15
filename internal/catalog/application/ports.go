@@ -7,65 +7,105 @@ import (
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// Grants this context requires. They follow the kernel's
-// `<context>:<capability>` grammar and match the operation inventory: reading
-// the catalogue and administering it are separate capabilities, because the
-// people who look up a product are not the people who rewrite a category.
-const (
-	GrantCatalogRead  sk.Grant = "catalog:read"
-	GrantCatalogAdmin sk.Grant = "catalog:admin"
-)
-
-// CommandFamilyCatalogImport is CMD-CAT-001, the command family a system actor
-// must be allowlisted for to drive an import to completion.
-const CommandFamilyCatalogImport = "CMD-CAT-001"
-
-// ProductRepository is the authority for products.
+// ImportRepository is the authority for imports.
 //
-// Create and Save take the aggregate together with the events it produced and
-// commit them in one atomic write: the decision and the fact that announces it
-// cannot diverge, because there is no second write to fail. Delivery is at
-// least once and consumers are idempotent; this port never promises otherwise.
-type ProductRepository interface {
-	Load(ctx context.Context, scope sk.DataScope, id domain.ProductId) (*domain.Product, error)
-	Create(ctx context.Context, scope sk.DataScope, product *domain.Product, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, product *domain.Product, expected uint64, events []domain.Event) error
-	// ListByCategory returns the products in one category. It takes the scope
-	// explicitly and returns only that tenant's rows; a reclassification uses it
-	// to find what it is about to move.
-	ListByCategory(ctx context.Context, scope sk.DataScope, category domain.ReferenceRef, limit int) ([]*domain.Product, error)
-}
-
-// ImportRepository is the authority for import runs.
+// LoadBySource is what makes an import idempotent. The same vendor file offered
+// twice is the same import, and only storage can answer that atomically with
+// the write that would otherwise create a duplicate.
 type ImportRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.ImportId) (*domain.CatalogImport, error)
-	Create(ctx context.Context, scope sk.DataScope, run *domain.CatalogImport, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, run *domain.CatalogImport, expected uint64, events []domain.Event) error
+	LoadBySource(ctx context.Context, scope sk.DataScope, hash sk.ContentHash) (*domain.CatalogImport, error)
+	Create(ctx context.Context, scope sk.DataScope, imp *domain.CatalogImport, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, imp *domain.CatalogImport, expected uint64, events []domain.Event) error
+	List(ctx context.Context, scope sk.DataScope, page PageRequest) (ImportPage, error)
 }
 
-// MigrationRepository is the authority for reclassification runs.
-type MigrationRepository interface {
-	Load(ctx context.Context, scope sk.DataScope, id domain.MigrationRunId) (*domain.ReclassificationRun, error)
-	Create(ctx context.Context, scope sk.DataScope, run *domain.ReclassificationRun, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, run *domain.ReclassificationRun, expected uint64, events []domain.Event) error
-}
-
-// ObjectValidator answers whether an uploaded object has passed the platform's
-// validation chain and what hash it settled on.
+// CatalogRepository is the authority for the active version pointer.
 //
-// The catalogue never reads the bytes itself and never names a storage key. It
-// asks this port about a reference the upload flow issued, and the hash that
-// comes back is what the import is bound to.
-type ObjectValidator interface {
-	// Validated returns the accepted content hash for an object reference, and
-	// ErrNotFound when the object is unknown or has not passed validation.
-	Validated(ctx context.Context, scope sk.DataScope, objectRef string) (sk.ContentHash, error)
+// SaveWithImport commits the catalogue and the import it activated in one
+// write. They are two aggregates and one decision: a catalogue pointing at an
+// import that storage does not record as activated is a state no reader can
+// make sense of.
+type CatalogRepository interface {
+	Load(ctx context.Context, scope sk.DataScope) (*domain.Catalog, error)
+	SaveWithImport(ctx context.Context, scope sk.DataScope, catalog *domain.Catalog, expectedCatalog uint64,
+		imp *domain.CatalogImport, expectedImport uint64, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, catalog *domain.Catalog, expected uint64, events []domain.Event) error
 }
 
-// IdGenerator mints the opaque identifiers this context assigns.
+// ProductReader answers what the catalogue currently says.
 //
-// It is a port because an identifier has to be predictable in a test and
-// unguessable in production, and those are different implementations.
-type IdGenerator interface {
-	NewId() string
+// It reads the active version only. A reader that could name a version would
+// let a caller read a draft nobody activated, which is the visibility rule the
+// import aggregate exists to keep.
+type ProductReader interface {
+	Product(ctx context.Context, scope sk.DataScope, active domain.ImportId, id domain.ProductId) (domain.CatalogProduct, error)
+	Products(ctx context.Context, scope sk.DataScope, active domain.ImportId, page PageRequest) (ProductPage, error)
+}
+
+// PageRequest bounds a listing. The limit is clamped by the service, so a
+// caller cannot ask for an unbounded scan.
+type PageRequest struct {
+	Limit  int
+	Cursor string
+}
+
+// ImportPage is one page of import summaries.
+type ImportPage struct {
+	Items      []ImportSummary
+	NextCursor string
+}
+
+// ImportSummary is the read projection of an import. It omits the products: a
+// listing is an inventory of attempts, not a way to read every catalogue.
+type ImportSummary struct {
+	ImportId     string
+	Vendor       string
+	State        string
+	ChunkCount   uint32
+	ChunksRead   int
+	ProductCount int
+	Reason       string
+	Version      uint64
+	Live         bool
+}
+
+// ProductPage is one page of what the catalogue says.
+type ProductPage struct {
+	Items      []ProductSummary
+	NextCursor string
+}
+
+// ProductSummary is one product as a reader sees it, with the import that
+// stated it, so provenance travels with the answer.
+type ProductSummary struct {
+	ProductId string
+	Sku       string
+	Name      string
+	Vendor    string
+	Category  string
+	Warehouse string
+	UnitCount uint32
+	StatedBy  string
+}
+
+// CatalogState is where the catalogue is.
+type CatalogState struct {
+	ActiveImportId string
+	Activations    int
+	Version        uint64
+}
+
+// Preview is what a governed command will do, and the phrase required to
+// confirm it.
+//
+// It is returned before anything changes. An operator confirms a specific
+// preview, not a category of action, which is why the phrase is derived from
+// the preview's own digest.
+type Preview struct {
+	Action        string
+	Summary       string
+	AffectedCount int
+	Digest        string
+	Confirmation  string
 }

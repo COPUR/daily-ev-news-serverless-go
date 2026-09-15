@@ -560,7 +560,7 @@ editorial judgement its own dependency (ADR-0025).
 | EVT-CPO-003 | `cpo.watch.changed.v1` | CPO intelligence | tenant read model/audit | watch ID |
 | EVT-CPO-004 | `cpo.watch.removed.v1` | CPO intelligence | tenant read model/audit | watch ID |
 | EVT-CPO-005 | `cpo.station.snapshot.accepted.v1` | CPO intelligence | platform CPO fan-out planner/read model | station ID |
-| EVT-CAT-001 | `catalog.import.activated.v1` | Product catalog | read model/audit | import ID |
+| EVT-CAT-001 | `catalog.import.activated.v1` | Product catalog | read model/audit | import ID. Carries counts and the version replaced, never the products, and distinguishes a rollback from a promotion (ADR-0028). It is the only fact this context exports; a per-product change fact is deliberately not in the catalogue |
 | EVT-WFL-001 | `pipeline.run.progressed.v1` | Workflow operations | progress/read model | run ID. Names both the stage left and the stage reached, so a consumer can tell a retry from an advance (ADR-0027) |
 | EVT-WFL-002 | `pipeline.run.terminated.v1` | Workflow operations | operations/read model | run ID. Distinguishes completed, failed and abandoned: a run someone stopped on purpose is not an incident (ADR-0027) |
 | EVT-TEN-001 | `tenant.membership.changed.v1` | Tenant Management | identity/access projections, audit | tenant ID + subject ID |

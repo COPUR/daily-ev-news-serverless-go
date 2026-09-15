@@ -1003,47 +1003,59 @@ content and nothing of it is lost.
 `tracecheck-registers` pass. Tenant Management covers 97.0% (domain) and 86.8%
 (application). `ARTIFACT_MANIFEST.sha256` is regenerated last.
 
-## 2026-09-14 — Product catalog context (WP-7.2, code tier)
+## 2026-09-14 — Product catalog, and a contradiction between two package documents (ADR-0028)
 
-Inputs: `docs/api/API_CATALOGUE.md` section 4.14 (five operations),
-`docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` section 5.7 (five
-current surfaces and their disposition), `docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md`
-section 3.7 (the aggregate and the grants), and ADR-0002's extraction order.
+The domain document states three invariants for `CatalogImport` in one sentence.
+Each fails differently if taken loosely, so each is made checkable here rather
+than promised.
 
-The context was written test-first as `internal/catalog`, domain and application
-layers. It is the seventh bounded context in the repository and, by ADR-0002's
-order, one that should have arrived before Newsletter — which already existed.
-It is recorded in ADR-0028.
-
-### What the code decided
-
-| # | Question the documents left open | Decision |
+| # | Action | Result |
 | --- | --- | --- |
-| K-01 | Finding A-1: every current catalogue route accepts `X-Catalog-Actor-Id` as an alternative to the operator session, which is the confused-deputy pattern. | No command type in this context has an actor field. Every use case reads the subject from the verified `TenantContext`, and the domain refuses a blank actor. The finding is closed by the type rather than by a validation rule a later route could forget. |
-| K-02 | How exact does a rollback have to be? | Exact. The run records the product list rather than the filter, each product carries its own evidence stamped with the run id, and `RestoreCategory` refuses unless both the run id and the original value match what the product itself recorded. A product moved again after the run is refused rather than silently restored to the wrong value, and there is a test for precisely that. |
-| K-03 | What stops a bulk command written against a stale view of the catalogue? | `ExpectedTotal`. The caller states how many products it expects to move and a different number is refused. This is where "it did what I asked" and "it did what I meant" come apart, and the count is the cheapest way to say what was meant. |
-| K-04 | Where does inventory live? | Inside the `Product` aggregate. A stock level is meaningless apart from the product it counts and the two must change together. Vendors, categories and warehouses stay references, so an import cannot make this context the authority for a fact another context states (P-01). |
-| K-05 | What is an import bound to? | The content hash the validation chain settled on. The worker presents the hash of what it actually read and a mismatch is refused, so a file swapped between acceptance and application is caught rather than imported. This context never holds the rows and never names a storage key. |
+| R-1 | An import's retry identity is the hash of the file, not a caller-supplied key | A hash of the bytes cannot disagree with the bytes. The source row commits with the import, so a second offer collides. Keys are per tenant |
+| R-2 | An import declares its chunk count up front | Without it completeness is unanswerable: a file that stopped early looks finished. A missing chunk and a failed chunk fail the same check |
+| R-3 | A chunk is accounted for once | Re-reading one lets a second attempt change what an earlier check approved: the immutability defect, one step earlier |
+| R-4 | The active-version pointer lives on the `Catalog`, not the import | Switching it is one write. An import that could mark itself active makes activation two writes, with a no-active or two-active state between them. The repository commits both aggregates together, checking both expected versions first |
+| R-5 | An activated import is terminal | It takes no more chunks and cannot be rejected. That is exactly what makes it a rollback target: a target that could change is not one |
+| R-6 | A rollback target must be a version this catalogue actually served | Rolling back to something merely validated would point at a version nobody saw and which is not frozen |
+| R-7 | Product rows are keyed import-first | A newer version writes different rows rather than overwriting older ones. The immutability rule is a key layout, not a promise |
+| R-8 | A reclassification derives a new validated version and does not activate it | A migration is two decisions, and the version it came from is untouched |
+| R-9 | Governed commands preview, then require a phrase derived from that preview's digest | A phrase cannot be learned once and reused, nor replayed once the catalogue has moved on. A migration that would change nothing is refused rather than run |
+| R-10 | A service principal is refused every path that changes what readers see | A worker doing that unattended is how a bad vendor file becomes everybody's problem at three in the morning |
 
-Three bounds are stated rather than assumed: `MaxProductsPerRun` (10,000),
-`MaxReclassificationScan` (1,000) and `MaxOnHand` (100,000,000, above which a
-quantity is a unit error rather than a number). Discontinued is terminal, so a
-line that returns is a new product with a new identity — deliberate, and
-recorded in ADR-0028 as an accepted risk rather than a neutral choice.
+### A contradiction between two package documents
 
-### Verification
+The tenant access plan §3.7 ports the current platform's `catalog.product.changed`
+topic to a `catalog.product.changed.v1` tenant fact. The integration event
+catalogue in §7 of the domain document lists only EVT-CAT-001 for this context,
+and its own preamble says internal step details stay local.
 
-`make verify` passes end to end. Coverage measures 96.6% for
-`internal/catalog/domain` against an 85% floor and 84.9% for
-`internal/catalog/application` against 75%. The first domain pass measured 81.8%
-and the gap was closed with tests for the untested refusal branches — the
-accessors, the scope assertions on both run aggregates, and the version and
-attribution checks — rather than by lowering the floor. The manifest is
-regenerated last.
+The domain document wins. A fact per product for a whole import is an unbounded
+fan-out of internal steps, and an activation already tells a read model that
+everything it holds for this tenant is superseded. The plan's row is amended in
+the same change, so the two documents agree rather than one silently losing.
 
-### Not built, and why
+This is the second documented contradiction resolved by amending rather than
+by choosing silently; the first was the editorial lifecycle against the pipeline
+state list in ADR-0022.
 
-No inbound adapter and no route: WP-7.2 adds those, and the operation inventory
-they would name is on this branch rather than on `main`. No outbound adapter:
-the real one needs the DATA-11 key design ADR-0003 proposes, which the owner has
-not accepted. No deployable. Nothing here is evidence that G7 passed.
+### The gates were broken to check they bite
+
+| Break | Failures | Reverted |
+| --- | --- | --- |
+| Drop the tenant from the catalogue partition | `TestTenantIsolationACatalogueIsReadableOnlyInsideItsOwnTenant` | yes |
+| Remove the chunk completeness check | `TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked`, `TestNothingIsVisibleUntilEveryChunkHasBeenChecked`, `TestStoredStateIsRecheckedWhenItIsReadBack` | yes |
+| Skip the confirmation comparison | `TestAnEarlierVersionIsUnchangedAndRollingBackRestoresIt` | yes |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-33 | Chunked derivation for a reclassification | It restates the live version into one chunk, capping a reclassifiable catalogue at the per-chunk product bound. A larger catalogue needs chunked derivation |
+| N-34 | Reading a superseded version's products | The rows remain and are addressable, but no use case exposes them. What that should be for is a product question, not a storage one |
+| N-35 | Rate limiting on confirmation phrases | The phrase prevents mistakes and replay, not a determined operator. Rate limiting is an edge concern |
+| N-36 | A deployable | Waits on ADR-0006, like the five contexts before it |
+
+### Verification performed
+
+`make verify` passes. Coverage: catalog domain 95.0%, application 82.3%,
+adapters 76.7%, each against its per-layer floor.
