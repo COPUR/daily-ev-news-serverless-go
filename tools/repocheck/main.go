@@ -1,5 +1,8 @@
 // Command repocheck enforces repository hygiene: no secret-shaped literals, no
-// absolute developer paths, no real contact addresses, and no unformatted Go.
+// absolute developer paths, no real contact addresses, no committed compiled
+// binaries, a branch name that says what the change carries, and no dependency
+// outside the inventory. Formatting is not checked here; `make fmt-check` runs
+// gofmt as its own gate.
 //
 // It reads only the working tree and needs no network and no cloud credential.
 package main

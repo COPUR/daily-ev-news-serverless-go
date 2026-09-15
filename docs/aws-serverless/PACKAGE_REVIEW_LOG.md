@@ -925,7 +925,7 @@ WP-0.4 ADRs, `tools/tracecheck` and two archcheck rules (PR #11).
 | C-04 | `archcheck`'s `scope-parameter` rule exempted only a function returning an `AdmissionDecision`, so C-02's signature would have been pushed into taking the scope it exists to derive. | The exemption names both admission results. Failing test first. |
 | C-05 | `repocheck`'s `absolute-home-path` rule read the `/users/` segment of a documented remote endpoint as a developer's home directory, failing the build on the API catalogue. | The rule now ignores `http(s)` URL paths and still catches a home path written as a `file:` URL. Failing test first; the guardrail was narrowed to what it means, not relaxed to let the artefact pass. |
 | C-06 | `repocheck`'s branch standard did not admit the `claude/` prefix, which fails CI before it reaches any content. | Ported, with the development plan's prose on why the two coding-agent prefixes exist. Failing test first. |
-| C-07 | Four **compiled guardrail binaries** were committed at the repository root — `archcheck`, `covercheck` and `repocheck` as Mach-O from one line, and `tracecheck` as Linux ELF added by this consolidation's own previous commit — and the artifact manifest was tracking them as artefacts. `make` runs these with `go run`. | Removed and ignored. A machine-specific binary is not an artefact. |
+| C-07 | Four **compiled guardrail binaries** were committed at the repository root — `covercheck` and `repocheck` as macOS arm64 from one line, `archcheck` and `tracecheck` as Linux ELF, both put there by this consolidation's own previous commit — and the artifact manifest pinned three of the four names, never `tracecheck`, with the `archcheck` line still holding the hash of a superseded Mach-O build. `make` runs these with `go run`. | Removed and ignored. A machine-specific binary is not an artefact. |
 | C-08 | `scripts/verify_artifacts.py` had been merged into unparseable Python: two provenance-count blocks interleaved, an `errors.append(` never closed, and a duplicated entry in `REQUIRED_FILES`. | Repaired to one coherent provenance assertion over the measured counts; `validate_workflow` keeps both sides — this line's loop over every workflow plus the other's comment stripping, job-level permissions rule and diagram-freeze assertion. |
 | C-09 | The documentation merges resurrected nine Go files from an earlier era of `main`, redeclaring `Grant`, `GrantSet`, `inventoryEntry`, `isStdlib`, `branchRe` and `CheckBranchName` and breaking the build. | Deleted. |
 | C-10 | `IMPLEMENTATION_PROJECT_PLAN.md` carried **two WP-0.7 rows** after the merges, an older one shadowed by the current one. | The stale row is dropped and WP-0.8 takes its place in the M0 table. |
@@ -1110,22 +1110,35 @@ reads leading bytes, so an executable is refused whatever it is called.
 
 | # | Action | Result |
 | --- | --- | --- |
-| X-1 | `repocheck` gains `compiled-binary`, matching leading bytes against the formats a Go build emits | ELF, five Mach-O variants and `MZ`. A build output committed under any name is refused |
-| X-2 | The walker skips `build/`, `vendor/`, `node_modules/` and dot-directories | Building is not the offence; committing the output is. `make build-arm64` still works |
-| X-3 | The rule ships with its own negative fixtures, which it did not have on the branch it came from | Seven executable formats must each fire; nine legitimate files — PNG, JPEG, ZIP, WOFF2, SVG, Markdown, Go source, an empty file and a two-byte file — must each not. A rule that flagged real content is one a reviewer learns to skip |
-| X-4 | Two records disagreed about what was found, and both were wrong | The branch's own comment said three, because `tracecheck` did not exist when it was written. C-07 said "two macOS arm64, two Linux ELF". Git history says four: `archcheck`, `covercheck` and `repocheck` as Mach-O, `tracecheck` as ELF. Both are corrected |
-| X-5 | ADR-0012's `repocheck` rule list names it | The list omitting a rule is how a record goes stale one rule at a time, which V-3 and V-4 already showed on this same section |
+| X-1 | `repocheck` gains `compiled-binary`, matching leading bytes against the formats a Go toolchain emits | ELF, five Mach-O variants, WebAssembly and `ar`. A build output committed under any name is refused |
+| X-2 | Exemption is git's answer, not a list of directory names | The ported form skipped every dot-directory, `vendor` and `node_modules` by name. An adversarial pass built the real arm64 deployable and planted it at `.github/actions/verify/evcheck` and `.claude/hooks/evcheck` — 38 tracked files live under those two — and `repocheck` reported clean. The walk now descends everywhere but `.git`, and `git check-ignore` decides what is exempt, so building stays legal and committing the output does not |
+| X-3 | PE is identified by its signature, not by the two bytes `MZ` | `MZ` is the ISO 3166 code for Mozambique and the opening of one base64 blob in 4096. The ported form refused `countries.csv` as "a compiled executable", and the inline `repocheck:allow` waiver could not reach it: that is read per line by the content scanner, and this rule runs outside it. The DOS header's `e_lfanew` is now followed to a real `PE\0\0` |
+| X-4 | The rule ships with the negative fixtures it lacked on the branch it came from | Nine executable formats must each fire; twelve legitimate files must not, including the three `MZ` collisions. Four committable directories must be read and `.git` must not. A rule that flagged real content is one a reviewer learns to skip, which is how the four survived the checks already here |
+| X-5 | One record was wrong about what was found, and correcting it introduced a second error | The branch's own comment said three, because `tracecheck` did not exist when it was written. C-07 already had it right at "two macOS arm64, two Linux ELF", and the first attempt at this port overwrote that with a false "three Mach-O, one ELF" — read off the commit that *added* `archcheck` rather than the tree that *held* it, which `617b7b7` had since rebuilt from Mach-O to ELF. The tree at `53d9d97^` is `covercheck` and `repocheck` Mach-O, `archcheck` and `tracecheck` ELF. C-07 is restored |
+| X-6 | ADR-0012's `repocheck` rule list names it | The list omitting a rule is how a record goes stale one rule at a time, which V-3 and V-4 already showed on this same section |
 
 ### Not done and why
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-39 | Refusing a shebang script committed with the executable bit | It is readable text, so review can see it and the content checks already read it. The defect this rule exists for is opacity, not executability |
-| N-40 | Making `scripts/verify_artifacts.py` refuse to manifest a binary | The manifest pinned all four without complaint, which is a second hole. It is a separate change to a separate tool, and `compiled-binary` fails the build before the manifest is reached |
+| N-39 | Refusing a file that opens with `#!` and carries an executable further in | Proved reachable: a 31-byte shebang header hid a 7.2 MB arm64 ELF from every gate here. It is not fixed by reading further, because a shell script legitimately embeds arbitrary data; catching it means deciding what a script is allowed to contain, which is a different rule with a different argument. Recorded rather than left unsaid |
+| N-40 | Making `scripts/verify_artifacts.py` refuse to manifest a binary | The manifest was no backstop: it pinned three of the four names and its `archcheck` line was stale against the tree. That is a second hole in a second tool. `compiled-binary` fails the build before the manifest is reached, so this is the smaller half |
+| N-41 | Removing the three binaries still committed at the tips of `feature/content-editorial-slice` and `feature/workflow-operations` | They are gone from `main` and from this line. Rewriting two branches this pull request does not own is the owner's call, not a consolidation act |
 
-### Verification performed
+### The rule was attacked before it was trusted
 
-The rule was proved red before green: a fabricated ELF header at the repository
-root produced `zz_fake_binary:0: [compiled-binary] this file is a compiled
-executable` and `repocheck: 1 finding(s)`; removed, `repocheck: clean`.
-`make verify` passes.
+The first form of this port passed its own tests and `make verify`, and was
+wrong in three ways that only an attack found. Thirty-two claimed defects were
+raised against it and each was given to a second reader asked to refute it by
+execution; seventeen were refuted, seven were blocking.
+
+The attack that mattered built this repository's real arm64 deployable and
+planted it at `.github/actions/verify/evcheck` and `.claude/hooks/evcheck`.
+Both gates passed: `repocheck: clean`, and after the routine
+`--write-manifest` step the artifact check passed at 418 files with a 7.2 MB
+ELF pinned in the tree. That is verbatim the failure this rule exists to
+prevent, reproduced against the rule itself.
+
+Against the current form the same attack yields three findings and exits 1,
+`docs/countries.csv` opening `MZ,Mozambique` is not flagged, and
+`build/bootstrap` still is not. `make verify` passes.

@@ -270,8 +270,11 @@ R-19.
   dependency inventory, each with its own negative fixture. `compiled-binary`
   reads leading bytes rather than file names, because the content checks only
   open files whose extension they recognise and a build output has none — which
-  is how four of them sat in the tree while this tool reported clean. The hard-coded tenant identifier is caught by
-  archcheck's `tenant-sentinel` rule rather than here.
+  is how four of them sat in the tree while this tool reported clean. What is
+  exempt is what `git check-ignore` says is exempt, not a list of directory
+  names: skipping `.github/` and `.claude/` by their leading dot left two
+  directories of committed source unread. The hard-coded tenant identifier is
+  caught by archcheck's `tenant-sentinel` rule rather than here.
 - `internal/sharedkernel/tenanttest` builds the Tenant A / Tenant B / Platform
   fixtures with deliberately identical `SharedAggregateId`,
   `SharedIdempotencyKey` and `SharedContentHash`, so a passing test proves
