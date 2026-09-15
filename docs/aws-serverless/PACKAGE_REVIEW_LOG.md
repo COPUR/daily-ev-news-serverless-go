@@ -837,14 +837,14 @@ manager: it records where a pass got to, and it decides nothing about content.
 
 | # | Action | Result |
 | --- | --- | --- |
-| Q-1 | Starting a run requires a caller-supplied idempotency key, written as a row in the same commit as the run | Two concurrent requests with one key produce one run; the loser reads the winner rather than refusing. Keys are per tenant, so two tenants may use the same one |
-| Q-2 | Stages are an ordered list and monotonicity is checked against rank | `ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW → ASSEMBLE`, forward only |
-| Q-3 | A run rests at `REVIEW` because the stage declares it needs a person | Reached by the pipeline's shape, not by a caller remembering to stop |
-| Q-4 | A failed stage stalls the run; a spent retry budget fails it | A run whose only legal next step is one nobody will take is a stuck run with extra steps |
-| Q-5 | "Every run reaches a terminal or review state" is checked over the transition graph | `TestEveryRunCanReachATerminalState` walks from every state. Reading the table and believing it is how the property gets quietly lost |
-| Q-6 | Abandoning is a separate outcome from failing, with its own state and its own field on the fact | A run someone stopped on purpose is not an incident; reporting it as one teaches an operations team to ignore the alert that matters |
-| Q-7 | `pipeline:recover` is separate from `pipeline:run`, and a service principal can do neither of the recovery decisions | A run awaiting a human decision that a worker could resume was never waiting for one |
-| Q-8 | Two facts cross the boundary: EVT-WFL-001 naming both stages, EVT-WFL-002 naming which of three outcomes | Acceptance stays local: a run that has done nothing is not yet news |
+| W-1 | Starting a run requires a caller-supplied idempotency key, written as a row in the same commit as the run | Two concurrent requests with one key produce one run; the loser reads the winner rather than refusing. Keys are per tenant, so two tenants may use the same one |
+| W-2 | Stages are an ordered list and monotonicity is checked against rank | `ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW → ASSEMBLE`, forward only |
+| W-3 | A run rests at `REVIEW` because the stage declares it needs a person | Reached by the pipeline's shape, not by a caller remembering to stop |
+| W-4 | A failed stage stalls the run; a spent retry budget fails it | A run whose only legal next step is one nobody will take is a stuck run with extra steps |
+| W-5 | "Every run reaches a terminal or review state" is checked over the transition graph | `TestEveryRunCanReachATerminalState` walks from every state. Reading the table and believing it is how the property gets quietly lost |
+| W-6 | Abandoning is a separate outcome from failing, with its own state and its own field on the fact | A run someone stopped on purpose is not an incident; reporting it as one teaches an operations team to ignore the alert that matters |
+| W-7 | `pipeline:recover` is separate from `pipeline:run`, and a service principal can do neither of the recovery decisions | A run awaiting a human decision that a worker could resume was never waiting for one |
+| W-8 | Two facts cross the boundary: EVT-WFL-001 naming both stages, EVT-WFL-002 naming which of three outcomes | Acceptance stays local: a run that has done nothing is not yet news |
 
 ### A guardrail rule that was wrong
 
@@ -988,9 +988,13 @@ fail `acquisition/application` at 77.3% and `acquisition/domain` at 88.4% — a
 real gap in another context's tests, not a consolidation question. The floors
 are left where they are and the gap is recorded for whoever raises them.
 
-`make tracecheck` still reports 117 unresolved BOM citations, all pre-existing.
-`make verify` runs `tracecheck-registers`, the subset that is clean, so a
-regression is caught while the backlog stays visible.
+`make tracecheck` still reports 137 unresolved BOM citations over 26 distinct
+identifiers. Most are the Media delta identifiers `IMPLEMENTATION_ROADMAP.md`
+REC-18 records as allocated but never added to the bill of materials, whose
+application is WP-0.0's act; the WP-0.4 records ported here cite the same
+unallocated identifiers again, which is why the count is higher than the
+identifier count. `make verify` runs `tracecheck-registers`, the subset that is
+clean, so a regression is caught while the backlog stays visible.
 
 `claude/sweet-bassi-1e982b` carries only the `claude/` branch-prefix change,
 which is already in this line by another route, so it is consolidated by
@@ -1011,7 +1015,7 @@ than promised.
 
 | # | Action | Result |
 | --- | --- | --- |
-| R-1 | An import's retry identity is the hash of the file, not a caller-supplied key | A hash of the bytes cannot disagree with the bytes. The source row commits with the import, so a second offer collides. Keys are per tenant |
+| R-1 | An import's retry identity is a source digest the caller declares | It is checked for shape only: this context never receives the file's bytes, so two files under one digest are one import and one file under two digests is two. The source row is written with the import, so a second offer of the same declaration collides. Keys are per tenant. Verifying the digest against the bytes is not in this slice |
 | R-2 | An import declares its chunk count up front | Without it completeness is unanswerable: a file that stopped early looks finished. A missing chunk and a failed chunk fail the same check |
 | R-3 | A chunk is accounted for once | Re-reading one lets a second attempt change what an earlier check approved: the immutability defect, one step earlier |
 | R-4 | The active-version pointer lives on the `Catalog`, not the import | Switching it is one write. An import that could mark itself active makes activation two writes, with a no-active or two-active state between them. The repository commits both aggregates together, checking both expected versions first |
@@ -1059,3 +1063,34 @@ state list in ADR-0022.
 
 `make verify` passes. Coverage: catalog domain 95.0%, application 82.3%,
 adapters 76.7%, each against its per-layer floor.
+
+## 2026-09-15 — Seven records that described a tree that is not there
+
+Before the consolidated branch was offered for review, every checkable factual
+claim in its description was put to an adversarial pass: one reader per claim,
+asked to disprove it against the repository rather than confirm it, and to treat
+an unverifiable claim as refuted. Eighteen claims survived. What did not
+survive is below. Two of the seven are defects in the records themselves rather
+than in the description, which is why they are recorded here.
+
+| # | Claim as written | What the tree says |
+| --- | --- | --- |
+| V-1 | ADR-0028 decision 1, its alternatives table, review-log row R-1 and the `RequestImportCommand` comment: an import's retry identity is the hash of the file, so a caller cannot supply a key that disagrees with the bytes | It is a caller-supplied key. `SourceHash` is a string on the command; `sk.ParseContentHash` matches `^sha256:[0-9a-f]{64}$` and nothing else, and no file bytes ever reach the context. A probe against the real service accepted a fabricated digest, collapsed two different files declared under one digest into one import, and made two imports out of one file declared under two. The alternatives table rejected "a caller-supplied idempotency key" on a distinction the code does not draw |
+| V-2 | ADR-0028 decision 9: a rollback or a reclassification with no confirmation reports how many products it affects | Only a reclassification counts. The rollback preview passes the literal `1` and names the two versions; nothing in `RollBack` loads the live import's products |
+| V-3 | ADR-0012: the `tenant-sentinel` rule's regular expression covers `global`, `public`, `TENANT#global`, `TENANT#public` and `TENANT#platform`-shaped strings | There is no regular expression: `tools/archcheck` does exact equality against four literals in `architecture-boundaries.json` — `global`, `public`, `TENANT#platform`, `default-tenant` — plus a `tnt_` prefix test. A probe containing `TENANT#global` and `TENANT#public` passed unflagged; `default-tenant` was caught and the record never named it |
+| V-4 | ADR-0012: `make verify` runs the shared-kernel coverage floor and an Arm64 target that reports no deployables until `cmd/` exists | It runs the per-layer floors over every package, `tracecheck-registers`, and an Arm64 target that now builds `cmd/content-editorial-api` |
+| V-5 | ADR-0021: the Product catalog context "holds an object reference and a content hash" | That describes the retired implementation. The adopted import holds a declared source digest and the chunks a reader hands it; nothing in `internal/catalog` mentions an object reference |
+| V-6 | This log, 2026-09-14: `make tracecheck` reports 117 unresolved BOM citations, all pre-existing | 137 at the time it was written, over 26 distinct identifiers, and not all pre-existing: the WP-0.4 records ported in the same pass cite the same unallocated identifiers again |
+| V-7 | The `Q-1`..`Q-8` row labels of the workflow-operations entry above | `Q` is a bill-of-materials prefix, so `tracecheck` read eight table labels as citations of queue identifiers that do not exist. Relabelled `W-1`..`W-8`, which is outside every BOM namespace. The count falls to 129 over 18 identifiers, all of them genuine unresolved citations |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-37 | Verifying a declared source digest against the file | The component that reads vendor files is not in this slice, and it is the only place the bytes exist. Recorded as an accepted risk on ADR-0028 rather than papered over: until it exists, "import is idempotent" holds against the declaration, not the file |
+| N-38 | A `tracecheck` rule that would have caught V-7 | A table label that happens to match a register prefix is indistinguishable from a citation without knowing the table. Choosing labels outside the namespaces is cheaper than teaching the tool about tables |
+
+### Verification performed
+
+`make verify` passes. `go run ./tools/tracecheck` reports 129 findings over 18
+identifiers, down from 137 over 26, with no rule newly excluded.

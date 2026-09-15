@@ -252,10 +252,13 @@ R-19.
   service name and a scope, refuses any service outside the kernel allowlist
   with `ErrSystemActorForbidden`, and produces a context carrying no membership
   and no tenant grant.
-- `tools/archcheck` fails the build on the rules `tenant-sentinel` (its regular
-  expression covers `global`, `public`, `TENANT#global`, `TENANT#public` and
-  `TENANT#platform`-shaped strings and hard-coded `tnt_` identifiers; a bare
-  `platform` or an empty literal is not among them), `layer`, `layer-position`,
+- `tools/archcheck` fails the build on the rules `tenant-sentinel` (it compares
+  each string literal for exact equality against the four in
+  `tools/config/architecture-boundaries.json` — `global`, `public`,
+  `TENANT#platform` and `default-tenant` — and flags any literal beginning
+  `tnt_`; there is no regular expression, so a near miss such as `TENANT#global`
+  or `TENANT#public`, a bare `platform` or an empty literal is not caught),
+  `layer`, `layer-position`,
   `boundary`, `cross-context`, `package-name`, `domain-tags`,
   `third-party-in-core`, `forbidden-dependency`, `dependency-admission`,
   `dependency-usage`, `scope-parameter` and `context-value`, with the named
@@ -276,9 +279,10 @@ R-19.
   prefix over the whole module and fails if fewer than twenty run, so pointing
   the gate at a directory that tests nothing cannot make it pass.
 - `make verify` runs format, vet, race unit tests, `archcheck`, `repocheck`,
-  `go mod tidy -diff`, the shared-kernel coverage floor, the fuzz targets, the
-  tenant-isolation suite, the Arm64 cross-compile target (which reports no
-  deployables until `cmd/` exists) and `python3 scripts/verify_artifacts.py`.
+  `go mod tidy -diff`, the per-layer coverage floors of ADR-0022 over every
+  package, the fuzz targets, the tenant-isolation suite,
+  `tracecheck-registers`, the Arm64 cross-compile target (which now builds
+  `cmd/content-editorial-api`) and `python3 scripts/verify_artifacts.py`.
 
 **To be added by the package that introduces the pattern.** The analyzer now
 carries the `scope-parameter` rule, which fails any application-layer function

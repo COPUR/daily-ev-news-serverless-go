@@ -6,15 +6,19 @@ package application
 
 // RequestImportCommand offers a vendor file for loading.
 //
-// The source hash is the idempotency key. The same file offered twice is the
-// same import, which is why the caller does not supply a separate one: a hash
-// of the bytes cannot disagree with the bytes.
+// SourceHash is the retry identity: the same declared digest offered twice is
+// the same import. The caller declares it and this context checks its shape
+// only, because it never receives the file's bytes. Two different files
+// declared under one digest are one import here, and one file declared under
+// two digests is two. Verifying the digest against the bytes belongs with
+// whatever reads the file; see ADR-0028 decision 1.
 type RequestImportCommand struct {
 	AssertedTenant string
 	ImportId       string
-	SourceHash     string
-	Vendor         string
-	ChunkCount     uint32
+	// SourceHash is declared, not computed here. See the type comment.
+	SourceHash string
+	Vendor     string
+	ChunkCount uint32
 }
 
 // ProductInput is one product as a chunk states it.
