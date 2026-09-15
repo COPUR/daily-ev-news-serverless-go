@@ -559,3 +559,47 @@ nothing, and reading it as "the test does not bite" would have been wrong.
 `make verify` passes, now for the first time with `archcheck` actually scanning.
 Coverage holds against every per-layer floor, with the two new inbound adapters
 at 81.9% (content) and 100% (dedup).
+
+## 2026-09-15 — Eleven megabytes of compiled binaries, pinned by the integrity manifest
+
+Checking this stack for overlap against PR #11 turned up something in my own
+work: `archcheck`, `covercheck` and `repocheck` were committed at the repository
+root as compiled Mach-O executables, 11.4 MB in total, added in the tools merge
+and again with the Acquisition context.
+
+They are platform-specific, so they are somebody else's architecture that nobody
+else can run; they are build outputs, so they are stale the moment their source
+changes; and they are opaque, so no review can read them.
+
+**Every gate passed over them.**
+
+| Gate | Why it said nothing |
+| --- | --- |
+| `repocheck` | Its line scanner reads only files whose extension it recognises. A compiled binary has no extension, so it was never opened |
+| `scripts/verify_artifacts.py` | It hashes what it finds. It did not merely miss them: it **pinned all three into `ARTIFACT_MANIFEST.sha256`**, so the integrity check was actively guaranteeing their presence |
+| `.gitignore` | It ignores `build/`. These were at the root |
+
+That is the fourth vacuous gate in this repository in three days, and the first
+where a guardrail did not just fail to object but recorded the wrong thing as
+correct.
+
+### What was done
+
+| # | Action | Result |
+| --- | --- | --- |
+| S-1 | The three binaries excised from all eighteen commits of the stack | The trees now differ from their previous selves by exactly those three paths and nothing else, checked per branch |
+| S-2 | `.gitignore` gained the four tool names at the root | The next accidental build in place is not stageable |
+| S-3 | `repocheck` gained a `compiled-binary` rule that reads the first bytes rather than the name | Mach-O, ELF and PE magic numbers. Images, fonts and archives are deliberately not included: they are legitimate content, and flagging them would make the rule something a reviewer learns to skip |
+| S-4 | The manifest regenerated | 228 entries, down from 264; zero binaries pinned |
+
+### The rule was checked by breaking it
+
+Building `archcheck` into the repository root makes `repocheck` report one
+`compiled-binary` finding; removing it returns to clean; and the same binary
+under `build/` is still ignored, which is where a build output belongs.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-37 | Extending the rule to other non-text content | The repository holds legitimate SVG and PNG. A general "no binary" rule would be broad enough to be waived, which is worse than a narrow one that is obeyed |

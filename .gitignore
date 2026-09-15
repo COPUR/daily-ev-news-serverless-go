@@ -15,3 +15,10 @@ __pycache__/
 bootstrap
 build/
 coverage.out
+
+# Compiled guardrail tools. They are built on demand by the Makefile and are
+# platform-specific: a committed one is 4 MB of somebody else's architecture.
+/archcheck
+/covercheck
+/repocheck
+/tracecheck
