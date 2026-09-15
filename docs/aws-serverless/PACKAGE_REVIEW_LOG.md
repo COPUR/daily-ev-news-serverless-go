@@ -925,7 +925,7 @@ WP-0.4 ADRs, `tools/tracecheck` and two archcheck rules (PR #11).
 | C-04 | `archcheck`'s `scope-parameter` rule exempted only a function returning an `AdmissionDecision`, so C-02's signature would have been pushed into taking the scope it exists to derive. | The exemption names both admission results. Failing test first. |
 | C-05 | `repocheck`'s `absolute-home-path` rule read the `/users/` segment of a documented remote endpoint as a developer's home directory, failing the build on the API catalogue. | The rule now ignores `http(s)` URL paths and still catches a home path written as a `file:` URL. Failing test first; the guardrail was narrowed to what it means, not relaxed to let the artefact pass. |
 | C-06 | `repocheck`'s branch standard did not admit the `claude/` prefix, which fails CI before it reaches any content. | Ported, with the development plan's prose on why the two coding-agent prefixes exist. Failing test first. |
-| C-07 | Four **compiled guardrail binaries** were committed at the repository root — two macOS arm64 from one line, two Linux ELF added by this consolidation's own previous commit — and the artifact manifest was tracking them as artefacts. `make` runs these with `go run`. | Removed and ignored. A machine-specific binary is not an artefact. |
+| C-07 | Four **compiled guardrail binaries** were committed at the repository root — `archcheck`, `covercheck` and `repocheck` as Mach-O from one line, and `tracecheck` as Linux ELF added by this consolidation's own previous commit — and the artifact manifest was tracking them as artefacts. `make` runs these with `go run`. | Removed and ignored. A machine-specific binary is not an artefact. |
 | C-08 | `scripts/verify_artifacts.py` had been merged into unparseable Python: two provenance-count blocks interleaved, an `errors.append(` never closed, and a duplicated entry in `REQUIRED_FILES`. | Repaired to one coherent provenance assertion over the measured counts; `validate_workflow` keeps both sides — this line's loop over every workflow plus the other's comment stripping, job-level permissions rule and diagram-freeze assertion. |
 | C-09 | The documentation merges resurrected nine Go files from an earlier era of `main`, redeclaring `Grant`, `GrantSet`, `inventoryEntry`, `isStdlib`, `branchRe` and `CheckBranchName` and breaking the build. | Deleted. |
 | C-10 | `IMPLEMENTATION_PROJECT_PLAN.md` carried **two WP-0.7 rows** after the merges, an older one shadowed by the current one. | The stale row is dropped and WP-0.8 takes its place in the M0 table. |
@@ -1094,3 +1094,38 @@ than in the description, which is why they are recorded here.
 
 `make verify` passes. `go run ./tools/tracecheck` reports 129 findings over 18
 identifiers, down from 137 over 26, with no rule newly excluded.
+
+## 2026-09-15 — A guardrail that makes C-07 impossible rather than fixed
+
+C-07 recorded four compiled guardrail binaries committed at the repository
+root. The consolidation removed them and added `.gitignore` entries, which
+fixes the four that were there and nothing about the fifth. The Product catalog
+branch, whose content was otherwise adopted whole on 2026-09-14, had since
+force-updated to carry a structural fix instead. It is ported here.
+
+The reason the existing checks missed them is the point: `repocheck`'s content
+scanner opens files whose extension it recognises, and a Go build output has no
+extension at all. A name-based rule would have the same hole. The ported check
+reads leading bytes, so an executable is refused whatever it is called.
+
+| # | Action | Result |
+| --- | --- | --- |
+| X-1 | `repocheck` gains `compiled-binary`, matching leading bytes against the formats a Go build emits | ELF, five Mach-O variants and `MZ`. A build output committed under any name is refused |
+| X-2 | The walker skips `build/`, `vendor/`, `node_modules/` and dot-directories | Building is not the offence; committing the output is. `make build-arm64` still works |
+| X-3 | The rule ships with its own negative fixtures, which it did not have on the branch it came from | Seven executable formats must each fire; nine legitimate files — PNG, JPEG, ZIP, WOFF2, SVG, Markdown, Go source, an empty file and a two-byte file — must each not. A rule that flagged real content is one a reviewer learns to skip |
+| X-4 | Two records disagreed about what was found, and both were wrong | The branch's own comment said three, because `tracecheck` did not exist when it was written. C-07 said "two macOS arm64, two Linux ELF". Git history says four: `archcheck`, `covercheck` and `repocheck` as Mach-O, `tracecheck` as ELF. Both are corrected |
+| X-5 | ADR-0012's `repocheck` rule list names it | The list omitting a rule is how a record goes stale one rule at a time, which V-3 and V-4 already showed on this same section |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-39 | Refusing a shebang script committed with the executable bit | It is readable text, so review can see it and the content checks already read it. The defect this rule exists for is opacity, not executability |
+| N-40 | Making `scripts/verify_artifacts.py` refuse to manifest a binary | The manifest pinned all four without complaint, which is a second hole. It is a separate change to a separate tool, and `compiled-binary` fails the build before the manifest is reached |
+
+### Verification performed
+
+The rule was proved red before green: a fabricated ELF header at the repository
+root produced `zz_fake_binary:0: [compiled-binary] this file is a compiled
+executable` and `repocheck: 1 finding(s)`; removed, `repocheck: clean`.
+`make verify` passes.

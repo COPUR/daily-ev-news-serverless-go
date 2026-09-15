@@ -96,6 +96,16 @@ func main() {
 		findings = append(findings, finding{file: "HEAD", rule: "branch-name", detail: err.Error(),
 			reason: "Development plan section 3.1: main is the only long-lived branch, and a branch name says which kind of change it carries."})
 	}
+	binaries, err := CheckNoCompiledBinaries(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
+		os.Exit(2)
+	}
+	for _, b := range binaries {
+		findings = append(findings, finding{file: b, rule: "compiled-binary",
+			detail: "this file is a compiled executable",
+			reason: "A build output is platform-specific, stale the moment its source changes, and unreadable by review. It is built on demand by the Makefile and belongs in build/ or nowhere."})
+	}
 	deps, err := CheckDependencies(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)

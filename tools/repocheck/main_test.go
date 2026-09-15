@@ -172,3 +172,86 @@ func TestBranchStandardAdmitsTheAgentPrefixes(t *testing.T) {
 		})
 	}
 }
+
+// TestCompiledBinariesAreRefused pins the rule that caught the four executables
+// the consolidation found at the repository root. Each fixture is written by
+// magic bytes rather than by name, because a compiled binary has no extension
+// and the name is exactly what the earlier scanner trusted.
+func TestCompiledBinariesAreRefused(t *testing.T) {
+	cases := map[string][]byte{
+		"elf":              {0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00},
+		"mach-o 64 le":     {0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01},
+		"mach-o 32 le":     {0xce, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x00},
+		"mach-o 64 be":     {0xfe, 0xed, 0xfa, 0xcf, 0x00, 0x00, 0x00, 0x0c},
+		"mach-o 32 be":     {0xfe, 0xed, 0xfa, 0xce, 0x00, 0x00, 0x00, 0x07},
+		"mach-o universal": {0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02},
+		"pe":               {'M', 'Z', 0x90, 0x00, 0x03, 0x00, 0x00, 0x00},
+	}
+	for name, magic := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			// No extension, which is what a Go build output looks like.
+			if err := os.WriteFile(filepath.Join(root, "archcheck"), magic, 0o755); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			found, err := CheckNoCompiledBinaries(root)
+			if err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			if len(found) != 1 || found[0] != "archcheck" {
+				t.Fatalf("expected the executable to be refused, got %v", found)
+			}
+		})
+	}
+}
+
+// TestCompiledBinaryRuleLeavesContentAlone keeps the rule narrow. A rule that
+// flagged legitimate content is one a reviewer learns to skip, and skipping is
+// how the four binaries survived the checks that were already here.
+func TestCompiledBinaryRuleLeavesContentAlone(t *testing.T) {
+	root := t.TempDir()
+	files := map[string][]byte{
+		"README.md":     []byte("# Title\n\nProse.\n"),
+		"main.go":       []byte("package main\n\nfunc main() {}\n"),
+		"diagram.svg":   []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n"),
+		"logo.png":      {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a},
+		"photo.jpg":     {0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F'},
+		"archive.zip":   {'P', 'K', 0x03, 0x04, 0x14, 0x00, 0x00, 0x00},
+		"font.woff2":    {'w', 'O', 'F', '2', 0x00, 0x01, 0x00, 0x00},
+		"empty":         {},
+		"two-bytes.txt": []byte("hi"),
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), body, 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	found, err := CheckNoCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("legitimate content was refused: %v", found)
+	}
+}
+
+// TestCompiledBinaryRuleSkipsBuildOutput keeps build/ usable. The rule refuses
+// an executable somewhere it would be committed, not the act of building one.
+func TestCompiledBinaryRuleSkipsBuildOutput(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"build", "vendor", "node_modules", ".git"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "bootstrap"), []byte{0x7f, 'E', 'L', 'F', 0x02}, 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	found, err := CheckNoCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("ignored directories were scanned: %v", found)
+	}
+}
