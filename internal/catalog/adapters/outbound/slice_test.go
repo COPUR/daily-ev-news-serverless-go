@@ -3,6 +3,8 @@ package outbound_test
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,29 @@ func service(t *testing.T, store *outbound.Store) *application.Service {
 
 func file(n int) string { return "vendor-file-" + string(rune('a'+n)) }
 
+// chunkBytesOf stands in for the raw bytes of one chunk of file n. A real
+// reader has the file; these tests have a deterministic stand-in, which is
+// enough to exercise the rule that the declared digest must be what the chunks
+// actually read combine to.
+func chunkBytesOf(n int, chunk uint32) []byte {
+	return []byte(file(n) + ":chunk-" + strconv.FormatUint(uint64(chunk), 10))
+}
+
+// chunkHashOf is what a reader reports alongside the products it parsed.
+func chunkHashOf(n int, chunk uint32) string {
+	return sk.ContentHashOf(chunkBytesOf(n, chunk)).String()
+}
+
+// sourceHashOf is the digest a caller declares for a file of chunkCount chunks,
+// computed by the rule the import checks it against.
+func sourceHashOf(n int, chunkCount uint32) string {
+	digests := make([]domain.ChunkDigest, 0, chunkCount)
+	for c := uint32(1); c <= chunkCount; c++ {
+		digests = append(digests, domain.ChunkDigest{Number: c, Digest: sk.ContentHashOf(chunkBytesOf(n, c))})
+	}
+	return domain.SourceDigestOf(digests).String()
+}
+
 func products(category string, skus ...string) []application.ProductInput {
 	out := make([]application.ProductInput, 0, len(skus))
 	for _, sku := range skus {
@@ -44,13 +69,14 @@ func load(t *testing.T, svc *application.Service, tctx sk.TenantContext, n int, 
 	t.Helper()
 	ctx := context.Background()
 	imp, err := svc.RequestImport(ctx, tctx, application.RequestImportCommand{
-		SourceHash: sk.ContentHashOf([]byte(file(n))).String(), Vendor: "Acme Charging", ChunkCount: 1,
+		SourceHash: sourceHashOf(n, 1), Vendor: "Acme Charging", ChunkCount: 1,
 	})
 	if err != nil {
 		t.Fatalf("RequestImport: %v", err)
 	}
 	read, err := svc.ReadChunk(ctx, tctx, application.ReadChunkCommand{
-		ImportId: imp.ImportId, ExpectedVersion: imp.Version, Chunk: 1, Products: products(category, skus...),
+		ImportId: imp.ImportId, ExpectedVersion: imp.Version, Chunk: 1, ChunkHash: chunkHashOf(n, 1),
+		Products: products(category, skus...),
 	})
 	if err != nil {
 		t.Fatalf("ReadChunk: %v", err)
@@ -78,7 +104,7 @@ func TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked(t *testing.T) {
 
 	imp, err := svc.RequestImport(ctx, p.A.Context, application.RequestImportCommand{
 		AssertedTenant: p.A.Tenant.String(),
-		SourceHash:     sk.ContentHashOf([]byte(file(0))).String(), Vendor: "Acme Charging", ChunkCount: 2,
+		SourceHash:     sourceHashOf(0, 2), Vendor: "Acme Charging", ChunkCount: 2,
 	})
 	if err != nil {
 		t.Fatalf("RequestImport: %v", err)
@@ -94,7 +120,8 @@ func TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked(t *testing.T) {
 	}
 
 	read, err := svc.ReadChunk(ctx, p.A.Context, application.ReadChunkCommand{
-		ImportId: imp.ImportId, ExpectedVersion: imp.Version, Chunk: 1, Products: products("Chargers", "EV-1", "EV-2"),
+		ImportId: imp.ImportId, ExpectedVersion: imp.Version, Chunk: 1, ChunkHash: chunkHashOf(0, 1),
+		Products: products("Chargers", "EV-1", "EV-2"),
 	})
 	if err != nil {
 		t.Fatalf("ReadChunk: %v", err)
@@ -107,7 +134,8 @@ func TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked(t *testing.T) {
 	}
 
 	read, err = svc.ReadChunk(ctx, p.A.Context, application.ReadChunkCommand{
-		ImportId: read.ImportId, ExpectedVersion: read.Version, Chunk: 2, Products: products("Chargers", "EV-3"),
+		ImportId: read.ImportId, ExpectedVersion: read.Version, Chunk: 2, ChunkHash: chunkHashOf(0, 2),
+		Products: products("Chargers", "EV-3"),
 	})
 	if err != nil {
 		t.Fatalf("ReadChunk 2: %v", err)
@@ -196,7 +224,7 @@ func TestTheSameFileOfferedTwiceIsOneImport(t *testing.T) {
 	svc := service(t, store)
 	ctx := context.Background()
 	cmd := application.RequestImportCommand{
-		SourceHash: sk.ContentHashOf([]byte(file(0))).String(), Vendor: "Acme Charging", ChunkCount: 1,
+		SourceHash: sourceHashOf(0, 1), Vendor: "Acme Charging", ChunkCount: 1,
 	}
 
 	first, err := svc.RequestImport(ctx, p.A.Context, cmd)
@@ -222,7 +250,7 @@ func TestTheSameFileOfferedTwiceIsOneImport(t *testing.T) {
 
 	// A different file is a different import.
 	other, err := svc.RequestImport(ctx, p.A.Context, application.RequestImportCommand{
-		SourceHash: sk.ContentHashOf([]byte(file(1))).String(), Vendor: "Acme Charging", ChunkCount: 1,
+		SourceHash: sourceHashOf(1, 1), Vendor: "Acme Charging", ChunkCount: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +505,7 @@ func TestChangingTheCatalogueIsAnOperatorsDecision(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"offer a file": func() error {
 			_, err := svc.RequestImport(ctx, worker, application.RequestImportCommand{
-				SourceHash: sk.ContentHashOf([]byte(file(5))).String(), Vendor: "Acme", ChunkCount: 1,
+				SourceHash: sourceHashOf(5, 1), Vendor: "Acme", ChunkCount: 1,
 			})
 			return err
 		},
@@ -518,4 +546,57 @@ func TestChangingTheCatalogueIsAnOperatorsDecision(t *testing.T) {
 	if _, err := svc.ListImports(ctx, none, "", application.PageRequest{}); !errors.Is(err, application.ErrNotAdmitted) {
 		t.Errorf("a membership with no grants listed imports: %v", err)
 	}
+}
+
+// TestADeclaredFileMustBeTheFileActuallyLoaded is the slice-level regression
+// for N-37, written from the two probes that established it.
+//
+// Before this, the declared source digest was a caller's word: a fabricated one
+// was accepted and activated, and one file's chunks could be loaded under
+// another's declared digest. Both are refused now, at validation, which is
+// before anything becomes visible.
+func TestADeclaredFileMustBeTheFileActuallyLoaded(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+
+	validate := func(t *testing.T, declared, chunkHash string) error {
+		t.Helper()
+		svc := service(t, outbound.NewStore())
+		imp, err := svc.RequestImport(ctx, p.A.Context, application.RequestImportCommand{
+			SourceHash: declared, Vendor: "Acme Charging", ChunkCount: 1,
+		})
+		if err != nil {
+			t.Fatalf("RequestImport: %v", err)
+		}
+		read, err := svc.ReadChunk(ctx, p.A.Context, application.ReadChunkCommand{
+			ImportId: imp.ImportId, ExpectedVersion: imp.Version, Chunk: 1,
+			ChunkHash: chunkHash, Products: products("Chargers", "EV-1"),
+		})
+		if err != nil {
+			t.Fatalf("ReadChunk: %v", err)
+		}
+		_, err = svc.ValidateImport(ctx, p.A.Context, application.ImportCommand{
+			ImportId: read.ImportId, ExpectedVersion: read.Version,
+		})
+		return err
+	}
+
+	t.Run("a digest naming no file anyone read is refused", func(t *testing.T) {
+		fabricated := "sha256:" + strings.Repeat("a", 64)
+		if err := validate(t, fabricated, chunkHashOf(0, 1)); !errors.Is(err, application.ErrRefused) {
+			t.Fatalf("a fabricated digest was activated: %v", err)
+		}
+	})
+
+	t.Run("one file's chunk cannot be loaded under another's declared digest", func(t *testing.T) {
+		if err := validate(t, sourceHashOf(0, 1), chunkHashOf(1, 1)); !errors.Is(err, application.ErrRefused) {
+			t.Fatalf("a second file's chunk was activated under the first's digest: %v", err)
+		}
+	})
+
+	t.Run("the file that was declared validates", func(t *testing.T) {
+		if err := validate(t, sourceHashOf(0, 1), chunkHashOf(0, 1)); err != nil {
+			t.Fatalf("an honest import was refused: %v", err)
+		}
+	})
 }

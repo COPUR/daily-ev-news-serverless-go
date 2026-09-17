@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -11,6 +12,22 @@ import (
 )
 
 var t0 = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+// chunkDigest is the digest a reader would report for one chunk's raw bytes.
+func chunkDigest(number uint32) sk.ContentHash {
+	return sk.ContentHashOf([]byte("chunk-bytes-" + strconv.FormatUint(uint64(number), 10)))
+}
+
+// sourceOf is the digest a caller declares for a file of count chunks, computed
+// by the rule the import checks against. A test that declared some other value
+// would be declaring a file it never loads, which is now refused.
+func sourceOf(count uint32) sk.ContentHash {
+	digests := make([]domain.ChunkDigest, 0, count)
+	for n := uint32(1); n <= count; n++ {
+		digests = append(digests, domain.ChunkDigest{Number: n, Digest: chunkDigest(n)})
+	}
+	return domain.SourceDigestOf(digests)
+}
 
 func importId(t *testing.T, body string) domain.ImportId {
 	t.Helper()
@@ -56,7 +73,7 @@ func product(t *testing.T, sku, name, category string, id domain.ImportId, chunk
 // validated builds a complete, checked import of one chunk.
 func validated(t *testing.T, scope sk.DataScope, id domain.ImportId, category string) *domain.CatalogImport {
 	t.Helper()
-	imp, _, err := domain.RequestImport(scope, id, sk.ContentHashOf([]byte("file:"+id.String())),
+	imp, _, err := domain.RequestImport(scope, id, sourceOf(1),
 		reference(t, "Acme Charging"), 1, "ops-7", t0)
 	if err != nil {
 		t.Fatalf("RequestImport: %v", err)
@@ -64,7 +81,7 @@ func validated(t *testing.T, scope sk.DataScope, id domain.ImportId, category st
 	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{
 		product(t, "EV-1234", "Wallbox 11kW", category, id, 1),
 		product(t, "EV-5678", "Wallbox 22kW", category, id, 1),
-	}, t0); err != nil {
+	}, chunkDigest(1), t0); err != nil {
 		t.Fatalf("ReadChunk: %v", err)
 	}
 	if _, err := imp.MarkValidated(t0); err != nil {
@@ -79,7 +96,7 @@ func TestNothingIsVisibleUntilEveryChunkHasBeenChecked(t *testing.T) {
 	p := tenanttest.Paired(t)
 	id := firstImport(t)
 
-	imp, events, err := domain.RequestImport(p.A.Scope, id, sk.ContentHashOf([]byte("file")),
+	imp, events, err := domain.RequestImport(p.A.Scope, id, sourceOf(3),
 		reference(t, "Acme Charging"), 3, "ops-7", t0)
 	if err != nil {
 		t.Fatalf("RequestImport: %v", err)
@@ -92,7 +109,7 @@ func TestNothingIsVisibleUntilEveryChunkHasBeenChecked(t *testing.T) {
 	for _, chunk := range []uint32{1, 2} {
 		if _, err := imp.ReadChunk(chunk, []domain.CatalogProduct{
 			product(t, "EV-000"+string(rune('0'+chunk)), "Wallbox", "Chargers", id, chunk),
-		}, t0); err != nil {
+		}, chunkDigest(chunk), t0); err != nil {
 			t.Fatalf("ReadChunk %d: %v", chunk, err)
 		}
 	}
@@ -143,7 +160,7 @@ func TestAnActivatedVersionIsFrozenAndIsTheOnlyRollbackTarget(t *testing.T) {
 	}
 
 	// The activated import takes no more chunks and cannot be rejected.
-	if _, err := first.ReadChunk(1, nil, t0); !errors.Is(err, domain.ErrIllegalTransition) {
+	if _, err := first.ReadChunk(1, nil, chunkDigest(1), t0); !errors.Is(err, domain.ErrIllegalTransition) {
 		t.Error("an activated import accepted another chunk")
 	}
 	if _, err := first.Reject("changed my mind", t0); !errors.Is(err, domain.ErrIllegalTransition) {
@@ -258,7 +275,7 @@ func TestTenantIsolationACatalogueNeverActivatesAnotherTenantsImport(t *testing.
 		if _, err := domain.NewCatalog(scope, t0); !errors.Is(err, domain.ErrInvalidScope) {
 			t.Errorf("a catalogue was created under the %s scope", name)
 		}
-		if _, _, err := domain.RequestImport(scope, firstImport(t), sk.ContentHashOf([]byte("f")),
+		if _, _, err := domain.RequestImport(scope, firstImport(t), sourceOf(1),
 			reference(t, "Acme"), 1, "ops-7", t0); !errors.Is(err, domain.ErrInvalidScope) {
 			t.Errorf("an import was requested under the %s scope", name)
 		}
@@ -280,35 +297,35 @@ func TestTenantIsolationACatalogueNeverActivatesAnotherTenantsImport(t *testing.
 func TestAChunkIsReadOnceAndAProductAppearsOnce(t *testing.T) {
 	p := tenanttest.Paired(t)
 	id := firstImport(t)
-	imp, _, err := domain.RequestImport(p.A.Scope, id, sk.ContentHashOf([]byte("f")),
+	imp, _, err := domain.RequestImport(p.A.Scope, id, sourceOf(2),
 		reference(t, "Acme"), 2, "ops-7", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 1)}, t0); err != nil {
+	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 1)}, chunkDigest(1), t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-2", "B", "C", id, 1)}, t0); !errors.Is(err, domain.ErrDuplicateChunk) {
+	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-2", "B", "C", id, 1)}, chunkDigest(1), t0); !errors.Is(err, domain.ErrDuplicateChunk) {
 		t.Error("a chunk was read twice")
 	}
 	if _, err := imp.FailChunk(1, "late failure", t0); !errors.Is(err, domain.ErrDuplicateChunk) {
 		t.Error("a chunk already read was then failed")
 	}
 	for _, bad := range []uint32{0, 3, 99} {
-		if _, err := imp.ReadChunk(bad, nil, t0); !errors.Is(err, domain.ErrChunkOutOfRange) {
+		if _, err := imp.ReadChunk(bad, nil, chunkDigest(bad), t0); !errors.Is(err, domain.ErrChunkOutOfRange) {
 			t.Errorf("chunk %d outside the declared range was accepted", bad)
 		}
 	}
 	// One chunk stating the same product twice.
 	if _, err := imp.ReadChunk(2, []domain.CatalogProduct{
 		product(t, "EV-9", "A", "C", id, 2), product(t, "EV-9", "A", "C", id, 2),
-	}, t0); !errors.Is(err, domain.ErrDuplicateProduct) {
+	}, chunkDigest(2), t0); !errors.Is(err, domain.ErrDuplicateProduct) {
 		t.Error("one chunk stated the same product twice")
 	}
 	// Two chunks stating the same product: caught at completeness, because no
 	// single chunk is wrong.
-	if _, err := imp.ReadChunk(2, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 2)}, t0); err != nil {
+	if _, err := imp.ReadChunk(2, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 2)}, chunkDigest(2), t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := imp.MarkValidated(t0); !errors.Is(err, domain.ErrDuplicateProduct) {
@@ -316,15 +333,15 @@ func TestAChunkIsReadOnceAndAProductAppearsOnce(t *testing.T) {
 	}
 
 	// A product belonging to another import or naming another chunk is refused.
-	other, _, err := domain.RequestImport(p.A.Scope, secondImport(t), sk.ContentHashOf([]byte("g")),
+	other, _, err := domain.RequestImport(p.A.Scope, secondImport(t), sourceOf(2),
 		reference(t, "Acme"), 1, "ops-7", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 1)}, t0); !errors.Is(err, domain.ErrInvalidProduct) {
+	if _, err := other.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 1)}, chunkDigest(1), t0); !errors.Is(err, domain.ErrInvalidProduct) {
 		t.Error("an import accepted another import's product")
 	}
-	if _, err := other.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", other.Id(), 2)}, t0); !errors.Is(err, domain.ErrInvalidProduct) {
+	if _, err := other.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", other.Id(), 2)}, chunkDigest(1), t0); !errors.Is(err, domain.ErrInvalidProduct) {
 		t.Error("a product naming another chunk was accepted")
 	}
 }

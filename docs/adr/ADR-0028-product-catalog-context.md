@@ -23,20 +23,39 @@ contexts already recorded.
 
 ## Decision
 
-1. **An import's retry identity is a source digest the caller declares, and
-   nothing in this context checks it against the file.** The digest arrives as a
-   `sha256:<64 hex>` string on the command and is validated for shape only: this
-   context never receives the file's bytes, so it cannot tell whether the digest
-   describes them. Two different files declared under one digest are therefore
-   one import here, and one file declared under two digests is two. Until
-   whatever reads the file verifies the digest against the bytes — which is not
-   in this slice — the property this buys is that a caller's retry of the same
-   declaration is one import, not that the same bytes arrived. The source-digest
-   row is written in the same critical section as the import, so a second offer
-   of the same declared digest collides on a row that already exists; making
-   that a transactional commit needs the persistent adapter ADR-0003 specifies
-   and this slice does not build. Keys are per tenant, so two tenants may load
-   the same vendor file.
+1. **An import's retry identity is a source digest the caller declares before
+   any chunk arrives, and the chunks actually read must combine to it.** This
+   context never receives the file's bytes, so it cannot hash them. What it can
+   do is require whatever parses a chunk — the only thing that does hold the
+   bytes — to state that chunk's digest alongside the products it parsed, and
+   then check the whole against the commitment made up front.
+
+   The combination is stated exactly, because a caller must compute the same
+   value: the chunk digests are taken in ascending chunk order, rendered one per
+   line as `<number>:<digest>\n`, and the whole is hashed. A caller chunks the
+   file to send it, so it already has every part this needs.
+
+   Combining rather than hashing the file whole is what makes the claim
+   checkable by a context that never sees it. Each part commits to its own
+   bytes; the commitment covering all of them is made before any part arrives;
+   and nothing can be substituted afterwards without changing the total. Order
+   is inside the digest, because the same parts in a different order are a
+   different file. The check runs wherever an import is treated as finished —
+   validating it, activating it, and reading one back from storage — so storage
+   is not trusted to have kept the claim true either.
+
+   What this refuses: a fabricated digest can no longer be activated, and one
+   file's chunks can no longer be loaded under another file's declared digest.
+   What it still does not do: prove that the digests a reader reports are the
+   digests of the bytes on disk. A reader that lies consistently is believed.
+   That is a property of the reader, not of this context, and no design here can
+   supply it.
+
+   The source-digest row is written in the same critical section as the import,
+   so a second offer of the same declared digest collides on a row that already
+   exists; making that a transactional commit needs the persistent adapter
+   ADR-0003 specifies and this slice does not build. Keys are per tenant, so two
+   tenants may load the same vendor file.
 
 2. **An import declares its chunk count up front.** Without it, completeness is
    unanswerable: a file that stopped early looks finished. A missing chunk and a
@@ -136,17 +155,19 @@ record, not an assumption.
   prevents mistakes and replay, not a determined operator.
 - Products are read through the active version only. There is no way to read a
   superseded version's products through the use cases, though the rows remain.
-- "Import is idempotent" is met only against the digest a caller declares, not
-  against the file. Whatever reads vendor files must compute the digest and
-  refuse a declaration that disagrees with it, or the invariant holds in name
-  only. That component is not in this slice, and nothing here fails a build
-  until it exists.
+- "Import is idempotent" is met against the digests a reader states for the
+  chunks it parsed, not against the bytes on disk. A reader that reports a
+  digest matching neither the file nor anything else is caught, because the
+  combination will not match what was declared; a reader that computes its
+  digests from bytes it invented consistently is not. The remaining trust is in
+  one component, stated rather than spread, and it is the component that holds
+  the file.
 
 ### Alternatives considered
 
 | Alternative | Why rejected or deferred |
 | --- | --- |
-| Verifying the declared source digest against the file | Deferred: this context never receives the bytes, so the digest is checked for shape only and deduplicates a caller's retries rather than identifying the file (decision 1) |
+| Hashing the whole file in this context | It would need the bytes, which the reader holds and this context never sees. The digest is combined from per-chunk digests the reader states instead, which is checkable here (decision 1) |
 | The active pointer on the import | Activation becomes two writes, with a no-active or two-active state between them |
 | Editing products in place | Every earlier version becomes a description of the present rather than a record of the past |
 | Activating the reclassified version automatically | A migration should be two decisions, not one |

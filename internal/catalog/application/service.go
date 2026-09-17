@@ -160,8 +160,13 @@ func (s *Service) ReadChunk(ctx context.Context, tctx sk.TenantContext, cmd Read
 	if err != nil {
 		return ImportSummary{}, err
 	}
+	chunkHash, err := sk.ParseContentHash(cmd.ChunkHash)
+	if err != nil {
+		return ImportSummary{}, wrapError(CodeInvalidCommand, err,
+			"the command carries no usable digest for the bytes this chunk was read from")
+	}
 	expected := imp.Version()
-	events, err := imp.ReadChunk(cmd.Chunk, products, s.clock.Now())
+	events, err := imp.ReadChunk(cmd.Chunk, products, chunkHash, s.clock.Now())
 	if err != nil {
 		return ImportSummary{}, s.translate(err, "the chunk was refused")
 	}
@@ -362,10 +367,14 @@ func (s *Service) deriveReclassified(ctx context.Context, scope sk.DataScope, li
 	if err != nil {
 		return nil, ImportSummary{}, wrapError(CodeInvalidCommand, err, "the command names no valid import id")
 	}
-	// The derived import's source hash names exactly what produced it: the
-	// version it came from and the move. Two identical migrations are then one
-	// import, for the same reason two identical files are.
-	sourceHash := sk.ContentHashOf([]byte("reclassify:" + live.Id().String() + ":" + from.String() + ">" + to.String()))
+	// A derived import read no file, so there are no bytes to digest. Its one
+	// chunk's digest names exactly what produced it — the version it came from
+	// and the move — and its source digest is built from that by the same rule
+	// a file's is, so the check in requireComplete asks one question of every
+	// import rather than exempting these. Two identical migrations remain one
+	// import, because the same origin and move give the same digest.
+	chunkHash := sk.ContentHashOf([]byte("reclassify:" + live.Id().String() + ":" + from.String() + ">" + to.String()))
+	sourceHash := domain.SourceDigestOf([]domain.ChunkDigest{{Number: 1, Digest: chunkHash}})
 
 	derived, events, err := domain.RequestImport(scope, id, sourceHash, live.Vendor(), 1, actor, now)
 	if err != nil {
@@ -393,7 +402,7 @@ func (s *Service) deriveReclassified(ctx context.Context, scope sk.DataScope, li
 	}
 	sort.Slice(restated, func(i, j int) bool { return restated[i].Sku().String() < restated[j].Sku().String() })
 
-	readEvents, err := derived.ReadChunk(1, restated, now)
+	readEvents, err := derived.ReadChunk(1, restated, chunkHash, now)
 	if err != nil {
 		return nil, ImportSummary{}, s.translate(err, "the derived import could not be assembled")
 	}

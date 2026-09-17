@@ -247,7 +247,7 @@ func TestAConfirmationPhraseIsBoundToWhatItConfirms(t *testing.T) {
 func TestAnImportRecordsItsProvenance(t *testing.T) {
 	p := tenanttest.Paired(t)
 	id := firstImport(t)
-	hash := sk.ContentHashOf([]byte("file"))
+	hash := sourceOf(1)
 
 	for label, call := range map[string]func() error{
 		"no id": func() error {
@@ -299,7 +299,7 @@ func TestAnImportRecordsItsProvenance(t *testing.T) {
 	}
 
 	// Once validated it can no longer change what it supersedes.
-	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 1)}, t0); err != nil {
+	if _, err := imp.ReadChunk(1, []domain.CatalogProduct{product(t, "EV-1", "A", "C", id, 1)}, chunkDigest(1), t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := imp.MarkValidated(t0); err != nil {
@@ -326,7 +326,7 @@ func TestAnImportRecordsItsProvenance(t *testing.T) {
 	if other.State() != domain.StateRejected || other.Reason() == "" {
 		t.Errorf("the rejected import is %+v", other)
 	}
-	if _, err := other.ReadChunk(1, nil, t0); !errors.Is(err, domain.ErrIllegalTransition) {
+	if _, err := other.ReadChunk(1, nil, chunkDigest(1), t0); !errors.Is(err, domain.ErrIllegalTransition) {
 		t.Error("a rejected import took a chunk")
 	}
 
