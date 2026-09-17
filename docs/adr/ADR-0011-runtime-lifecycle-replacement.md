@@ -190,9 +190,9 @@ named-owner dependency.
   build clock has crossed a clause 4 boundary with no recorded owned item;
   offline, inside `make verify-fast` and `make verify`, with a repository
   self-test carrying before, at and after fixtures for each boundary.
-  `tools/repocheck` today runs exactly three checks — branch naming, hygiene
-  including hard-coded tenant identifiers, and dependency admission — and none
-  of them reads a date; `tools/config/` holds only
+  `tools/repocheck` today runs exactly four checks — branch naming, hygiene
+  including hard-coded tenant identifiers, committed compiled binaries, and
+  dependency admission — and none of them reads a date; `tools/config/` holds only
   `architecture-boundaries.json` and `dependency-inventory.json`. The owner's
   recorded implementation exception in `docs/gates/G0.md` already opens `tools/`
   and `tools/config/` pre-G0 (ADR-0021), so nothing but sequencing prevents the

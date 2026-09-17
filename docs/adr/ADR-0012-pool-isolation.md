@@ -266,9 +266,15 @@ R-19.
   self-tests.
 - `tools/repocheck` runs the `jwt-literal`, `aws-key`, `forge-token`,
   `signed-url`, `secret-literal`, `absolute-home-path` and `external-email`
-  content checks plus the branch standard and the dependency inventory, each
-  with its own negative fixture. The hard-coded tenant identifier is caught by
-  archcheck's `tenant-sentinel` rule rather than here.
+  content checks, the `compiled-binary` check, plus the branch standard and the
+  dependency inventory, each with its own negative fixture. `compiled-binary`
+  reads leading bytes rather than file names, because the content checks only
+  open files whose extension they recognise and a build output has none — which
+  is how four of them sat in the tree while this tool reported clean. What is
+  exempt is what `git check-ignore` says is exempt, not a list of directory
+  names: skipping `.github/` and `.claude/` by their leading dot left two
+  directories of committed source unread. The hard-coded tenant identifier is
+  caught by archcheck's `tenant-sentinel` rule rather than here.
 - `internal/sharedkernel/tenanttest` builds the Tenant A / Tenant B / Platform
   fixtures with deliberately identical `SharedAggregateId`,
   `SharedIdempotencyKey` and `SharedContentHash`, so a passing test proves

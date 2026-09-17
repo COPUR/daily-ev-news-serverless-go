@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -170,5 +172,197 @@ func TestBranchStandardAdmitsTheAgentPrefixes(t *testing.T) {
 				t.Fatalf("branch %q: want accepted=%v, got %v", name, want, got)
 			}
 		})
+	}
+}
+
+// TestCompiledBinariesAreRefused pins the rule that caught the four executables
+// the consolidation found at the repository root. Each fixture is written by
+// magic bytes rather than by name, because a compiled binary has no extension
+// and the name is exactly what the earlier scanner trusted.
+func TestCompiledBinariesAreRefused(t *testing.T) {
+	cases := map[string][]byte{
+		"elf":              {0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00},
+		"mach-o 64 le":     {0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01},
+		"mach-o 32 le":     {0xce, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x00},
+		"mach-o 64 be":     {0xfe, 0xed, 0xfa, 0xcf, 0x00, 0x00, 0x00, 0x0c},
+		"mach-o 32 be":     {0xfe, 0xed, 0xfa, 0xce, 0x00, 0x00, 0x00, 0x07},
+		"mach-o universal": {0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02},
+		"wasm":             {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00},
+		"ar archive":       []byte("!<arch>\n/               "),
+		"pe":               pePreamble(),
+	}
+	for name, magic := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			// No extension, which is what a Go build output looks like.
+			if err := os.WriteFile(filepath.Join(root, "archcheck"), magic, 0o755); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			found, err := FindCompiledBinaries(root)
+			if err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			if len(found) != 1 || found[0] != "archcheck" {
+				t.Fatalf("expected the executable to be refused, got %v", found)
+			}
+		})
+	}
+}
+
+// pePreamble builds a minimal DOS header whose e_lfanew points at a real PE
+// signature, which is what distinguishes an executable from prose beginning
+// "MZ".
+func pePreamble() []byte {
+	b := make([]byte, 0x40+4)
+	b[0], b[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(b[0x3c:0x40], 0x40)
+	copy(b[0x40:], []byte{'P', 'E', 0x00, 0x00})
+	return b
+}
+
+// TestCompiledBinaryRuleLeavesContentAlone keeps the rule narrow. A rule that
+// flagged legitimate content is one a reviewer learns to skip, and skipping is
+// how the four binaries survived the checks that were already here.
+func TestCompiledBinaryRuleLeavesContentAlone(t *testing.T) {
+	root := t.TempDir()
+	files := map[string][]byte{
+		"README.md":     []byte("# Title\n\nProse.\n"),
+		"main.go":       []byte("package main\n\nfunc main() {}\n"),
+		"diagram.svg":   []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n"),
+		"logo.png":      {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a},
+		"photo.jpg":     {0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F'},
+		"archive.zip":   {'P', 'K', 0x03, 0x04, 0x14, 0x00, 0x00, 0x00},
+		"font.woff2":    {'w', 'O', 'F', '2', 0x00, 0x01, 0x00, 0x00},
+		"empty":         {},
+		"two-bytes.txt": []byte("hi"),
+		// "MZ" is the ISO 3166 code for Mozambique. Matching the two-byte DOS
+		// prefix refused every one of these as a compiled executable, with no
+		// waiver available, because the inline repocheck:allow comment is read
+		// per line by the content scanner and this rule runs outside it.
+		"countries.csv": []byte("MZ,Mozambique,Maputo\nMX,Mexico,Mexico City\n"),
+		"notes.md":      []byte("MZ is the country code we normalise to.\n"),
+		"blob.txt":      []byte("MZkYXRhOmltYWdlL3BuZztiYXNlNjQ=\n"),
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), body, 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	found, err := FindCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("legitimate content was refused: %v", found)
+	}
+}
+
+// TestCompiledBinaryRuleReadsCommittedDirectories is the regression for the
+// blind spot the first form of this rule had: it skipped every dot-directory by
+// name, so .github/ and .claude/ — whose contents are committed source — were
+// exempt, as was any nested vendor/ or node_modules/ that no .gitignore covered.
+func TestCompiledBinaryRuleReadsCommittedDirectories(t *testing.T) {
+	root := t.TempDir()
+	elf := []byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}
+	for _, dir := range []string{".github/actions/verify", ".claude/hooks", "internal/thing/vendor", "web/node_modules"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "evcheck"), elf, 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	found, err := FindCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 4 {
+		t.Fatalf("expected all four committable executables to be refused, got %v", found)
+	}
+}
+
+// TestCompiledBinaryRuleSkipsGitInternals keeps the walk off git's own object
+// store, which holds compressed objects the rule has no business reading.
+func TestCompiledBinaryRuleSkipsGitInternals(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git", "objects"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "objects", "blob"), []byte{0x7f, 'E', 'L', 'F', 0x02}, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	found, err := FindCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf(".git was scanned: %v", found)
+	}
+}
+
+// TestCompiledBinaryRuleExemptsWhatGitIgnores is what makes building legal.
+// The exemption is git's answer rather than a list of directory names, so a
+// build output under an ignored path is left alone and one anywhere else is not.
+func TestCompiledBinaryRuleExemptsWhatGitIgnores(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Skipf("git unavailable: %v: %s", err, out)
+		}
+	}
+	run("init", "-q")
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	elf := []byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}
+	if err := os.MkdirAll(filepath.Join(root, "build"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "build", "bootstrap"), elf, 0o755); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "committable"), elf, 0o755); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	found, err := CheckNoCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 1 || found[0] != "committable" {
+		t.Fatalf("expected only the committable executable, got %v", found)
+	}
+}
+
+// TestCompiledBinaryRuleSurvivesAwkwardFiles keeps an accident from turning the
+// build red or hanging it. None of these is an executable and none may panic.
+func TestCompiledBinaryRuleSurvivesAwkwardFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "target"), []byte("plain text\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "target"), filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "broken")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	for name, body := range map[string][]byte{
+		"one-byte":   {0x7f},
+		"three-byte": {0x7f, 'E', 'L'},
+		"zero":       {},
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), body, 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	found, err := FindCompiledBinaries(root)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("awkward files were refused: %v", found)
 	}
 }

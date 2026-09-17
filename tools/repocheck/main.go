@@ -1,5 +1,8 @@
 // Command repocheck enforces repository hygiene: no secret-shaped literals, no
-// absolute developer paths, no real contact addresses, and no unformatted Go.
+// absolute developer paths, no real contact addresses, no committed compiled
+// binaries, a branch name that says what the change carries, and no dependency
+// outside the inventory. Formatting is not checked here; `make fmt-check` runs
+// gofmt as its own gate.
 //
 // It reads only the working tree and needs no network and no cloud credential.
 package main
@@ -95,6 +98,16 @@ func main() {
 	} else if err := CheckBranchName(name); err != nil {
 		findings = append(findings, finding{file: "HEAD", rule: "branch-name", detail: err.Error(),
 			reason: "Development plan section 3.1: main is the only long-lived branch, and a branch name says which kind of change it carries."})
+	}
+	binaries, err := CheckNoCompiledBinaries(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
+		os.Exit(2)
+	}
+	for _, b := range binaries {
+		findings = append(findings, finding{file: b, rule: "compiled-binary",
+			detail: "this file is a compiled executable",
+			reason: "A build output is platform-specific, stale the moment its source changes, and unreadable by review. It is built on demand by the Makefile and belongs in build/ or nowhere."})
 	}
 	deps, err := CheckDependencies(root)
 	if err != nil {

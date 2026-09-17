@@ -261,8 +261,9 @@ FN-OPS-03A, FN-OPS-03B, ART-17, ART-19, ART-20, RB-21, RB-22, LEG-01.
   string literals — so a `PlatformScope` writer cannot be named by a sentinel, and
   `tools/repocheck`'s hygiene scan fails a hard-coded `tnt_` tenant identifier in
   production Go code. `make verify-fast` and `make verify` run both. `repocheck` runs
-  exactly three checks — branch naming, hygiene and dependency admission — and none of
-  them reads a lane, receipt, recovery or backup artefact.
+  exactly four checks — branch naming, hygiene, committed compiled binaries and
+  dependency admission — and none of them reads a lane, receipt, recovery or
+  backup artefact.
 - **No preflight exists yet.** The BAK-04 bootstrap preflight must assert
   same-organization membership, AWS Backup trusted and cross-account access,
   `ResourceTypeOptInPreference.DynamoDB` and `ResourceTypeManagementPreference.DynamoDB`

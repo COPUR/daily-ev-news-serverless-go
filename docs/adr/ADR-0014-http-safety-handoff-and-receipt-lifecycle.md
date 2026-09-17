@@ -227,8 +227,9 @@ CMD-TEN-021, RES-TEN-002, EVT-TEN-011.
   harness.
 - **No such check exists yet.** Every declared lane must resolve one
   `SafetyLaneId` from its tuple, and no two declared lanes may share a table,
-  queue, role or event-source mapping. `tools/repocheck` runs exactly three checks
-  today — `CheckBranchName`, `CheckHygiene` and `CheckDependencies` — and there is
+  queue, role or event-source mapping. `tools/repocheck` runs exactly four checks
+  today — `CheckBranchName`, `CheckHygiene`, `CheckNoCompiledBinaries` and
+  `CheckDependencies` — and there is
   no lane declaration for it to read. The rule stands; WP-2.2 builds the ART-19
   lane manifest and its check, and G2 is the gate at which it becomes evidence.
 - **To be added by the work package that introduces the pattern.** ART-19 golden
