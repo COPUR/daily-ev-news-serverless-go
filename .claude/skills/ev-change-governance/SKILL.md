@@ -16,7 +16,11 @@ before acting; this skill only orders the steps and names the traps.
 The repository is pre-G0. `scripts/verify_artifacts.py` refuses to manifest
 anything that is not text — a compiled executable, or a payload behind a text
 header — because a manifest that pins one is not ignoring it but guaranteeing
-it belongs. It also enforces two tiers from `docs/gates/G0.md`:
+it belongs. When that refusal fires the remedy is to delete the file, not to
+re-run `--write-manifest`: the script walks the working tree rather than git,
+so a git-ignored build output at the repository root trips it too (N-49).
+`AGENTS.md` step 7 and `README.md` still document `--write-manifest` without
+this (N-50). It also enforces two tiers from `docs/gates/G0.md`:
 
 - Code tier (Go sources, `go.mod`, Makefile, `internal/`, `tools/`, `test/`,
   `cmd/`) is open only while the record carries the owner's

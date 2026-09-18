@@ -46,9 +46,16 @@ var executableMagic = [][]byte{
 	{'!', '<', 'a', 'r', 'c', 'h', '>'}, // ar archive, which -buildmode=archive emits
 }
 
-// headerLength is enough for every prefix above and for the PE check, which
-// needs the DOS header's e_lfanew at offset 0x3c plus the four signature bytes
-// it points at.
+// headerLength covers every prefix above, and a PE whose DOS header points at
+// its signature within these bytes.
+//
+// It does not cover the PE a Go toolchain actually emits, whose e_lfanew is
+// 0x80. isPE refuses to guess past what it was given, so that file is confirmed
+// by neither this rule nor the non-text rule, which defers to this one for
+// anything looksExecutable accepts. A `GOOS=windows` build therefore passes
+// repocheck entirely, while `scripts/verify_artifacts.py` refuses it as
+// "not text". Recorded as N-48 rather than changed here: raising this constant
+// changes what a gate accepts, which is its own change with its own argument.
 const headerLength = 0x40 + 4
 
 // looksExecutable reports whether a file's leading bytes are a format a Go

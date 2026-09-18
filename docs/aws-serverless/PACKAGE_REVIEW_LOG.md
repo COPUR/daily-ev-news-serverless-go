@@ -1081,7 +1081,7 @@ than in the description, which is why they are recorded here.
 | V-4 | ADR-0012: `make verify` runs the shared-kernel coverage floor and an Arm64 target that reports no deployables until `cmd/` exists | It runs the per-layer floors over every package, `tracecheck-registers`, and an Arm64 target that now builds `cmd/content-editorial-api` |
 | V-5 | ADR-0021: the Product catalog context "holds an object reference and a content hash" | That describes the retired implementation. The adopted import holds a declared source digest and the chunks a reader hands it; nothing in `internal/catalog` mentions an object reference |
 | V-6 | This log, 2026-09-14: `make tracecheck` reports 117 unresolved BOM citations, all pre-existing | 137 at the time it was written, over 26 distinct identifiers, and not all pre-existing: the WP-0.4 records ported in the same pass cite the same unallocated identifiers again |
-| V-7 | The `Q-1`..`Q-8` row labels of the workflow-operations entry above | `Q` is a bill-of-materials prefix, so `tracecheck` read eight table labels as citations of queue identifiers that do not exist. Relabelled `W-1`..`W-8`, which is outside every BOM namespace. The count falls to 129 over 18 identifiers, all of them genuine unresolved citations |
+| V-7 | The `Q-1`..`Q-8` row labels of the workflow-operations entry above | `Q` is a bill-of-materials prefix, so `tracecheck` read eight table labels as citations of queue identifiers that do not exist. Relabelled `W-1`..`W-8`, which is outside every BOM namespace. The count falls to 131 over 20 identifiers, all of them genuine unresolved citations. The "129 over 18" first written here was wrong when written — `go run ./tools/tracecheck` reports 131 over 20 at that commit and at every commit since — and is corrected in the 2026-09-18 entry below |
 
 ### Not done and why
 
@@ -1092,8 +1092,9 @@ than in the description, which is why they are recorded here.
 
 ### Verification performed
 
-`make verify` passes. `go run ./tools/tracecheck` reports 129 findings over 18
-identifiers, down from 137 over 26, with no rule newly excluded.
+`make verify` passes. `go run ./tools/tracecheck` reports 131 findings over 20
+identifiers, down from 137 over 26, with no rule newly excluded. (The figure
+first recorded here, 129 over 18, was wrong; see V-7 and the 2026-09-18 entry.)
 
 ## 2026-09-15 — A guardrail that makes C-07 impossible rather than fixed
 
@@ -1236,37 +1237,119 @@ it is not. `make verify` passes.
 ## 2026-09-18 — Closing N-40: a manifest that guaranteed what it should have refused
 
 N-40 recorded that `scripts/verify_artifacts.py` would still manifest a binary
-if asked. That understates what happened in C-07. The script did not merely
-miss the four compiled binaries committed at the repository root: it **pinned
-three of them**, so the integrity check was asserting that 11 MB of somebody
-else's architecture belonged in the tree. A manifest that ignores a build
-output is incomplete. One that guarantees it is worse than having none.
+if asked. C-07 already recorded that the manifest pinned three of the four
+names. What neither said is that the gate went green on it. At `08516fd` the
+three compiled binaries then at the repository root — `archcheck`, `covercheck`
+and `repocheck`, 11.42 MB, all three macOS arm64 — each carried a manifest line
+matching the bytes committed, and the script reported **"artifact verification
+passed: 169 files"**. The integrity check was not missing them; it was
+asserting they belonged. A manifest that ignores a build output is incomplete.
+One that guarantees it is worse than having none.
+
+The tree C-07 itself describes, `53d9d97^` = `617b7b7`, is one day later and a
+different picture, which the first draft of this entry got wrong: a fourth
+binary (`tracecheck`) had arrived with no manifest line, and `archcheck` had
+been rebuilt as Linux ELF (`ea6005ab…`) while its manifest line still held the
+superseded macOS digest (`4facc168…`). Of the four, two pins held. The script
+fails there — 95 errors, most of them unrelated staleness — so the sentence
+"it pinned three of them, so the integrity check was asserting that 11 MB of
+somebody else's architecture belonged" is true of `08516fd` and false of the
+commit it was written about. X-5 exists because an earlier pass miscounted
+Mach-O against ELF in this same place; naming the commit is what stops it
+happening a third time.
 
 Reproduced on `main` at `e47b193` before changing anything. A 7.2 MB arm64
 build placed at `docs/zz_binary` failed validation only as "file missing from
 manifest" — and the documented remedy for that is `--write-manifest`, which
 pinned it and made the next run report **"artifact verification passed: 421
-files ... manifest valid"**.
+files ... manifest valid"**. The same `--write-manifest` also pinned a
+*git-ignored* build output at `./archcheck`, which `.gitignore` names
+explicitly as an accident to expect.
 
 | # | Action | Result |
 | --- | --- | --- |
 | AA-1 | `validate_committed_content` refuses a file that is not text, before the manifest is written | `--write-manifest` writes only when there are no errors, so the refusal is what stops the pin. Both paths now exit 1 and nothing is written |
-| AA-2 | A build output is named as one | Leading bytes matching ELF, five Mach-O variants, WebAssembly or `ar` report "compiled executable, which the manifest must never pin"; anything else non-text reports "not text". The bare binary and the shebang smuggler get different, true messages |
-| AA-3 | The rule is duplicated from `repocheck` rather than delegated to it | The artifact-integrity workflow installs no Go toolchain — it runs `python3` and nothing else. Two implementations of one rule is a cost; a gate that cannot run in its own job is a bigger one. The duplication is recorded here rather than discovered later |
-| AA-4 | ADR-0012 and the change-governance skill say what the script refuses | The skill is what an agent reads before running `--write-manifest`, which is exactly the step that pinned the binaries |
+| AA-2 | A build output in one of the listed formats is named as one | Leading bytes matching ELF, five Mach-O variants, WebAssembly or `ar` report "compiled executable, which the manifest must never pin"; anything else non-text reports "not text". The test is a byte-0 prefix match and the script has no shebang handling, so a `#!/bin/sh` header, a BOM or a single space demotes the same payload to the generic message a PNG would get. Both stop the pin, so a wrapped executable is refused just as firmly; it is named less precisely. A `GOOS=windows` PE is also refused as "not text" rather than named, since PE is a signature the DOS stub points at rather than a prefix |
+| AA-3 | The rule is duplicated from `repocheck` rather than delegated to it | The artifact-integrity workflow installs no Go toolchain: no `setup-go` step and no `go` command. Its three steps are `actions/checkout`, then `python3 scripts/verify_artifacts.py` with `sh scripts/verify_proposed_plantuml.sh` and `sh -n scripts/verify_rendered_diagrams.sh`, then `python3 scripts/verify_svg_change_policy.py` — `python3` and `sh`, not `python3` alone, as this row first said. Go is set up only in `pr-verify`, whose `go-quality` job runs `make verify`. Two implementations of one rule is a cost; a gate that cannot run in its own job is a bigger one. The duplication is recorded here rather than discovered later |
+| AA-4 | ADR-0012 and the change-governance skill say what the script refuses | The skill restates the `--write-manifest` step rather than owning it: `AGENTS.md` step 7 and `README.md` have carried that instruction since the repository's first commit, and the skill names `AGENTS.md` as authoritative. This change adds the refusal to the skill's boundary section only. Those two higher-authority copies still present `--write-manifest` as the remedy for a missing-from-manifest failure without the refusal or its remedy — N-50 |
 
 ### Not done and why
 
 | # | Item | Reason |
 | --- | --- | --- |
 | N-46 | A test harness for `scripts/verify_artifacts.py` | It has none, and nothing in `make verify` runs Python tests. This rule is proved by execution against the real payload rather than by a fixture, which is weaker than every Go guardrail here and is worth saying rather than leaving for someone to notice. Adding one is a new gate with its own argument |
-| N-47 | Reconciling the two text checks | `repocheck` and this script now implement the same property separately. A shared definition would need one of them to call the other, which the workflow layout forbids, or a third artefact both read. Neither is this change |
+| N-47 | Reconciling the two text checks | `repocheck` and this script now implement the same byte test separately, and they already disagree in three ways: `repocheck` exempts every path `git check-ignore` matches and this does not; `repocheck` carries a reviewed `textExceptions` allowlist and this has none; and a Windows PE is refused here and missed there (N-48). A shared definition would need one of them to call the other, which the workflow layout forbids, or a third artefact both read. Neither is this change |
+| N-48 | `repocheck` misses a Windows PE entirely | `FindNonTextFiles` hands the whole file to `looksExecutable`, which confirms a PE by following `e_lfanew` wherever it points, and defers the file to the compiled-binary rule. That rule reads only `headerLength` = 68 bytes and `isPE` refuses to guess past what it was given, so it cannot confirm a PE whose `e_lfanew` exceeds 64 — which is every PE a Go toolchain emits (0x80). Reproduced: a 1,575,936-byte `GOOS=windows GOARCH=amd64 go build` next to a control ELF gives `repocheck: clean` for the PE and a `compiled-binary` finding for the ELF. `scripts/verify_artifacts.py` refuses the same file as "not text". `main_test.go` exercises ELF payloads only, so nothing there catches it. Raising `headerLength` changes what a gate accepts and is its own change with its own argument |
+| N-49 | This script has no git-ignore exemption and no allowlist | `repository_files()` walks the filesystem and never consults git; it skips only `.git`, `__pycache__`, `build/`, `.claude/worktrees`, `settings.local.json` and `*.pyc`/`*.pyo`. `repocheck` deliberately does the opposite — "building is not the offence, putting the result somewhere it would be committed is". So a git-ignored build output at `./archcheck`, exactly the accident `.gitignore` lines 17-21 anticipate, is `repocheck: clean` and is now refused here, and `--write-manifest` refuses with it until the file is deleted. Before this change the same file was silently *pinned*, which is worse, so this is not a regression — but the remedy is "delete the file", and neither the error text nor the skill says so |
+| N-50 | `AGENTS.md` and `README.md` still document `--write-manifest` without the refusal | Both carry the instruction, `AGENTS.md` step 7 since the repository's first commit, and the skill names `AGENTS.md` as authoritative over itself. Only the skill's boundary section was amended here, so the documentation hole is closed where an agent reads second, not first |
 
 ### Verification performed
 
-Proved red before green with the real deployable. On `main` at `e47b193`:
-`--write-manifest` pinned `docs/zz_binary` and validation then passed at 421
-files. Here, both the bare binary and the same payload behind a `#!/bin/sh`
-header are refused, `--write-manifest` exits 1, and `ARTIFACT_MANIFEST.sha256`
-is left unwritten — `grep -c zz_ ARTIFACT_MANIFEST.sha256` returns 0. On a
-clean tree the script exits 0. `make verify` passes.
+Proved red before green by hand, against a real arm64 build rather than a
+fixture — because there is no harness to hold one (N-46). On `main` at
+`e47b193`: `--write-manifest` pinned `docs/zz_binary` and validation then
+passed at 421 files. Here, both the bare binary and the same payload behind a
+`#!/bin/sh` header are refused, `--write-manifest` exits 1, and
+`ARTIFACT_MANIFEST.sha256` is left unwritten — `grep -c zz_
+ARTIFACT_MANIFEST.sha256` returns 0. On a tree with no non-text file outside
+`build/` the script exits 0. `make verify` passes.
+
+Two qualifications the first draft of this section left out. The shebang
+smuggler was pinnable at `e47b193` only at a path whose suffix is outside
+`TEXT_SUFFIXES`: `docs/zz_smuggler` was pinned, while `docs/zz_smuggler.sh` —
+the name the N-39 entry above uses — was already refused there by the
+pre-existing `validate_text_hygiene` as "text file is not UTF-8", and
+`--write-manifest` already exited 1. And the plain run exited 1 at `e47b193`
+too; what changes for it is the reason, not the exit code. Only
+`--write-manifest` changes exit code, 0 to 1.
+
+Where the new failure surface lands: CI runs this on a fresh `actions/checkout`,
+which has no untracked or git-ignored file, so the N-49 false-positive path
+cannot be reached there. It is reachable only by a local `make verify`, which
+nothing tests (N-46). That is the concrete cost of N-46, and a stronger reason
+for it than "weaker than every Go guardrail here".
+
+## 2026-09-18 — Correcting the N-40 record: an adversarial pass I first declared dead
+
+The entry above was verified after it merged, by eighteen agents each asked to
+refute one claim of it. I had declared that run failed on a zero-byte output
+file and an empty journal, reported "nothing to correct", and re-run a smaller
+fleet that returned ten green verdicts. The first run had not failed. It was
+still going, and it came back with nine refutations. Both the entry above and
+the pull-request body for `b77d9d6` carried claims that do not survive reading
+the repository. Every refutation below was re-derived here before being acted
+on, because two of them are themselves wrong.
+
+| # | Finding | Correction |
+| --- | --- | --- |
+| AB-1 | "It pinned three of them, so the integrity check was asserting that 11 MB of somebody else's architecture belonged" was written about `53d9d97^` = `617b7b7`, where it is false: `archcheck`'s manifest line held a superseded digest and `tracecheck` had none, so two pins held and the script fails there with 95 errors | True of `08516fd` instead — three binaries, all macOS arm64, 11.42 MB, every pin matching, `artifact verification passed: 169 files`. The claim needed a commit named, not retracting. Both the refuting agent ("only two pins ever held") and the sweep ("no size for the pinned three is recoverable") were wrong about this; `git show 08516fd:<name>` recovers all three |
+| AB-2 | "The `artifact-integrity` workflow … its only steps are `actions/checkout` and `python3`", in the pull-request body, in row AA-3 and in the `validate_committed_content` docstring | The job has three steps and runs two `sh` scripts as well, one of them a real PlantUML check that needs the runner's Java. The load-bearing half — no `setup-go`, no `go` command, so this script cannot delegate to `repocheck` — holds. Corrected in all three places |
+| AB-3 | "The bare binary and the shebang smuggler get different, true messages", read as a distinction the script draws | It is a byte-0 prefix match with no shebang handling. A BOM, a space or a newline ahead of the same ELF produces the same generic message, as does a PNG. Both still stop the pin. Recorded as the limit of a magic-byte test rather than presented as a feature |
+| AB-4 | The `main` column of the shebang row, "pinned" | Pinned only at a path outside `TEXT_SUFFIXES`. `docs/zz_smuggler.sh` was already refused at `e47b193` by `validate_text_hygiene`; `docs/zz_smuggler` was pinned. `tools/repocheck/text.go` carried the same overstatement and is corrected with it |
+| AB-5 | "`str.decode` from the standard library" | `str` has no `decode` in Python 3. The call is `bytes.decode` on what `Path.read_bytes()` returned. The conclusion — no import added — holds |
+| AB-6 | "the 129 BOM citations", and V-7's "129 over 18" above | `go run ./tools/tracecheck` reports 131 over 20 identifiers, and reports the same at `65bdec3`, the commit that wrote "129 over 18". The figure was wrong when written, not drifted. Both places corrected |
+| AB-7 | "`P-32`. No ID is raised or retired" and "No record changes status", four lines under "Closes N-40" | The change closes N-40 and raises N-46 and N-47. The narrow readings hold — no ADR or gate record changes status — and are now said narrowly |
+| AB-8 | "Records updated: ADR-0012 … and the change-governance skill" | Omits `PACKAGE_REVIEW_LOG.md`, which carries 38 of the changed lines and is where N-46 and N-47 are defined |
+| AB-9 | "`repocheck` enforces the same property in Go, and this duplicates it" | The same byte test, not the same rule. Three verified disagreements, now listed in N-47: git-ignore exemption, `textExceptions`, and a Windows PE that `repocheck` misses entirely |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-48 | Raising `headerLength` so `repocheck` confirms a Go-emitted PE | Reproduced and recorded in the entry above; the comment at the constant now says so instead of claiming the length is sufficient. The fix is one constant and a PE subtest, but it changes what a gate accepts, and a guardrail's threshold is not a side effect of a documentation pass |
+| N-49 | A git-ignore exemption for `scripts/verify_artifacts.py` | Recorded above. Adding one makes this script consult git, which is a new dependency for a check whose value is that it needs nothing |
+| N-50 | Amending `AGENTS.md` step 7 and `README.md` | Both still document `--write-manifest` with no mention of the refusal or its remedy. They are the authoritative copies the skill defers to, so amending them is worth its own change rather than a footnote to this one |
+| — | The sweep's remaining stylistic objections | Twenty-eight were raised; the nine above are the ones that are wrong on the facts. "Worse than having none" and "certified" were called unearned rhetoric. Both are defended: a manifest that pins a build output records it as expected content, and `--write-manifest` is what made the gate report green over one. They are kept |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes.
+`python3 scripts/verify_artifacts.py` passes. The manifest was regenerated
+**last**. Every figure quoted above was re-derived from `git show` and from
+running the tools, not carried over from the verification report: the four
+blobs at `617b7b7` (4,587,949 ELF / 2,517,842 Mach-O / 4,512,370 Mach-O /
+3,166,653 ELF), the three at `08516fd` (11,420,342 bytes, all Mach-O arm64),
+the manifest outcome at each of `5c8b5e9`, `62ee659`, `08516fd` and `617b7b7`,
+the `.sh` versus extension-less smuggler at `e47b193`, the git-ignored
+`./archcheck` before and after, and a 1,575,936-byte `GOOS=windows` build
+against `repocheck`.
