@@ -227,9 +227,9 @@ P-04, P-06, P-10, P-11, P-13, P-15, P-19, P-25, P-30, P-32; REC-02, REC-18; BOM
 - A route-coverage check over the ART-03 registry proving clause 7 in both
   directions: no registered contract without a rule, no rule without a live
   target and DLQ. **No such check exists yet:** there is no ART-03 registry and
-  no `contracts/` tree, and `tools/repocheck` runs exactly four checks today —
-  branch name, working-tree hygiene, committed compiled binaries and the
-  dependency inventory. WP-1.3 builds
+  no `contracts/` tree, and `tools/repocheck` runs exactly five checks today —
+  branch name, working-tree hygiene, committed compiled binaries, non-text content and
+  the dependency inventory. WP-1.3 builds
   the contract toolchain that registers the schemas and WP-2.3 the rules and the
   check; G2 is the gate at which it becomes evidence.
 - Real temporary-credential probes at G2, which are the SEC-34 delivery probe

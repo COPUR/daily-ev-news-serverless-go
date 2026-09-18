@@ -121,10 +121,11 @@ Each rule has a test that builds a fixture module containing the violation and
 asserts the rule fires — `tools/archcheck/main_test.go`. A guardrail that has
 never been shown to fire is a comment.
 
-`tools/repocheck` covers repository hygiene, committed compiled binaries, the
-branch standard and the dependency inventory (secret shapes, developer paths,
-contactable addresses, and any file whose leading bytes say it is an
-executable) on the same principle, with the same kind of tests.
+`tools/repocheck` covers repository hygiene, committed compiled binaries,
+non-text content, the branch standard and the dependency inventory (secret
+shapes, developer paths, contactable addresses, any file whose leading bytes say
+it is an executable, and any file that is not text a reviewer can read) on the
+same principle, with the same kind of tests.
 
 ### 3.3 Enforced at runtime
 

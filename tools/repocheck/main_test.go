@@ -366,3 +366,115 @@ func TestCompiledBinaryRuleSurvivesAwkwardFiles(t *testing.T) {
 		t.Fatalf("awkward files were refused: %v", found)
 	}
 }
+
+// TestAnExecutableBehindATextHeaderIsRefused closes N-39.
+//
+// The compiled-binary rule reads leading bytes, so a payload with a text
+// header walks past it: a 31-byte shebang hid a 7.2 MB arm64 ELF from every
+// gate in this repository. Reading further does not fix it, because a script
+// may legitimately contain anything. What fixes it is the property this
+// repository actually has — every committed file is text a reviewer can read —
+// stated and enforced.
+func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
+	elf := append([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}, make([]byte, 64)...)
+
+	t.Run("a shebang with a payload behind it", func(t *testing.T) {
+		root := t.TempDir()
+		smuggler := append([]byte("#!/bin/sh\n# helper\nexit 0\n"), elf...)
+		if err := os.WriteFile(filepath.Join(root, "helper.sh"), smuggler, 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		found, err := FindNonTextFiles(root, nil)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 1 || found[0] != "helper.sh" {
+			t.Fatalf("an executable behind a text header was accepted, got %v", found)
+		}
+	})
+
+	t.Run("any text header, not just a shebang", func(t *testing.T) {
+		root := t.TempDir()
+		for name, header := range map[string]string{
+			"notes.md":   "# Notes\n\nNothing to see.\n",
+			"data.json":  "{\"ok\": true}\n",
+			"config.yml": "ok: true\n",
+		} {
+			if err := os.WriteFile(filepath.Join(root, name), append([]byte(header), elf...), 0o644); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		found, err := FindNonTextFiles(root, nil)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 3 {
+			t.Fatalf("expected all three smuggled payloads refused, got %v", found)
+		}
+	})
+
+	t.Run("real text is left alone, including every alphabet", func(t *testing.T) {
+		root := t.TempDir()
+		files := map[string]string{
+			"README.md":    "# Title\n\nProse with an em dash — and a curly quote's apostrophe.\n",
+			"main.go":      "package main\n\nfunc main() {}\n",
+			"diagram.svg":  "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>ok</text></svg>\n",
+			"turkish.md":   "Şarj istasyonu, İzmir, ğüöçı — EPDK.\n",
+			"greek.md":     "Διαχείριση καταλόγου\n",
+			"emoji.md":     "Status: ✅ shipped 🚀\n",
+			"empty.md":     "",
+			"one-byte.txt": "x",
+			"script.sh":    "#!/bin/sh\nexec make verify\n",
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		found, err := FindNonTextFiles(root, nil)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 0 {
+			t.Fatalf("legitimate text was refused: %v", found)
+		}
+	})
+
+	t.Run("a bare executable is reported as a compiled binary, not merely as non-text", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "archcheck"), elf, 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		nonText, err := FindNonTextFiles(root, nil)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(nonText) != 0 {
+			t.Fatalf("a build output should be reported by compiled-binary alone, got %v", nonText)
+		}
+		binaries, err := FindCompiledBinaries(root)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(binaries) != 1 {
+			t.Fatalf("compiled-binary did not report it: %v", binaries)
+		}
+	})
+
+	t.Run("a named exception is honoured and nothing else is", func(t *testing.T) {
+		root := t.TempDir()
+		payload := append([]byte("# a legitimate binary one day\n"), elf...)
+		for _, name := range []string{"allowed.bin", "other.bin"} {
+			if err := os.WriteFile(filepath.Join(root, name), payload, 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}
+		found, err := FindNonTextFiles(root, map[string]bool{"allowed.bin": true})
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 1 || found[0] != "other.bin" {
+			t.Fatalf("the exception list did not name exactly what it says, got %v", found)
+		}
+	})
+}

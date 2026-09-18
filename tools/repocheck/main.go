@@ -1,6 +1,6 @@
 // Command repocheck enforces repository hygiene: no secret-shaped literals, no
 // absolute developer paths, no real contact addresses, no committed compiled
-// binaries, a branch name that says what the change carries, and no dependency
+// binaries and nothing else that is not text, a branch name that says what the change carries, and no dependency
 // outside the inventory. Formatting is not checked here; `make fmt-check` runs
 // gofmt as its own gate.
 //
@@ -108,6 +108,16 @@ func main() {
 		findings = append(findings, finding{file: b, rule: "compiled-binary",
 			detail: "this file is a compiled executable",
 			reason: "A build output is platform-specific, stale the moment its source changes, and unreadable by review. It is built on demand by the Makefile and belongs in build/ or nowhere."})
+	}
+	nonText, err := CheckNoNonTextFiles(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
+		os.Exit(2)
+	}
+	for _, f := range nonText {
+		findings = append(findings, finding{file: f, rule: "non-text-file",
+			detail: "this file is not text",
+			reason: "Everything this repository commits is text a reviewer can read. Content that is not is either a build output, which belongs in build/ or nowhere, or something whose presence is a design question rather than a file."})
 	}
 	deps, err := CheckDependencies(root)
 	if err != nil {

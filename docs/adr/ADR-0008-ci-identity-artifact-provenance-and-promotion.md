@@ -198,8 +198,8 @@ ORG-06, ORG-11, SEC-02..SEC-05, SEC-12, SEC-19, S3-05, ART-07..ART-12, TOOL-01..
   the `actions/checkout` pin — and there is no pull-request metadata and hygiene
   job to carry it. `.github/workflows/pr-verify.yml` defines a single job, `go-quality`,
   whose only substantive step runs `make verify`, and `tools/repocheck` runs
-  exactly four checks: branch name, hygiene literals, committed compiled
-  binaries, and the `tools/config/dependency-inventory.json` dependency
+  exactly five checks: branch name, hygiene literals, committed compiled
+  binaries, non-text content, and the `tools/config/dependency-inventory.json` dependency
   allowlist. The job DAG of
   section 6.1 of `docs/aws-serverless/DEVELOPMENT_PLAN.md` is a WP-1.1 and WP-1.3
   deliverable, first evidenced at G1. **No scheduled assurance exists yet:**

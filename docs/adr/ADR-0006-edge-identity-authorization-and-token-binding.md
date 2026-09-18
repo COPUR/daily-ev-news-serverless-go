@@ -248,8 +248,8 @@ P-06, P-07, P-08, P-13, P-19, P-20, P-25, P-29, P-32.
   does not enforce it yet.
 - **To be added by WP-0.8, once one operation inventory exists on `main`.** The
   route-catalogue rule: a route naming neither a token class nor a grant fails
-  (NFR-CAP-009 uses that pattern). `tools/repocheck` runs four checks today —
-  branch name, hygiene, committed compiled binaries, dependency inventory — and
+  (NFR-CAP-009 uses that pattern). `tools/repocheck` runs five checks today —
+  branch name, hygiene, committed compiled binaries, non-text content, dependency inventory — and
   has no route, grant or
   inventory rule; G3 is where WP-0.8's per-endpoint grants become its evidence.
 - **To be added with the first template; no infrastructure template, stack or
