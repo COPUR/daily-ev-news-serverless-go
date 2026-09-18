@@ -294,7 +294,10 @@ R-19.
   `go mod tidy -diff`, the per-layer coverage floors of ADR-0022 over every
   package, the fuzz targets, the tenant-isolation suite,
   `tracecheck-registers`, the Arm64 cross-compile target (which now builds
-  `cmd/content-editorial-api`) and `python3 scripts/verify_artifacts.py`.
+  `cmd/content-editorial-api`) and `python3 scripts/verify_artifacts.py`, which
+  refuses to manifest content that is not text for the same reason `repocheck`
+  refuses to commit it: the manifest pinned three compiled binaries once, so the
+  integrity check was asserting they belonged rather than catching them.
 
 **To be added by the package that introduces the pattern.** The analyzer now
 carries the `scope-parameter` rule, which fails any application-layer function

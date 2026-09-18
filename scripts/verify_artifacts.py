@@ -284,6 +284,58 @@ def validate_manifest(files: list[Path], errors: list[str]) -> None:
             errors.append(f"manifest digest mismatch: {name}")
 
 
+# The formats a Go build emits, by their leading bytes. The manifest pinned
+# three compiled binaries once (C-07) and the integrity check then guaranteed
+# their presence rather than refusing them, so this names them precisely.
+EXECUTABLE_MAGIC = (
+    b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit, little-endian
+    b"\xce\xfa\xed\xfe",  # Mach-O 32-bit, little-endian
+    b"\xfe\xed\xfa\xcf",  # Mach-O 64-bit, big-endian
+    b"\xfe\xed\xfa\xce",  # Mach-O 32-bit, big-endian
+    b"\xca\xfe\xba\xbe",  # Mach-O universal binary
+    b"\x7fELF",             # ELF
+    b"\x00asm",             # WebAssembly
+    b"!<arch>",              # ar archive
+)
+
+
+def validate_committed_content(files: list[Path], errors: list[str]) -> None:
+    """Refuse to manifest anything that is not text.
+
+    This runs before the manifest is written, which is the whole point. The
+    four compiled binaries of C-07 were not merely missed by this script: it
+    pinned three of them, so the integrity check was actively asserting that a
+    7 MB build output belonged in the tree. A manifest that guarantees the
+    presence of something nobody can read is worse than one that ignores it.
+
+    `repocheck` enforces the same property in Go, and this duplicates it rather
+    than calling it, because the artifact-integrity workflow installs no Go
+    toolchain — it runs this script and nothing else. Two implementations of one
+    rule is a cost; a gate that cannot run in its own job is worse.
+
+    The text test is the same one repocheck applies: a NUL byte, which no text
+    format here contains and every executable format does, and valid UTF-8.
+    """
+    for path in files:
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            errors.append(f"unreadable file: {relative(path)}: {exc}")
+            continue
+        if content.startswith(EXECUTABLE_MAGIC):
+            errors.append(
+                f"compiled executable, which the manifest must never pin: {relative(path)}"
+            )
+            continue
+        if b"\x00" in content:
+            errors.append(f"not text, so the manifest must not pin it: {relative(path)}")
+            continue
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError:
+            errors.append(f"not valid UTF-8, so the manifest must not pin it: {relative(path)}")
+
+
 def validate_required_files(errors: list[str]) -> None:
     for name in REQUIRED_FILES:
         if not (ROOT / name).is_file():
@@ -1013,6 +1065,7 @@ def main() -> int:
     validate_document_headers(decoded, errors)
     validate_adrs(decoded, errors)
     validate_pre_g0_boundary(files, decoded, errors)
+    validate_committed_content(files, errors)
 
     if args.write_manifest and not errors:
         write_manifest(files)
