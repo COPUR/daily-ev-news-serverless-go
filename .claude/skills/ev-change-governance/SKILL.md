@@ -13,8 +13,10 @@ before acting; this skill only orders the steps and names the traps.
 
 ## The boundary
 
-The repository is pre-G0. `scripts/verify_artifacts.py` enforces two tiers
-from `docs/gates/G0.md`:
+The repository is pre-G0. `scripts/verify_artifacts.py` refuses to manifest
+anything that is not text — a compiled executable, or a payload behind a text
+header — because a manifest that pins one is not ignoring it but guaranteeing
+it belongs. It also enforces two tiers from `docs/gates/G0.md`:
 
 - Code tier (Go sources, `go.mod`, Makefile, `internal/`, `tools/`, `test/`,
   `cmd/`) is open only while the record carries the owner's

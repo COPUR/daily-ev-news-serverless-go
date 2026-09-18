@@ -1232,3 +1232,41 @@ arm64 build of `cmd/content-editorial-api` behind a `#!/bin/sh` header gave
 `zz_smuggler.sh:0: [non-text-file] this file is not text` here. The same
 payload planted at `.github/actions/x/hook.sh` is refused, and under `build/`
 it is not. `make verify` passes.
+
+## 2026-09-18 — Closing N-40: a manifest that guaranteed what it should have refused
+
+N-40 recorded that `scripts/verify_artifacts.py` would still manifest a binary
+if asked. That understates what happened in C-07. The script did not merely
+miss the four compiled binaries committed at the repository root: it **pinned
+three of them**, so the integrity check was asserting that 11 MB of somebody
+else's architecture belonged in the tree. A manifest that ignores a build
+output is incomplete. One that guarantees it is worse than having none.
+
+Reproduced on `main` at `e47b193` before changing anything. A 7.2 MB arm64
+build placed at `docs/zz_binary` failed validation only as "file missing from
+manifest" — and the documented remedy for that is `--write-manifest`, which
+pinned it and made the next run report **"artifact verification passed: 421
+files ... manifest valid"**.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AA-1 | `validate_committed_content` refuses a file that is not text, before the manifest is written | `--write-manifest` writes only when there are no errors, so the refusal is what stops the pin. Both paths now exit 1 and nothing is written |
+| AA-2 | A build output is named as one | Leading bytes matching ELF, five Mach-O variants, WebAssembly or `ar` report "compiled executable, which the manifest must never pin"; anything else non-text reports "not text". The bare binary and the shebang smuggler get different, true messages |
+| AA-3 | The rule is duplicated from `repocheck` rather than delegated to it | The artifact-integrity workflow installs no Go toolchain — it runs `python3` and nothing else. Two implementations of one rule is a cost; a gate that cannot run in its own job is a bigger one. The duplication is recorded here rather than discovered later |
+| AA-4 | ADR-0012 and the change-governance skill say what the script refuses | The skill is what an agent reads before running `--write-manifest`, which is exactly the step that pinned the binaries |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-46 | A test harness for `scripts/verify_artifacts.py` | It has none, and nothing in `make verify` runs Python tests. This rule is proved by execution against the real payload rather than by a fixture, which is weaker than every Go guardrail here and is worth saying rather than leaving for someone to notice. Adding one is a new gate with its own argument |
+| N-47 | Reconciling the two text checks | `repocheck` and this script now implement the same property separately. A shared definition would need one of them to call the other, which the workflow layout forbids, or a third artefact both read. Neither is this change |
+
+### Verification performed
+
+Proved red before green with the real deployable. On `main` at `e47b193`:
+`--write-manifest` pinned `docs/zz_binary` and validation then passed at 421
+files. Here, both the bare binary and the same payload behind a `#!/bin/sh`
+header are refused, `--write-manifest` exits 1, and `ARTIFACT_MANIFEST.sha256`
+is left unwritten — `grep -c zz_ ARTIFACT_MANIFEST.sha256` returns 0. On a
+clean tree the script exits 0. `make verify` passes.
