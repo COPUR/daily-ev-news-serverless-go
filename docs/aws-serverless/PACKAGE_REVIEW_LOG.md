@@ -1336,7 +1336,7 @@ on, because two of them are themselves wrong.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-48 | Raising `headerLength` so `repocheck` confirms a Go-emitted PE | Reproduced and recorded in the entry above; the comment at the constant now says so instead of claiming the length is sufficient. The fix is one constant and a PE subtest, but it changes what a gate accepts, and a guardrail's threshold is not a side effect of a documentation pass |
+| N-48 | Making `repocheck` confirm a Go-emitted PE | Reproduced and recorded in the entry above; the comment at the constant now says so instead of claiming the length is sufficient. It changes what a gate accepts, and a guardrail's threshold is not a side effect of a documentation pass. **Closed the same day — see the entry below.** |
 | N-49 | A git-ignore exemption for `scripts/verify_artifacts.py` | Recorded above. Adding one makes this script consult git, which is a new dependency for a check whose value is that it needs nothing |
 | N-50 | Amending `AGENTS.md` step 7 and `README.md` | Both still document `--write-manifest` with no mention of the refusal or its remedy. They are the authoritative copies the skill defers to, so amending them is worth its own change rather than a footnote to this one |
 | — | The sweep's remaining stylistic objections | Twenty-eight were raised; the nine above are the ones that are wrong on the facts. "Worse than having none" and "certified" were called unearned rhetoric. Both are defended: a manifest that pins a build output records it as expected content, and `--write-manifest` is what made the gate report green over one. They are kept |
@@ -1353,3 +1353,52 @@ the manifest outcome at each of `5c8b5e9`, `62ee659`, `08516fd` and `617b7b7`,
 the `.sh` versus extension-less smuggler at `e47b193`, the git-ignored
 `./archcheck` before and after, and a 1,575,936-byte `GOOS=windows` build
 against `repocheck`.
+
+## 2026-09-18 — Closing N-48: a rule that read 68 bytes and called it the whole file
+
+`repocheck` passed a Windows executable. `FindNonTextFiles` hands the whole
+file to `looksExecutable`, which confirms a PE by following the DOS header's
+`e_lfanew` wherever it points, and defers the file to the compiled-binary rule
+so one file is not reported under two rules. That rule read `headerLength` =
+`0x40 + 4` = 68 bytes, and `isPE` refuses to guess past what it was given, so
+it could not confirm a PE whose signature sits at 0x80 — which is where every
+`GOOS=windows` Go build puts it. The file fell between the two rules and
+nothing reported it.
+
+The existing `pe` case passed throughout, because `pePreamble` puts `e_lfanew`
+at 0x40 exactly: the one offset that fits in the header. A fixture built to the
+shape of the implementation rather than the shape of the artefact proves the
+implementation consistent with itself.
+
+Writing the failing test surfaced a second defect in the same eight lines.
+`e_lfanew` is a `uint32` a crafted file chooses, and `offset+4 > uint32(len)`
+wraps: `0xffffffff` computes to 3, passes the bounds test, and then slices
+`header[4294967295:3]`. A 68-byte file beginning `MZ` panicked the run, so a
+guardrail reported nothing at all about any file in the tree. This is not
+reachable by an honest build output, but it is reachable by anything a
+contributor commits.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | `looksExecutableFile` follows the DOS stub into the file | A file beginning `MZ` costs one four-byte `ReadAt` at the offset it names; every other file costs nothing. Exact rather than a larger header for the whole tree, and `headerLength` now bounds what is read rather than where a signature may sit |
+| AC-2 | `peSignatureOffset` returns an `int64` and `isPE` compares in `int64` | The wrap is unrepresentable rather than guarded against. An offset past the end returns false, which is what "not a PE this can confirm" means |
+| AC-3 | The handoff between the two rules is intact | A Go-emitted PE is reported once, by `compiled-binary`, and `FindNonTextFiles` still returns nothing for it. Verified by a subtest asserting both directions |
+| AC-4 | Red proved before green against a real build output | A 1,575,936-byte `GOOS=windows GOARCH=amd64 go build` next to a control ELF gave `repocheck: clean` for the PE before, and a `compiled-binary` finding for both after. The crafted-offset subtest panicked the test binary before and passes now |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-49 | A git-ignore exemption for `scripts/verify_artifacts.py` | Unchanged by this: the script still walks the working tree rather than git, so a git-ignored `./archcheck` blocks `--write-manifest` until it is deleted. Adding one makes this script consult git, which is a new dependency for a check whose value is that it needs nothing |
+| N-50 | Amending `AGENTS.md` step 7 and `README.md` | Unchanged by this. Both still document `--write-manifest` with no mention of the refusal or its remedy |
+| — | A PE that begins with something other than `MZ` | A DOS header is how a PE is identified, and a file that does not carry one is not one this rule claims to find. Nothing here claims to stop deliberate obfuscation; the non-text rule is what catches opaque content whatever its leading bytes |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes.
+`python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
+**last**. `go test ./tools/repocheck/` passes, including the five new subtests
+of `TestTheCompiledBinaryRuleConfirmsAGoEmittedPE`: a signature past the header
+is confirmed, the non-text rule still defers it, an offset the file does not
+reach is not a PE, a `0xffffffff` offset neither panics nor is confirmed, and
+prose beginning `MZ` is still left alone.

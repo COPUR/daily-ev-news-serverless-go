@@ -278,11 +278,13 @@ R-19.
   are SVG; the rule states that measured property rather than an aspiration, and
   its exception list is empty. What is exempt is what `git check-ignore` says is
   exempt, not a list of directory names: skipping `.github/` and `.claude/` by
-  their leading dot left two directories of committed source unread. One gap is
-  known and recorded as N-48: `non-text-file` defers anything `looksExecutable`
-  accepts to `compiled-binary`, which reads 68 bytes and so cannot confirm a
-  Windows PE whose signature offset is 0x80, as every Go-emitted PE's is, so
-  such a file is reported by neither rule. The
+  their leading dot left two directories of committed source unread. The two
+  rules hand off to each other, and that handoff leaked until N-48:
+  `non-text-file` defers anything `looksExecutable` accepts to
+  `compiled-binary`, which read 68 bytes and so could not confirm a Windows PE
+  whose signature offset is 0x80, as every Go-emitted PE's is, so such a file
+  was reported by neither. `compiled-binary` now follows the DOS header's
+  `e_lfanew` into the file rather than bounding where a signature may sit. The
   hard-coded tenant identifier is caught by archcheck's `tenant-sentinel` rule
   rather than here.
 - `internal/sharedkernel/tenanttest` builds the Tenant A / Tenant B / Platform

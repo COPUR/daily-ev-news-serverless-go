@@ -59,11 +59,12 @@ func isText(content []byte) bool {
 // rule, which says something more specific about it. Reporting both would put
 // one file under two rules and teach a reader that the second is noise.
 //
-// The handoff has a hole. looksExecutable is given the whole file here, so it
-// confirms a Windows PE by following e_lfanew wherever it points; the
-// compiled-binary rule reads only headerLength bytes and cannot confirm a PE
-// whose e_lfanew exceeds 64, which is every PE a Go toolchain emits. Such a
-// file is therefore reported by neither rule. Recorded as N-48.
+// The handoff had a hole until N-48. looksExecutable is given the whole file
+// here, so it confirms a Windows PE by following e_lfanew wherever it points,
+// and deferred it to a rule that read only headerLength bytes and could not
+// confirm a PE whose e_lfanew exceeds 64 — which is every PE a Go toolchain
+// emits. Such a file was reported by neither rule. The compiled-binary rule now
+// follows the offset into the file, so what is deferred here is caught there.
 func FindNonTextFiles(root string, exceptions map[string]bool) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

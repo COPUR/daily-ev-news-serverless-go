@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -46,20 +47,21 @@ var executableMagic = [][]byte{
 	{'!', '<', 'a', 'r', 'c', 'h', '>'}, // ar archive, which -buildmode=archive emits
 }
 
-// headerLength covers every prefix above, and a PE whose DOS header points at
-// its signature within these bytes.
-//
-// It does not cover the PE a Go toolchain actually emits, whose e_lfanew is
-// 0x80. isPE refuses to guess past what it was given, so that file is confirmed
-// by neither this rule nor the non-text rule, which defers to this one for
-// anything looksExecutable accepts. A `GOOS=windows` build therefore passes
-// repocheck entirely, while `scripts/verify_artifacts.py` refuses it as
-// "not text". Recorded as N-48 rather than changed here: raising this constant
-// changes what a gate accepts, which is its own change with its own argument.
+// headerLength covers every prefix above and the DOS header whose e_lfanew the
+// PE check reads. It is not where a PE signature has to live: that offset is
+// followed from the file, so this constant bounds what is read for every file
+// in the tree rather than what a PE is allowed to be (N-48).
 const headerLength = 0x40 + 4
 
-// looksExecutable reports whether a file's leading bytes are a format a Go
-// build can produce.
+// peSignature is what the DOS header's e_lfanew points at in a real PE.
+var peSignature = []byte{'P', 'E', 0x00, 0x00}
+
+// looksExecutable reports whether the bytes it is given are a format a Go build
+// can produce.
+//
+// For PE this answers only within those bytes. A caller holding a whole file —
+// the non-text rule does — gets a complete answer; a caller holding a header
+// uses looksExecutableFile instead.
 func looksExecutable(header []byte) bool {
 	for _, magic := range executableMagic {
 		if len(header) >= len(magic) && bytes.Equal(header[:len(magic)], magic) {
@@ -69,20 +71,58 @@ func looksExecutable(header []byte) bool {
 	return isPE(header)
 }
 
+// looksExecutableFile reports whether an open file is a compiled executable,
+// reading past its header only to follow a DOS stub to the signature it names.
+//
+// This is what closes N-48. `GOOS=windows go build` emits e_lfanew = 0x80, past
+// headerLength, so the header alone could never confirm one: the file was
+// dropped by this rule and by the non-text rule, which defers to this one for
+// anything looksExecutable accepts. Following the offset costs one four-byte
+// read for a file beginning "MZ" and nothing for every other file, which is
+// cheaper than reading a larger header for all of them and exact rather than a
+// guess at how far a signature might sit.
+func looksExecutableFile(file io.ReaderAt, header []byte) bool {
+	if looksExecutable(header) {
+		return true
+	}
+	offset, ok := peSignatureOffset(header)
+	if !ok {
+		return false
+	}
+	signature := make([]byte, len(peSignature))
+	// Short of the offset, or unreadable: not a PE this can confirm, and
+	// guessing is how false positives start.
+	if _, err := file.ReadAt(signature, offset); err != nil {
+		return false
+	}
+	return bytes.Equal(signature, peSignature)
+}
+
+// peSignatureOffset reports where a DOS header says its PE signature is. It
+// does not confirm a PE — prose beginning "MZ" has an offset too, and the
+// bytes there have to be read before anything is claimed.
+func peSignatureOffset(header []byte) (int64, bool) {
+	if len(header) < 0x40 || header[0] != 'M' || header[1] != 'Z' {
+		return 0, false
+	}
+	// int64, because e_lfanew is a uint32 a crafted file chooses: computing
+	// offset+4 in uint32 wraps, and 0xffffffff once passed a length test and
+	// then sliced [4294967295:3], panicking the whole run.
+	return int64(binary.LittleEndian.Uint32(header[0x3c:0x40])), true
+}
+
 // isPE identifies a Windows executable by following the DOS stub to the PE
-// signature. Matching "MZ" alone would refuse ordinary text, and a rule that
-// refuses ordinary text is one that gets disabled.
+// signature within the bytes given. Matching "MZ" alone would refuse ordinary
+// text, and a rule that refuses ordinary text is one that gets disabled.
 func isPE(header []byte) bool {
-	if len(header) < 0x40+4 || header[0] != 'M' || header[1] != 'Z' {
+	offset, ok := peSignatureOffset(header)
+	if !ok {
 		return false
 	}
-	offset := binary.LittleEndian.Uint32(header[0x3c:0x40])
-	// The signature must lie inside what we read; a larger offset means the
-	// file is not a PE we can confirm, and guessing is how false positives start.
-	if offset+4 > uint32(len(header)) {
+	if offset+int64(len(peSignature)) > int64(len(header)) {
 		return false
 	}
-	return bytes.Equal(header[offset:offset+4], []byte{'P', 'E', 0x00, 0x00})
+	return bytes.Equal(header[offset:offset+int64(len(peSignature))], peSignature)
 }
 
 // FindCompiledBinaries returns every file under root whose leading bytes say it
@@ -125,7 +165,7 @@ func FindCompiledBinaries(root string) ([]string, error) {
 		if n <= 0 || (readErr != nil && n == 0) {
 			return nil
 		}
-		if looksExecutable(header[:n]) {
+		if looksExecutableFile(file, header[:n]) {
 			rel, relErr := filepath.Rel(root, path)
 			if relErr != nil {
 				rel = path
