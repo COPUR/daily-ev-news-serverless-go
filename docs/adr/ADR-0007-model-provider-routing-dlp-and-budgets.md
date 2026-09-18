@@ -193,8 +193,8 @@ with WP-0.0 and are cited here on that basis.
 - **No registry check exists yet**, and clause 2 depends on it. Every task name and model
   identifier reachable from code must resolve to a registry row, and a deployed
   configuration naming the AI-05 local adapter must fail the build. `tools/repocheck`
-  today runs exactly four checks — branch naming, hygiene including hard-coded tenant
-  identifiers, committed compiled binaries, and dependency admission — and none of
+  today runs exactly five checks — branch naming, hygiene including hard-coded tenant
+  identifiers, committed compiled binaries, non-text content, and dependency admission — and none of
   them reads a task registry; no
   registry artefact exists in the repository either. WP-5.4 lands the registry and the
   check that reads it, and G5 is the gate at which it becomes evidence. Until then an

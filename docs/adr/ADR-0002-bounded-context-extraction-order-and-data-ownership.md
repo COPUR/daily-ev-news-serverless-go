@@ -164,8 +164,8 @@ P-04, P-05, P-11, P-15, P-21, P-32.
   protects.
 - The route-coverage rule that would make an unowned or double-owned surface
   fail the build **does not exist yet**, and clause 3 depends on it. `repocheck`
-  today runs four checks — branch naming, hygiene including hard-coded tenant
-  identifiers, committed compiled binaries, and dependency admission — and none
+  today runs five checks — branch naming, hygiene including hard-coded tenant
+  identifiers, committed compiled binaries, non-text content, and dependency admission — and none
   of them reads a route
   catalogue. NFR-MNT-009, raised as `Proposed` in WP-0.3, is the row that
   requires the rule, because NFR-MNT-003 requires traceability to a BOM ID, IaC

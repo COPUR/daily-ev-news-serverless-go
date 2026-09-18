@@ -1185,3 +1185,50 @@ fabricated digest and the swapped file are both refused at validation, before
 anything becomes visible, and the honest path activates unchanged. They are
 kept as `TestADeclaredFileMustBeTheFileActuallyLoaded` rather than discarded.
 `make verify` passes.
+
+## 2026-09-18 — Closing N-39: what a magic number cannot see
+
+N-39 recorded that a file opening with `#!` and carrying an executable further
+in walks past `compiled-binary`, which reads leading bytes. It was proved
+reachable when that rule was written: a 31-byte shebang header hid a 7.2 MB
+arm64 ELF, `repocheck` reported clean, and the artifact manifest pinned it.
+
+The entry said reading further is not the answer, because a shell script may
+legitimately contain anything, and catching it means deciding what a script is
+allowed to hold. That framing was the obstacle. The question is not what a
+script may contain; it is what this repository commits.
+
+It commits text. That is measured, not asserted: every one of the tracked files
+is valid UTF-8 with no NUL byte, diagrams included, because they are SVG.
+
+| # | Action | Result |
+| --- | --- | --- |
+| Z-1 | `repocheck` gains `non-text-file`: a committable file whose contents are not valid UTF-8, or that holds a NUL byte, is refused | The NUL test is the one that matters — no text format here contains one and every executable format does. A payload behind any header, not only `#!`, is caught |
+| Z-2 | The rule states a property this repository has rather than one it wants | Its exception list is empty and named in code, so adding a binary file is a change a reviewer sees. A binary file here is a design question, as an unfamiliar directory is for `layer-position` |
+| Z-3 | A build output is left to `compiled-binary` | One file under two rules teaches a reader that the second is noise. `non-text-file` skips what `looksExecutable` already claims, so each finding says the most specific true thing |
+| Z-4 | Exemption is `git check-ignore`'s answer, as it is for `compiled-binary` | `build/` stays legal. The blind spot that rule had under `.github/` and `.claude/` is not re-introduced: the smuggler planted at `.github/actions/x/hook.sh` is refused |
+| Z-5 | Eight ADRs, `INVARIANTS_AND_BOUNDARIES.md` §3.2 and ADR-0012's rule list are updated in the same change | They said "four checks" and named four. A count without the name is worse than a stale count, and this is the third time this set has had to be corrected rather than written correctly |
+
+### What this does not catch, stated rather than implied
+
+A payload encoded as text — base64 behind the same shebang — is text, and
+passes. That is a different defect: this rule is about opacity, and base64 is
+not opaque so much as tedious. A reviewer can see it and ask. Nothing here
+claims to stop obfuscation, and a rule that tried would start refusing the
+manifest, the lockfile and every legitimate encoded blob.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-44 | Refusing a text-encoded payload | It is readable, which is the property this rule exists to protect. Catching it means judging intent from content, which is a different argument and a much worse false-positive profile |
+| N-45 | A size bound on committed files | A 7.2 MB file is suspicious and this rule now catches the one that mattered, but "too large" is a threshold nobody can defend and a large legitimate document is plausible here |
+
+### Verification performed
+
+Proved red before green, with the real deployable rather than a fixture: the
+arm64 build of `cmd/content-editorial-api` behind a `#!/bin/sh` header gave
+`repocheck: clean` on `main` at `7237f30`, and gives
+`zz_smuggler.sh:0: [non-text-file] this file is not text` here. The same
+payload planted at `.github/actions/x/hook.sh` is refused, and under `build/`
+it is not. `make verify` passes.
