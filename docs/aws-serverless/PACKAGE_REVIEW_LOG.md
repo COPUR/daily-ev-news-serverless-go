@@ -1015,7 +1015,7 @@ than promised.
 
 | # | Action | Result |
 | --- | --- | --- |
-| R-1 | An import's retry identity is a source digest the caller declares | It is checked for shape only: this context never receives the file's bytes, so two files under one digest are one import and one file under two digests is two. The source row is written with the import, so a second offer of the same declaration collides. Keys are per tenant. Verifying the digest against the bytes is not in this slice |
+| R-1 | An import's retry identity is a source digest the caller declares before any chunk arrives | The chunks read must combine to it: each chunk carries the digest of the bytes it was parsed from, and the import checks the total wherever it is treated as finished. A fabricated digest and a second file's chunks are both refused. The source row is written with the import, so a second offer of the same declaration collides. Keys are per tenant |
 | R-2 | An import declares its chunk count up front | Without it completeness is unanswerable: a file that stopped early looks finished. A missing chunk and a failed chunk fail the same check |
 | R-3 | A chunk is accounted for once | Re-reading one lets a second attempt change what an earlier check approved: the immutability defect, one step earlier |
 | R-4 | The active-version pointer lives on the `Catalog`, not the import | Switching it is one write. An import that could mark itself active makes activation two writes, with a no-active or two-active state between them. The repository commits both aggregates together, checking both expected versions first |
@@ -1142,3 +1142,46 @@ prevent, reproduced against the rule itself.
 Against the current form the same attack yields three findings and exits 1,
 `docs/countries.csv` opening `MZ,Mozambique` is not flagged, and
 `build/bootstrap` still is not. `make verify` passes.
+
+## 2026-09-17 — Closing N-37: a declared digest that now has to be true
+
+N-37 recorded that nothing verified a catalogue import's declared source digest
+against the vendor file, because the component that reads the file is not in
+this slice and is the only place the bytes exist. That was accurate and it was
+a property `main` claimed and did not have: ADR-0028 said an import was
+idempotent, and three probes showed a fabricated `sha256:aaaa…` accepted and
+activated, two different files under one declared digest collapsing into one
+import, and one file under two digests making two.
+
+The fix does not wait for the reader. It changes what the reader must say.
+
+| # | Action | Result |
+| --- | --- | --- |
+| Y-1 | A chunk carries the digest of the bytes it was parsed from | The context still never holds bytes. The only component that does now states what it read, which is the smallest honest contract that makes the claim checkable here |
+| Y-2 | The declared source digest is the combination of the chunk digests, in ascending order, one per line as `<number>:<digest>` | Stated exactly in ADR-0028 because a caller must compute the same value. A caller chunks the file to send it, so it has every part |
+| Y-3 | The check runs inside `requireComplete` | So validating, activating and rehydrating all ask it. Storage is not trusted to have kept the claim true — a stored import whose chunks no longer combine to its declared digest fails to load |
+| Y-4 | Order is inside the digest | The same parts in a different order are a different file. A test pins that two orderings do not produce one digest |
+| Y-5 | A derived import builds its source digest by the same rule | A reclassification reads no file, so its one chunk's digest names what produced it — the version it came from and the move — and the source digest is combined from that. The check asks one question of every import rather than exempting derived ones, and two identical migrations remain one import |
+
+### What this does not do, stated plainly
+
+A reader that computes its digests from bytes it invented, consistently across
+every chunk, is believed. No design inside a context that never sees the file
+can refuse that. What changed is that the trust is now in one named component
+holding the file, rather than spread across every caller of every command, and
+that a caller who declares one file and loads another is refused.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-42 | A reader that computes the declared digest from the file | It is the same component N-37 named and it still does not exist. What exists now is the contract it must satisfy and the check that catches it not satisfying it |
+| N-43 | Migrating imports stored before this change | The in-memory store holds nothing across a restart, so there is nothing to migrate. A persistent adapter (ADR-0003) lands with the chunk digest in its record from the start; the record already carries the field |
+
+### Verification performed
+
+The three probes that established N-37 were replayed against the fix. The
+fabricated digest and the swapped file are both refused at validation, before
+anything becomes visible, and the honest path activates unchanged. They are
+kept as `TestADeclaredFileMustBeTheFileActuallyLoaded` rather than discarded.
+`make verify` passes.

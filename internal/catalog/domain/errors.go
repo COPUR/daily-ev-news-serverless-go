@@ -14,10 +14,13 @@ import "fmt"
 type Code string
 
 const (
-	CodeInvalidScope         Code = "catalog_invalid_scope"
-	CodeInvalidId            Code = "catalog_invalid_id"
-	CodeInvalidSource        Code = "catalog_invalid_source"
-	CodeInvalidChunk         Code = "catalog_invalid_chunk"
+	CodeInvalidScope  Code = "catalog_invalid_scope"
+	CodeInvalidId     Code = "catalog_invalid_id"
+	CodeInvalidSource Code = "catalog_invalid_source"
+	CodeInvalidChunk  Code = "catalog_invalid_chunk"
+	// CodeSourceMismatch is the digest declared up front disagreeing with the
+	// chunks actually read. It is a refusal to activate a file nobody loaded.
+	CodeSourceMismatch       Code = "catalog_source_mismatch"
 	CodeChunkOutOfRange      Code = "catalog_chunk_out_of_range"
 	CodeDuplicateChunk       Code = "catalog_duplicate_chunk"
 	CodeValidationIncomplete Code = "catalog_validation_incomplete"
@@ -57,6 +60,7 @@ var (
 	ErrInvalidId            = &Error{Code: CodeInvalidId}
 	ErrInvalidSource        = &Error{Code: CodeInvalidSource}
 	ErrInvalidChunk         = &Error{Code: CodeInvalidChunk}
+	ErrSourceMismatch       = &Error{Code: CodeSourceMismatch}
 	ErrChunkOutOfRange      = &Error{Code: CodeChunkOutOfRange}
 	ErrDuplicateChunk       = &Error{Code: CodeDuplicateChunk}
 	ErrValidationIncomplete = &Error{Code: CodeValidationIncomplete}

@@ -62,7 +62,8 @@ func toImportRecord(scope sk.DataScope, imp *domain.CatalogImport) (importRecord
 			products = append(products, toProductRecord(p))
 		}
 		chunks = append(chunks, chunkRecord{
-			Number: c.Number(), Products: products, Validated: c.Validated(), Problem: c.Problem(),
+			Number: c.Number(), Digest: c.Digest().String(), Products: products,
+			Validated: c.Validated(), Problem: c.Problem(),
 		})
 	}
 	return importRecord{
@@ -114,7 +115,13 @@ func fromImportRecord(scope sk.DataScope, r importRecord) (*domain.CatalogImport
 			}
 			products = append(products, product)
 		}
-		chunks = append(chunks, domain.RehydrateChunk(c.Number, products, c.Validated, c.Problem))
+		var digest sk.ContentHash
+		if c.Digest != "" {
+			if digest, err = sk.ParseContentHash(c.Digest); err != nil {
+				return nil, err
+			}
+		}
+		chunks = append(chunks, domain.RehydrateChunk(c.Number, products, digest, c.Validated, c.Problem))
 	}
 	return domain.RehydrateImport(scope, id, hash, vendor, state, r.ChunkCount, chunks,
 		r.Reason, supersedes, r.RequestedBy, r.Version, r.RequestedAt, r.UpdatedAt)

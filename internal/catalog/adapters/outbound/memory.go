@@ -140,7 +140,11 @@ type productRecord struct {
 }
 
 type chunkRecord struct {
-	Number    uint32
+	Number uint32
+	// Digest is the digest of the bytes this chunk was read from. It is stored
+	// because the declared source digest is re-checked against the chunks on
+	// the way back out: storage is not trusted to have kept the claim true.
+	Digest    string
 	Products  []productRecord
 	Validated bool
 	Problem   string

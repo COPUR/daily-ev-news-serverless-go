@@ -32,11 +32,18 @@ type ProductInput struct {
 }
 
 // ReadChunkCommand records one part of an import file as read and checked.
+//
+// ChunkHash is the digest of the raw bytes this chunk was parsed from. This
+// context never receives those bytes, so whatever reads the file is the only
+// thing that can state it — and stating it is what lets the import check the
+// digest declared up front against the file actually loaded. Without it the
+// declared digest is a caller's word (ADR-0028 decision 1, N-37).
 type ReadChunkCommand struct {
 	AssertedTenant  string
 	ImportId        string
 	ExpectedVersion uint64
 	Chunk           uint32
+	ChunkHash       string
 	Products        []ProductInput
 }
 

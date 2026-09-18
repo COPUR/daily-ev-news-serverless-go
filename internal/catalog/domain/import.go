@@ -15,14 +15,16 @@ import (
 type Chunk struct {
 	number    uint32
 	products  []CatalogProduct
+	digest    sk.ContentHash
 	validated bool
 	problem   string
 }
 
-func (c Chunk) Number() uint32    { return c.number }
-func (c Chunk) Validated() bool   { return c.validated }
-func (c Chunk) Problem() string   { return c.problem }
-func (c Chunk) ProductCount() int { return len(c.products) }
+func (c Chunk) Number() uint32         { return c.number }
+func (c Chunk) Digest() sk.ContentHash { return c.digest }
+func (c Chunk) Validated() bool        { return c.validated }
+func (c Chunk) Problem() string        { return c.problem }
+func (c Chunk) ProductCount() int      { return len(c.products) }
 
 // Products returns a copy, so a caller cannot add a product to a chunk that has
 // already been checked.
@@ -31,10 +33,10 @@ func (c Chunk) Products() []CatalogProduct { return append([]CatalogProduct{}, c
 // RehydrateChunk rebuilds a stored chunk. It takes what storage holds without
 // re-deciding it: whether the file was complete and well formed is re-checked
 // by the import as a whole, which is where that question belongs.
-func RehydrateChunk(number uint32, products []CatalogProduct, validated bool, problem string) Chunk {
+func RehydrateChunk(number uint32, products []CatalogProduct, digest sk.ContentHash, validated bool, problem string) Chunk {
 	return Chunk{
 		number: number, products: append([]CatalogProduct{}, products...),
-		validated: validated, problem: problem,
+		digest: digest, validated: validated, problem: problem,
 	}
 }
 
@@ -194,7 +196,7 @@ func (i *CatalogImport) ProductCount() int {
 // A chunk is accepted once. Re-reading one would let a second attempt change
 // what an earlier validation approved, which is the same defect as editing an
 // activated version, one step earlier.
-func (i *CatalogImport) ReadChunk(number uint32, products []CatalogProduct, now time.Time) ([]Event, error) {
+func (i *CatalogImport) ReadChunk(number uint32, products []CatalogProduct, digest sk.ContentHash, now time.Time) ([]Event, error) {
 	if i.state != StateReceived && i.state != StateValidating {
 		return nil, newError(CodeIllegalTransition, "an import in %s takes no more chunks", i.state)
 	}
@@ -205,6 +207,10 @@ func (i *CatalogImport) ReadChunk(number uint32, products []CatalogProduct, now 
 	if _, twice := i.chunks[number]; twice {
 		return nil, newError(CodeDuplicateChunk,
 			"chunk %d has already been read; re-reading it would change what an earlier check approved", number)
+	}
+	if digest.IsZero() {
+		return nil, newError(CodeInvalidChunk,
+			"a chunk carries the digest of the bytes it was read from; without it nothing ties this import to a file")
 	}
 	if len(products) > MaxProductsPerChunk {
 		return nil, newError(CodeInvalidChunk, "a chunk holds at most %d products", MaxProductsPerChunk)
@@ -232,7 +238,7 @@ func (i *CatalogImport) ReadChunk(number uint32, products []CatalogProduct, now 
 		}
 		i.state = StateValidating
 	}
-	i.chunks[number] = Chunk{number: number, products: append([]CatalogProduct{}, products...), validated: true}
+	i.chunks[number] = Chunk{number: number, products: append([]CatalogProduct{}, products...), digest: digest, validated: true}
 	i.touch(now)
 	return []Event{ChunkRead{
 		eventBase: i.base(EventChunkRead, i.updatedAt),
@@ -357,6 +363,27 @@ func (i *CatalogImport) requireComplete() error {
 			}
 			seen[p.Id().String()] = c.number
 		}
+	}
+	return i.requireDeclaredSource()
+}
+
+// requireDeclaredSource checks the digest declared before any chunk arrived
+// against the chunks that actually did.
+//
+// This is what makes the declared digest a commitment rather than a caller's
+// word. Without it a fabricated digest validates, and a second file's chunks
+// load under the first file's name. It runs inside requireComplete so every
+// path that treats an import as finished — validating it, activating it, and
+// reading one back from storage — asks the same question.
+func (i *CatalogImport) requireDeclaredSource() error {
+	digests := make([]ChunkDigest, 0, len(i.chunks))
+	for _, c := range i.Chunks() {
+		digests = append(digests, ChunkDigest{Number: c.number, Digest: c.digest})
+	}
+	if actual := SourceDigestOf(digests); !actual.Equal(i.sourceHash) {
+		return newError(CodeSourceMismatch,
+			"this import declared the file %s, and the chunks read combine to %s; one of them is not the file that was loaded",
+			i.sourceHash.String(), actual.String())
 	}
 	return nil
 }
