@@ -1867,3 +1867,12 @@ reporting 35 tests, and the manifest was regenerated **last**. The repaired
 and confirming which commit wrote each of the two pairs, so the pair that was
 kept is the one the consolidation intended to keep rather than the one that
 happened to come first.
+
+**Correction to AH-1, made before this change merged.** `main` moved three
+times while this was open, and `633c9e1` (#26) rewrote the same `README.md`
+section for its own reasons, removing the duplicated block independently. AH-1
+claimed a repair that landed on `main` by another route; what survives of it
+here is the reflow of one paragraph and nothing else. The `AGENTS.md` and
+`CONTRIBUTING.md` repairs and the check in AI-2 are unaffected. Recorded rather
+than quietly dropped, because the row as written would otherwise read as this
+change's result.
