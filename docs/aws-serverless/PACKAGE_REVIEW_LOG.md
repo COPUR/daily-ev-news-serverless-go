@@ -1519,3 +1519,48 @@ fail:
 Directly established: `git check-ignore` reports a path matching `*.log` as
 ignored before `git add -f` and not ignored after it, and reports it as ignored
 either way under `--no-index` (git 2.43.0).
+
+## 2026-09-19 — The CI/CD topology was already written; what was missing was the decision
+
+Asked to consolidate the branch and environment model into CI/CD, the first
+finding was that most of it exists. `CI_CD_ARCHITECTURE.md` has carried the
+seven-workflow catalogue, the build-once release bundle, the OIDC role model,
+dev/staging/production promotion, rollback and the acceptance gates since
+2026-09-01, in 797 lines. `ARCHITECTURE_PRINCIPLES.md` P-27 states build-once
+promotion as a principle. Writing a second topology document would have produced
+the failure this log keeps recording under other names: two records describing
+one thing, drifting apart, with no rule saying which wins.
+
+What was genuinely absent was the decision connecting two documents that already
+agreed. `CI_CD_ARCHITECTURE.md` describes environments; `DEVELOPMENT_PLAN.md`
+section 3.1 says `main` is the only long-lived branch. Both are true and
+consistent, and nothing stated the relationship, so "which branch does
+production deploy from" had an answer nobody had written down. WP-0.4 lists
+promotion among the decisions it must record, and the ADR index says a decision
+whose context exists in the package documents but which no record has authored
+is exactly that work.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AF-1 | **ADR-0029** records the decision rather than restating the pipeline | An environment is a promotion target selected by a release ID and never a branch; `main` stays the only long-lived branch, section 3.1 unamended; local is not a deployment target but the P-32 clean-clone check; what differs between environments is configuration, approval and evidence, never the revision or the artifact bytes |
+| AF-2 | The per-environment-branch model is recorded as the rejected alternative, not omitted | It would need a section 3.1 amendment in the same change, and it makes the promoted artifact a function of a branch tip rather than a release ID, which breaks build-once the first time a merge lands on `staging` that is not byte-identical to what `main` built. Three further alternatives are recorded with their reasons, one of them deferred rather than rejected |
+| AF-3 | `CI_CD_ARCHITECTURE.md` gains the two things it did not say | "What an environment is, and is not", stating the branch relationship at the point a reader asks; and "What exists today", naming the two workflows that exist against the seven catalogued, and the five that `scripts/verify_artifacts.py` refuses until G0 is Approved |
+| AF-4 | The document says plainly that it is a specification | Sections 7 to 12 are written in the present tense and describe nothing that is running. That is now stated rather than left for a reader to infer from the status header |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The five missing workflows | `release.yml`, `promote.yml`, `rollback.yml`, `preview.yml` and `teardown-preview.yml` are cloud-tier artifacts. `docs/gates/G0.md` reads `Status: Not held`; the implementation exception opens code, not cloud. The artifact check refuses the deploy verbs, credential keys, `infra/`, `.tf`, `template.yaml` and `samconfig.toml` outright, so this is a boundary, not a preference |
+| — | Consolidating `pr-verify.yml` and `artifact-integrity.yml` | Offered and not taken in this pass. It would let the artifact check delegate to `repocheck` instead of duplicating its byte test (N-47), which is the one real argument for it; against that, the artifact job needs no Go toolchain today and gains a dependency by merging. It is a change with a trade-off, so it is a change with its own record |
+| — | A mechanical check that `promote.yml` rebuilds nothing | Named in the ADR's Enforcement section as not yet enforceable, because the workflow does not exist. Recording an enforcement path that cannot run yet is better than discovering later that there was never one |
+| N-47, N-50 | Unchanged | Neither is touched by this pass |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**. `python3 scripts/verify_artifacts.py` accepts ADR-0029
+against the required-section list and the index, and `go run ./tools/tracecheck`
+reports 131 findings over 20 identifiers, unchanged — the ADR cites P-27, P-32,
+NFR-DEP-001, NFR-DEP-002, NFR-DEP-005, NFR-SEC-010 and NFR-OBS-008, each
+confirmed present in its register before being cited.

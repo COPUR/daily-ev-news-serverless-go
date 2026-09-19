@@ -2,7 +2,7 @@
 
 Status: Proposed delivery design for the new repository
 
-Last reviewed: 2026-09-01
+Last reviewed: 2026-09-19
 
 This design is separate from the current Node image-packaging workflows. It
 defines continuous verification, immutable release packaging, protected
@@ -620,6 +620,44 @@ receives no raw resource permissions and neither role crosses the recovery/
 source authority boundary.
 
 ## 7. Environment promotion
+
+### What an environment is, and is not
+
+An environment is a promotion target selected by a release identifier. It is not
+a branch. `main` is the only long-lived branch (development plan section 3.1,
+enforced by `tools/repocheck`); there is no `develop`, no `staging` branch and no
+`production` branch, and there is no path to an environment that does not pass
+through `main`.
+
+What differs between environments is configuration, approval and evidence — the
+role assumed, the change set reviewed, the data and secrets available, the tests
+run, the soak required. What never differs is the source revision or the artifact
+bytes: one bundle is built once from a protected `main` commit and promoted
+unchanged (invariants 1 and 2, P-27).
+
+Local is the fourth environment and the odd one out: it is not a deployment
+target at all. It is the clean-clone verification of P-32 — `make verify` proves
+the domain, application, contract and adapter layers with no cloud credential.
+Local differs by having no cloud, not by tracking a different branch.
+
+ADR-0029 records this decision, including the per-environment-branch alternative
+and why it is rejected.
+
+### What exists today
+
+Two of the seven workflows in section 2 exist: `pr-verify.yml` and
+`artifact-integrity.yml`, neither of which touches AWS. The other five —
+`release.yml`, `promote.yml`, `rollback.yml`, `preview.yml` and
+`teardown-preview.yml` — are cloud-tier artifacts and cannot exist until
+`docs/gates/G0.md` reads `Status: Approved`. `scripts/verify_artifacts.py`
+enforces that mechanically: it refuses a workflow matching `aws-actions/`,
+`configure-aws-credentials`, `sam deploy`, `cloudformation deploy`,
+`cdk deploy` or `terraform apply`, and refuses `infra/`, `.tf`, `template.yaml`
+and `samconfig.toml` outright.
+
+So everything from here to section 12 is a target design, not a description of
+running machinery. It is written in the present tense because that is how a
+specification reads, and no part of it is evidence that anything is deployed.
 
 ### Development
 
