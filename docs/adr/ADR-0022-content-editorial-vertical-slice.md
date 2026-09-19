@@ -115,6 +115,14 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
 - **The composition root verifies no token.** It wires no authorizer, so as
   composed it refuses every request. That is the safe direction, but it means
   the deployable is not runnable end to end.
+
+  *Amended 2026-09-19:* measured — the deployable answered `401
+  unauthenticated` on all eleven routes and no request reached Tenant
+  Management. [ADR-0029](ADR-0029-local-development-principal-source.md) adds a
+  development-only principal source that is off unless named exactly, so the
+  slice can be exercised end to end on a clean clone. The default composition
+  is unchanged and still refuses every request; the production authorizer
+  remains ADR-0006's WP-2.5 work.
 - The repository is in-memory. There is no DynamoDB adapter, so nothing
   persists, and the transactional outbox is proven only against a map.
 - Two `ContentHash` types exist, one in the kernel (`sha256:<64 hex>`) and one
