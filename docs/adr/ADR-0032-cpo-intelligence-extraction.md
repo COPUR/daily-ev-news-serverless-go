@@ -1,4 +1,4 @@
-# ADR-0031: CPO/EPDK intelligence extraction, and the evidence each phase owes
+# ADR-0032: CPO/EPDK intelligence extraction, and the evidence each phase owes
 
 Status: Proposed
 
@@ -152,7 +152,7 @@ a named owner or be retired with a stated reason. It must not be left ambiguous.
 
 ### The documentary half is the larger half
 
-Measured on 2026-09-19 over `docs/` excluding this record and ADR-0030, which
+Measured on 2026-09-19 over `docs/` excluding this record and ADR-0031, which
 are themselves about CPO and would otherwise inflate their own evidence. The
 Markdown rows reproduce with `find docs -name '*.md' | wc -l` and
 `grep -rliw cpo docs --include='*.md' | wc -l`; including the two new records

@@ -73,7 +73,7 @@ remain owned by their business context; it is not a super-domain or tenant.
 
 This platform publishes general-purpose news, and what a newsroom is about is
 a tenant-owned editorial standard rather than a platform property; the Go
-module path is an opaque identifier and is unchanged (ADR-0021, ADR-0030). The
+module path is an opaque identifier and is unchanged (ADR-0021, ADR-0031). The
 published name for that standard assembled with the rest of a newsroom's shape
 is `TenantPersona`, and it is a read-model projection, not a bounded context:
 the decision adds no row to this table. It is assembled per request from the
@@ -84,7 +84,7 @@ no event of its own, and it derives no fact its owners have not already
 published; it is rebuildable and disposable. The one fact it names that had no
 owner — what counts as news here — is owned by `EditorialRemit` in Content and
 editorial, which is why that row gains the remit and this table gains no
-context (ADR-0030).
+context (ADR-0031).
 
 ## 3. Aggregate and invariant catalogue
 
@@ -558,7 +558,7 @@ The initial catalogue is deliberately small; internal step details remain local.
 Content's nine `content.article.*.v1` domain events are local in exactly that
 sense: they commit with the state they announce and are not published to other
 contexts. EVT-CNT-001 and EVT-CNT-002 were the only facts Content exported
-(ADR-0022) until the editorial remit added EVT-CNT-003 (ADR-0030); those three
+(ADR-0022) until the editorial remit added EVT-CNT-003 (ADR-0031); those three
 are what it exports, and the nine domain events stay local. Acquisition's
 thirteen domain events are local in the same sense, and it exports only
 EVT-ACQ-001 and EVT-ACQ-002 (ADR-0023). Duplicate resolution's
@@ -574,7 +574,7 @@ editorial judgement its own dependency (ADR-0025).
 | EVT-ACQ-002 | `acquisition.run.completed.v1` | Acquisition | Workflow, operations projection | run ID |
 | EVT-CNT-001 | `article.normalized.v1` | Content | Dedup, read model | article ID |
 | EVT-CNT-002 | `article.review.state.changed.v1` | Content | Publishing/Newsletter projections | article ID |
-| EVT-CNT-003 | `editorial.remit.activated.v1` | Content | Read model, operations/audit projection | tenant ID. Carries the remit version, the required and excluded term counts, the template key and version the remit was copied from, who activated it and whether it is enforcing, never the terms themselves — the discipline EVT-DED-001 and EVT-CAT-001 already follow (ADR-0030) |
+| EVT-CNT-003 | `editorial.remit.activated.v1` | Content | Read model, operations/audit projection | tenant ID. Carries the remit version, the required and excluded term counts, the template key and version the remit was copied from, who activated it and whether it is enforcing, never the terms themselves — the discipline EVT-DED-001 and EVT-CAT-001 already follow (ADR-0031) |
 | EVT-DED-001 | `dedup.run.completed.v1` | Duplicate resolution | Content, Workflow | run ID. Carries counts and the threshold the pass decided under, not membership: a consumer needing the membership reads the clusters the run recorded (ADR-0024) |
 | EVT-PUB-001 | `publication.approved.v1` | Publishing | FN-EVT-12 `publication-command-router`, audit | Closed event carries immutable TenantId, channel, publisherConnectionId, publicationId, approvalId/version, contentHash and stable event ID; router derives the per-connection FIFO group without a table read. Q-10 consumer reloads DATA-04 and condition-matches every field before state change |
 | EVT-PUB-002 | `publication.delivery.resolved.v1` | Publishing | Workflow, read model, audit | delivery ID |

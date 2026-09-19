@@ -300,7 +300,9 @@ R-19.
   `go mod tidy -diff`, the per-layer coverage floors of ADR-0022 over every
   package, the fuzz targets, the tenant-isolation suite,
   `tracecheck-registers`, the Arm64 cross-compile target (which now builds
-  `cmd/content-editorial-api`) and `python3 scripts/verify_artifacts.py`, which
+  `cmd/content-editorial-api`), the `unittest` suite over `scripts/` (N-46: the
+  artifact check is written in Python and was the one gate here with no tests)
+  and `python3 scripts/verify_artifacts.py`, which
   refuses to manifest content that is not text for the same reason `repocheck`
   refuses to commit it: at `08516fd` the manifest pinned all three compiled
   binaries then present and the check passed at 169 files, so it was asserting

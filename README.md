@@ -17,7 +17,7 @@ Canonical repository: `COPUR/daily-ev-news-serverless-go`
 
 The repository name and the Go module path
 `github.com/COPUR/daily-ev-news-serverless-go` are unchanged and are opaque
-identifiers (ADR-0030 clause 1, preserving ADR-0021 clause 2): they name this repository, not the subject scope of the
+identifiers (ADR-0031 clause 1, preserving ADR-0021 clause 2): they name this repository, not the subject scope of the
 platform. Only the product framing changed, and no rename is implied by it.
 
 This private repository contains the decision package and generated diagrams for
@@ -25,7 +25,7 @@ a proposed Go-native AWS serverless platform for multi-tenant news publishing.
 The platform is general-purpose rather than tied to a single subject: news scope
 is differentiated per tenant, and a tenant's editorial remit and its **tenant
 persona** — a first-class named concept — decide what that tenant publishes.
-ADR-0030 records that positioning; the CPO and EPDK intelligence capability is
+ADR-0031 records that positioning; the CPO and EPDK intelligence capability is
 planned for extraction into a separate product under ADR-0031. The repository
 separates reviewed architecture artifacts from the current Node.js/MongoDB
 runtime while keeping that runtime the sole authority until each tenant/platform
@@ -51,7 +51,7 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Tenant access implementation plan](docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
 - [Invariants and boundaries](docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md)
 - [Target API catalogue](docs/api/API_CATALOGUE.md) with the generated [OpenAPI skeleton](docs/api/contracts/openapi-v1.yaml)
-- [Architecture decision records](docs/adr/README.md), including ADR-0030
+- [Architecture decision records](docs/adr/README.md), including ADR-0031
   (general-purpose news positioning and the tenant persona) and ADR-0031
   (CPO and EPDK intelligence extraction to a separate product)
 - [Gate records](docs/gates/README.md) (G0 is not held)

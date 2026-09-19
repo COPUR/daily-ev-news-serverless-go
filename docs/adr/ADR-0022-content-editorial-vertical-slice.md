@@ -74,7 +74,7 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
    *Amended 2026-09-19:* the first paragraph's closing claim — that EVT-CNT-001
    and EVT-CNT-002 "remain the only facts this context publishes to other
    contexts" — is no longer true.
-   [ADR-0030](ADR-0030-general-purpose-news-and-tenant-persona.md) allocates a
+   [ADR-0031](ADR-0031-general-purpose-news-and-tenant-persona.md) allocates a
    third Content integration fact, EVT-CNT-003 `editorial.remit.activated.v1`,
    the fact that a tenant's editorial remit has been activated. A
    general-purpose news platform needs it because news scope is differentiated
@@ -84,10 +84,10 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
    The clause's rule is what survives the correction and is unchanged: a
    `content.article.*` event is the aggregate's own fact and is never exported,
    and a fact leaves this context only by being in the catalogue. EVT-CNT-003's
-   payload, its consumers and the transaction that emits it are ADR-0030's to
+   payload, its consumers and the transaction that emits it are ADR-0031's to
    state and section 7 of
    [Domain and integration architecture](../aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md)
-   to record; ADR-0030 is Proposed, and this amendment is no evidence that it
+   to record; ADR-0031 is Proposed, and this amendment is no evidence that it
    was accepted.
 3. **Routes are `/v1/tenants/{tenantId}/articles/...`**, matching the canonical
    `/v1/...` rule in [Naming and guardrails](../NAMING_AND_GUARDRAILS.md) and

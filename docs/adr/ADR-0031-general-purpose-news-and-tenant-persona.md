@@ -1,4 +1,4 @@
-# ADR-0030: General-purpose news, the tenant persona and its editorial remit
+# ADR-0031: General-purpose news, the tenant persona and its editorial remit
 
 Status: Proposed
 
