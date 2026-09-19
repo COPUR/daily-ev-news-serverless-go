@@ -570,7 +570,9 @@ def validate_markdown_ordered_lists(decoded: dict[Path, str], errors: list[str])
     A blank line followed by unindented prose ends a list, so a document may
     number as many separate lists as it likes; only a repeat inside one list
     at one indent is an error. Fenced blocks are skipped: a numbered line in a
-    code sample is a sample, not an instruction.
+    code sample is a sample, not an instruction. A fence at column 0 ends the
+    list around it, but one indented into a list item does not, so a checklist
+    that shows a command between two steps is still one list.
     """
     for path, text in decoded.items():
         if path.suffix.lower() != ".md":
@@ -586,7 +588,8 @@ def validate_markdown_ordered_lists(decoded: dict[Path, str], errors: list[str])
                 continue
             if opener:
                 fence = opener.group(1)
-                seen.clear()
+                if not line.startswith((" ", "\t")):
+                    seen.clear()
                 blank = False
                 continue
             item = ORDERED_ITEM_RE.match(line)
@@ -608,6 +611,7 @@ def validate_markdown_ordered_lists(decoded: dict[Path, str], errors: list[str])
             if blank and not line.startswith((" ", "\t")):
                 seen.clear()
             blank = False
+
 
 def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
     diagram_dir = ROOT / "docs/aws-serverless/diagrams"

@@ -1847,8 +1847,8 @@ around, and the check is exact.
 | # | Action | Result |
 | --- | --- | --- |
 | AI-1 | `CONTRIBUTING.md`'s change workflow is one list, numbered 1 to 8 | The surviving items 4–5 are `65bdec3`'s rewritten pair, which is strictly more specific than the `47eff50` pair it replaced — it names the proposal directory, the no-SVG rule and `verify_proposed_plantuml.sh`, all of which the older wording lacks. Deleting the older pair loses no instruction |
-| AI-2 | `scripts/verify_artifacts.py` refuses a repeated number in an ordered list | `validate_markdown_ordered_lists` counts items per indent within one list. A blank line followed by unindented prose starts a new list, so a document may number as many lists as it likes; fenced blocks are skipped, because a numbered line in a code sample is a sample. It names the file and both line numbers |
-| AI-3 | The check is tested, and the tests were shown to bite | Ten cases in `scripts/test_verify_artifacts.py`, two of them the `AGENTS.md` and `CONTRIBUTING.md` garbling reduced to its shape. Five mutations of the validator — never recording a seen item, not skipping fences, never ending a list, ignoring indent, and reading every text file rather than Markdown — each kill at least one test. The harness now reports 35 |
+| AI-2 | `scripts/verify_artifacts.py` refuses a repeated number in an ordered list | `validate_markdown_ordered_lists` counts items per indent within one list. A blank line followed by unindented prose starts a new list, so a document may number as many lists as it likes; fenced blocks are skipped, because a numbered line in a code sample is a sample. A fence at column 0 ends the list around it and one indented into a list item does not, so a checklist that shows a command between two steps stays one list and a repeat after the command is still caught. It names the file and both line numbers |
+| AI-3 | The check is tested, and the tests were shown to bite | Twelve cases in `scripts/test_verify_artifacts.py`, two of them the `AGENTS.md` and `CONTRIBUTING.md` garbling reduced to its shape. Seven mutations of the validator — never recording a seen item, not skipping fences, never ending a list, ignoring indent, reading every text file rather than Markdown, and clearing the count on every fence or on none — each kill at least one test. The harness now reports 37 |
 | AI-4 | The repository passes the new check as it stands | After AI-1, `verify_artifacts.py` reports nothing but the expected manifest mismatches. No existing document is grandfathered and no exception list was added |
 
 ### Not done and why
@@ -1862,7 +1862,7 @@ around, and the check is exact.
 ### Verification performed
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes, `test-scripts`
-reporting 35 tests, and the manifest was regenerated **last**. The repaired
+reporting 37 tests, and the manifest was regenerated **last**. The repaired
 `CONTRIBUTING.md` text was reconstructed by reading `git blame` over the list
 and confirming which commit wrote each of the two pairs, so the pair that was
 kept is the one the consolidation intended to keep rather than the one that

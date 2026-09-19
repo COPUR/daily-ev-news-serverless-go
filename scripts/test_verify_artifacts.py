@@ -384,6 +384,22 @@ class OrderedLists(TreeTestCase):
         body = "1. One.\n\n```\n1. sample\n1. sample\n"
         self.assertEqual(self.complaints("unclosed.md", body), [])
 
+    def test_a_command_shown_between_two_steps_keeps_one_list(self) -> None:
+        # The fence is indented into item 1, so the list continues across it
+        # and the repeat after it is still caught.
+        body = (
+            "1. One:\n\n   ```\n   run me\n   ```\n\n"
+            "2. Two.\n\n   ```\n   run me too\n   ```\n\n1. One again.\n"
+        )
+        found = self.complaints("checklist.md", body)
+        self.assertEqual(len(found), 1)
+        self.assertIn("repeats item 1", found[0])
+
+    def test_a_fence_at_column_zero_ends_the_list_around_it(self) -> None:
+        # Unindented, it interrupts the list, so what follows is a new one.
+        body = "1. One.\n2. Two.\n\n```\nsample\n```\n\n1. One again.\n2. Two again.\n"
+        self.assertEqual(self.complaints("interrupted.md", body), [])
+
     def test_only_markdown_is_read_this_way(self) -> None:
         body = "1. One.\n1. One again.\n"
         self.assertEqual(self.complaints("notes.txt", body), [])
