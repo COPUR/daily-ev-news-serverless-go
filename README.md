@@ -1,17 +1,35 @@
-# Daily EV News — Go/AWS Serverless Architecture
+# Multi-Tenant News Platform — Go/AWS Serverless Architecture
 
 > **Status:** Pre-G0 architecture baseline with an owner-recorded
-> implementation exception (ADR-0021) covering the shared kernel and
-> repository tools only. No AWS provisioning, production deployment, data
-> migration, or authority cutover is authorized by this repository.
+> implementation exception (ADR-0021). That exception covers application code
+> under `internal/`, `contracts/`, `tools/` and `test/`, the Go module
+> identity, the Makefile, `.tool-versions` and the `pr-verify` workflow, and
+> `cmd/` only for a deployable whose BOM ID, IaC function, execution role and
+> requirement IDs are recorded with it. [`docs/gates/G0.md`](docs/gates/G0.md)
+> is the governing record: it names the bounded contexts admitted so far, the
+> ADR behind each one that has one, and the single deployable
+> `cmd/content-editorial-api`.
+> Code written under the exception is Proposed and carries no authority. No AWS
+> provisioning, production deployment, data migration, or authority cutover is
+> authorized by this repository.
 
 Canonical repository: `COPUR/daily-ev-news-serverless-go`
 
+The repository name and the Go module path
+`github.com/COPUR/daily-ev-news-serverless-go` are unchanged and are opaque
+identifiers (ADR-0030 clause 1, preserving ADR-0021 clause 2): they name this repository, not the subject scope of the
+platform. Only the product framing changed, and no rename is implied by it.
+
 This private repository contains the decision package and generated diagrams for
-a proposed Go-native AWS serverless platform. It separates reviewed architecture
-artifacts from the current Node.js/MongoDB runtime while keeping that runtime the
-sole authority until each tenant/platform scope cohort and bounded context passes
-an explicit cutover gate.
+a proposed Go-native AWS serverless platform for multi-tenant news publishing.
+The platform is general-purpose rather than tied to a single subject: news scope
+is differentiated per tenant, and a tenant's editorial remit and its **tenant
+persona** — a first-class named concept — decide what that tenant publishes.
+ADR-0030 records that positioning; the CPO and EPDK intelligence capability is
+planned for extraction into a separate product under ADR-0031. The repository
+separates reviewed architecture artifacts from the current Node.js/MongoDB
+runtime while keeping that runtime the sole authority until each tenant/platform
+scope cohort and bounded context passes an explicit cutover gate.
 
 The proposed SaaS isolation model is **Pool**: eligible tenants share one
 environment cell while tenant identity, data, events, cache, model work, usage,
@@ -33,7 +51,9 @@ same contracts and release artifacts only after a measured isolation trigger.
 - [Tenant access implementation plan](docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md)
 - [Invariants and boundaries](docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md)
 - [Target API catalogue](docs/api/API_CATALOGUE.md) with the generated [OpenAPI skeleton](docs/api/contracts/openapi-v1.yaml)
-- [Architecture decision records](docs/adr/README.md)
+- [Architecture decision records](docs/adr/README.md), including ADR-0030
+  (general-purpose news positioning and the tenant persona) and ADR-0031
+  (CPO and EPDK intelligence extraction to a separate product)
 - [Gate records](docs/gates/README.md) (G0 is not held)
 - [Naming and guardrails](docs/NAMING_AND_GUARDRAILS.md)
 - Project skills for Claude Code: `.claude/skills/` (principles, scope-first Go, change governance, dependency admission, hexagonal boundaries, architecture audit, source-policy acquisition, newsroom domain map, DDD context design, multi-agent ownership,
@@ -83,8 +103,9 @@ The verifier also enforces the pre-G0 boundary in two tiers. Code (Go
 sources, `go.mod`, Makefile, `internal/`, `tools/`, `test/`, `cmd/`) is
 permitted only under the owner's recorded implementation exception in
 `docs/gates/G0.md` (ADR-0021). Cloud material (SAM/CloudFormation/Terraform
-templates, deployment workflows, AWS credential actions, OIDC, credential or
-APK files) fails verification until that record reads `Approved`. Every
+templates, deployment workflows, AWS credential actions, credential or
+APK files) fails verification until that record reads `Approved`. A workflow
+requesting `id-token: write` is refused outright, `Approved` or not. Every
 record under `docs/adr/` is checked for a valid status, date, template
 sections and index row.
 
@@ -102,12 +123,7 @@ main class and embedded version before Java loads it. Separately, its portable
 diagram gate decodes each SVG's embedded PlantUML source and requires an exact
 match with the authoritative `.puml` file, XML-parses it, and rejects active or
 external SVG content. Pull requests cannot change rendered SVGs until the
-architecture owner
-action, and no AWS credentials or deployment permissions. Its portable diagram
-gate decodes each SVG's embedded PlantUML source and requires an exact match with
-the authoritative `.puml` file, XML-parses it, and rejects active or external SVG
-content. Pull requests cannot change rendered SVGs until the architecture owner
-accepts WP-0.4's full renderer container; the resulting current views are G0
+architecture owner accepts WP-0.4's full renderer container; the resulting current views are G0
 input and G0 ratifies, rather than first authorizes, that ADR. The byte-for-byte re-render command is an additional
 controlled-environment check and requires the renderer prerequisites described
 in the diagram catalogue.

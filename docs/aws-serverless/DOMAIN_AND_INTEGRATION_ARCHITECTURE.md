@@ -2,7 +2,7 @@
 
 Status: Proposed DDD baseline for the new Go repository
 
-Last reviewed: 2026-09-01
+Last reviewed: 2026-09-19
 
 ## 1. Domain design principles
 
@@ -49,7 +49,7 @@ coordinated PlantUML/SVG update.
 | Type | Bounded context/capability | Upstream/downstream relationship | Authority |
 | --- | --- | --- | --- |
 | Core | Acquisition | Conformist only to approved feed/API contracts; ACL for web sources; upstream of Content | Source policy, acquisition run, raw-item receipt |
-| Core | Content and editorial | Customer of Acquisition facts; supplier of approved content facts | Article, localized variant, editorial state |
+| Core | Content and editorial | Customer of Acquisition facts; supplier of approved content facts; sole enforcement point of the tenant's editorial remit, applied per item where a raw item becomes a draft | Article, localized variant, editorial state, editorial remit and its platform remit-template catalogue |
 | Supporting | Duplicate resolution | Customer of Content command; supplier of cluster decision | Dedup run, cluster, membership |
 | Core | Publishing | Customer of approved Content; separate external X ACL | Daily publication, approval, delivery attempt, token connection state |
 | Supporting | Newsletter | Customer of approved Content; supplier of newsletter publication facts | Newsletter document and immutable versions |
@@ -61,7 +61,7 @@ coordinated PlantUML/SVG update.
 | Supporting | Recovery Safety Evidence (`recovery-safety`) | Customer of canonical safety intents from named source contexts; supplier of signed persistence receipts and restore deny/reconcile evidence | Immutable Object-Lock safety intent, monotonic recovery index and receipt only; no source business/security transition or provider authority |
 | Generic platform | Event delivery | Transports owner-created facts and commands | Outbox dispatch, DLQ/replay evidence; no business fact ownership |
 | Generic platform | Model gateway | Provider ACL and task policy | Invocation policy/evidence; no editorial authority |
-| Generic platform | Read model | Consumes facts from all contexts | Rebuildable projections only |
+| Generic platform | Read model | Consumes facts from all contexts; assembles the `TenantPersona` view per request under the caller's own admitted `TenantContext` | Rebuildable projections only; `TenantPersona` owns no business fact |
 | Generic platform | Observability | Receives sanitized signals | Telemetry only |
 
 Acquisition does not own overall pipeline progression. Workflow Operations does
@@ -70,6 +70,21 @@ owns the approval and irreversible delivery ledger. Newsletter owns newsletter
 versions but not article truth or X authorization.
 Tenant Management cannot mutate any business aggregate. `PlatformScope` facts
 remain owned by their business context; it is not a super-domain or tenant.
+
+This platform publishes general-purpose news, and what a newsroom is about is
+a tenant-owned editorial standard rather than a platform property; the Go
+module path is an opaque identifier and is unchanged (ADR-0021, ADR-0030). The
+published name for that standard assembled with the rest of a newsroom's shape
+is `TenantPersona`, and it is a read-model projection, not a bounded context:
+the decision adds no row to this table. It is assembled per request from the
+tenant's `EditorialRemit` (Content), its source inventory as Acquisition's
+existing `PolicySummary` projection publishes it, and its entitlement view
+(Tenant Management). It has no writer, no authoritative table, no command and
+no event of its own, and it derives no fact its owners have not already
+published; it is rebuildable and disposable. The one fact it names that had no
+owner — what counts as news here — is owned by `EditorialRemit` in Content and
+editorial, which is why that row gains the remit and this table gains no
+context (ADR-0030).
 
 ## 3. Aggregate and invariant catalogue
 
@@ -80,6 +95,8 @@ remain owned by their business context; it is not a super-domain or tenant.
 | Acquisition | `AcquisitionRun` | Immutable `DataScope` inherited from the source; one idempotent run identity; bounded batch; terminal reason explicit | One-scope run transition plus inbox/outbox; receipts are separate aggregate transactions |
 | Acquisition | `RawItemReceipt` | Immutable `DataScope` inherited from the run; stable source/content identity and S3 hash provenance | One-scope receipt/reference plus inbox/outbox |
 | Content | `Article` | Valid lifecycle transition; source revision and normalized hash preserved; approved state cannot be silently replaced | Article/variant changes plus inbox/outbox |
+| Content | `EditorialRemit` | `TenantScope`; identity is the scope itself and a tenant has exactly one. Sole authority for what this newsroom is about: newsroom name, required and excluded subject terms, published locales and `Advisory`/`Enforcing` state. No article enters this tenant's pipeline except under a remit decision recorded against the exact remit version that made it, and a revision never re-decides an article already drafted. Published locales are a subset of Content's supported-locale allowlist and may only narrow it; `RemitVersion` increases only when a clause that can change a verdict changes, never on a rename. It carries no allowance, quota, budget, feature key, source key or settings bag | Remit revision or state transition plus audit/outbox in one transaction; a remit write asks the Tenant Management entitlement gate at the write and stores no answer. The per-item verdict commits on the `Article` it decided; a refusal commits as a bounded evidence record holding raw-item ID, derived article ID, source hash, remit version, clause and decided-at, never headline or body |
+| Content | `RemitTemplate` | `PlatformScope`, tenant-immutable, id prefix `rmt_`; a published version is immutable and a change is a new version. A template is a seed and never an authority: it is copied into a remit at creation and never bound, so no template edit reaches a tenant's editorial standard and no re-bind command exists. Its suggested canonical source keys are an onboarding recommendation, discarded at copy time; they can never cause a fetch, enable a policy or fence a run, and no aggregate compares them to a tenant's actual sources | Platform template/version plus audit/outbox in the reference family; a tenant's copy is a separate one-scope `EditorialRemit` transaction that shares no transaction with it |
 | Duplicate resolution | `DedupRun` | Input revision set frozen; algorithm/policy version recorded; terminal summary references bounded cluster decisions | Run transition/summary plus inbox/outbox |
 | Duplicate resolution | `DedupCluster` | Membership changes are bounded; one primary decision per article revision | One bounded cluster/membership unit plus inbox/outbox |
 | Publishing | `DailyPublication` | Draft/approval binds date, locale, content revision and hash; expired approval cannot deliver | Draft/approval plus inbox/outbox |
@@ -210,6 +227,10 @@ accepted → running(stage) → completed
 ```
 
 Retries are stage commands with stable identities; they do not reset history.
+
+This diagram predates and is superseded by ADR-0027, whose ordered stage list,
+`STALLED` state and abandonment-is-not-failure outcome this section does not yet
+carry; correcting it is a separate change.
 
 ### Daily publication approval
 
@@ -536,9 +557,11 @@ Facts are past tense and owned by the context whose transaction made them true.
 The initial catalogue is deliberately small; internal step details remain local.
 Content's nine `content.article.*.v1` domain events are local in exactly that
 sense: they commit with the state they announce and are not published to other
-contexts. EVT-CNT-001 and EVT-CNT-002 remain the only facts Content exports
-(ADR-0022). Acquisition's thirteen domain events are local in the same sense,
-and exports only EVT-ACQ-001 and EVT-ACQ-002 (ADR-0023). Duplicate resolution's
+contexts. EVT-CNT-001 and EVT-CNT-002 were the only facts Content exported
+(ADR-0022) until the editorial remit added EVT-CNT-003 (ADR-0030); those three
+are what it exports, and the nine domain events stay local. Acquisition's
+thirteen domain events are local in the same sense, and it exports only
+EVT-ACQ-001 and EVT-ACQ-002 (ADR-0023). Duplicate resolution's
 eight are local and it exports only EVT-DED-001; in particular a model's merge
 proposal is never published, because a suggestion another service consumes is a
 decision (ADR-0024). Newsletter exports only EVT-NWS-001: who approved an issue
@@ -551,6 +574,7 @@ editorial judgement its own dependency (ADR-0025).
 | EVT-ACQ-002 | `acquisition.run.completed.v1` | Acquisition | Workflow, operations projection | run ID |
 | EVT-CNT-001 | `article.normalized.v1` | Content | Dedup, read model | article ID |
 | EVT-CNT-002 | `article.review.state.changed.v1` | Content | Publishing/Newsletter projections | article ID |
+| EVT-CNT-003 | `editorial.remit.activated.v1` | Content | Read model, operations/audit projection | tenant ID. Carries the remit version, the required and excluded term counts, the template key and version the remit was copied from, who activated it and whether it is enforcing, never the terms themselves — the discipline EVT-DED-001 and EVT-CAT-001 already follow (ADR-0030) |
 | EVT-DED-001 | `dedup.run.completed.v1` | Duplicate resolution | Content, Workflow | run ID. Carries counts and the threshold the pass decided under, not membership: a consumer needing the membership reads the clusters the run recorded (ADR-0024) |
 | EVT-PUB-001 | `publication.approved.v1` | Publishing | FN-EVT-12 `publication-command-router`, audit | Closed event carries immutable TenantId, channel, publisherConnectionId, publicationId, approvalId/version, contentHash and stable event ID; router derives the per-connection FIFO group without a table read. Q-10 consumer reloads DATA-04 and condition-matches every field before state change |
 | EVT-PUB-002 | `publication.delivery.resolved.v1` | Publishing | Workflow, read model, audit | delivery ID |
