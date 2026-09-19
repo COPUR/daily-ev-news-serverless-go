@@ -1,3 +1,11 @@
+02816f14c0988cc36989241f953bb003c264411c6d73fec7f0d99cbdafc8ac12  .claude/agents/ev-application-architect.md
+33522afdbbc63193d5a7df24727995783977c4cad32922a3346cf35dfc634153  .claude/agents/ev-business-architect.md
+e5dd3b3558acb621a5c85f3fb488a25d732254ec48bc1a7bc6df0b43a153f557  .claude/agents/ev-data-architect.md
+34456c8a059a43db1cbb3560e0e5f99c3a3e23bdc91ea3e3134fb927ad3aed4f  .claude/agents/ev-sre-devsecops.md
+88fa974cd81ba8e36cb19e1a6e18476917e8e6b85af2c7717cc82db56627180e  .claude/agents/ev-technology-architect.md
+9ae433697d80f726aa30f264345b71a795b14edebc104b40460e79c7bc82b6fe  .claude/agents/ev-test-engineer.md
+0393b8cfcd135f26d7c3d55119bd32eec5763e2ca61ec86425330c81a0e25366  .claude/agents/ev-ui-designer.md
+235ed482eddf2c5a464b4d6af8530b52e37df735f6671374370e9fe8d416d761  .claude/agents/ev-ux-researcher.md
 6fa2a9293c0e533e1d9e8755f2bf7786d17fa5d9cb51d8c620ae9d8a089cb80e  .claude/skills/ev-architecture-audit/SKILL.md
 9ffe413b883bfb99206d75d62f8e2305c036405ff85215a03999a5789502d580  .claude/skills/ev-architecture-audit/evals/evals.json
 a77113fd78110630353408c8576cb2c40765789c0a73e1b02c224423203aa1d0  .claude/skills/ev-architecture-principles/SKILL.md
