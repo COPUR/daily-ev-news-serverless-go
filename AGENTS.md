@@ -41,7 +41,8 @@ authority.
   Gate G0. Application code is permitted only within the scope of the owner's
   recorded implementation exception in `docs/gates/G0.md`; it must pass
   `make verify` (format, vet, unit and race tests, `archcheck`, `repocheck`,
-  tidy, coverage, fuzz, tenant-isolation, Arm64 cross-compile, docs).
+  tidy, coverage, fuzz, tenant-isolation, Arm64 cross-compile, the Python
+  script tests, docs).
 - Do not add a generic agent runtime, MCP server, autonomous infrastructure
   mutation, or direct model-provider integration without an approved ADR and
   product requirement.

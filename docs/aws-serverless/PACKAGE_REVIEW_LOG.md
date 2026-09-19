@@ -1428,7 +1428,7 @@ and `subprocess` is standard library, so no module is added.
 | # | Action | Result |
 | --- | --- | --- |
 | AD-1 | `git_refuses_to_commit` exempts untracked paths that `git check-ignore` matches | One `ls-files` and one `check-ignore --stdin`, both NUL-separated, for the whole walk. A stray `./archcheck` and anything under `.idea/`, `.cache/` or `*.log` is left alone instead of refused |
-| AD-2 | A tracked file is never exempt, whatever `.gitignore` says | `check-ignore` answers about ignore rules and not about tracking, so a committed file matching a pattern would otherwise be dropped from the manifest without a word — the defect the manifest exists to prevent. No tracked file matches a pattern today; the guard is there so that adding one cannot quietly un-manifest it |
+| AD-2 | A tracked file is never exempt, whatever `.gitignore` says | Corrected on 2026-09-19 by the mutation testing in the N-46 entry below. This row said "`check-ignore` answers about ignore rules and not about tracking", and that is wrong: it consults the index unless given `--no-index`, so a tracked path is already reported as not ignored. The property holds and the probe that demonstrated it was sound; the mechanism was misattributed to a hand-written `ls-files` filter, which was a second implementation of a guarantee git already gives and has been removed |
 | AD-3 | `CONTENT_EXCEPTIONS`, empty, mirrors repocheck's `textExceptions` | A named file may hold something other than text, and an entry is a change to this script a reviewer sees. A compiled executable is never exempt: the magic-byte branch returns before the list is consulted, so an entry admits content review cannot read, not a build output |
 | AD-4 | The machine-local list stays | Asking git does not subsume it. Neither `.claude/worktrees/` nor `settings.local.json` is in `.gitignore`, so git would commit both; the two exemptions answer different questions. It is also the floor when git cannot answer |
 
@@ -1436,7 +1436,7 @@ and `subprocess` is standard library, so no module is added.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-46 | A test harness for `scripts/verify_artifacts.py` | Still none, and this is now the **third** behaviour change to this script proved only by hand — N-40, N-48's sibling corrections, and this. The repeated-failure rule in `AGENTS.md` says to add a check rather than a reminder, and this is the reminder. What makes it its own change rather than a line here: `make verify`'s step list is documented in `AGENTS.md`, ADR-0012 and `INVARIANTS_AND_BOUNDARIES.md`, so adding a Python test step edits the gate and the records that describe it |
+| N-46 | A test harness for `scripts/verify_artifacts.py` | **Closed the same day — see the entry below.** Still none at the time of writing, and this was the **third** behaviour change to this script proved only by hand — N-40, N-48's sibling corrections, and this. The repeated-failure rule in `AGENTS.md` says to add a check rather than a reminder, and this is the reminder. What makes it its own change rather than a line here: `make verify`'s step list is documented in `AGENTS.md`, ADR-0012 and `INVARIANTS_AND_BOUNDARIES.md`, so adding a Python test step edits the gate and the records that describe it |
 | N-50 | Amending `AGENTS.md` step 7 and `README.md` | Unchanged. Both still document `--write-manifest` with no mention of the refusal. The skill's boundary section now also says a git-ignored build output does *not* trip it, which is one more thing those two do not say |
 | — | Reconciling the two implementations (N-47) | They now agree on the git-ignore exemption and both carry an empty exception list, so two of the three recorded disagreements are gone. They are still separate objects that can drift, and the machine-local paths remain a genuine difference |
 
@@ -1457,9 +1457,65 @@ harness to hold them (N-46):
    not ignored, still gives "compiled executable, which the manifest must never
    pin" and `--write-manifest` still exits 1 writing nothing.
 4. **Tracked beats ignored.** `docs/zz_tracked.log` matches `*.log` and
-   `check-ignore` says ignored; `git add -f` makes it tracked, and it is
-   manifested — 421 entries including it. Without the `ls-files` guard it would
-   have been dropped.
+   `check-ignore` says ignored before it is tracked; `git add -f` makes it
+   tracked, and it is manifested — 421 entries including it. The sentence that
+   followed here, "without the `ls-files` guard it would have been dropped", was
+   wrong: git's own index check is what holds the property, as the N-46 entry
+   below establishes by mutation.
 5. **Git unreachable.** With `PATH` holding no git (`shutil.which("git")` is
    `None`), the same `./archcheck` is refused again: nothing is exempt and the
    behaviour is what it was before this change.
+
+## 2026-09-19 — Closing N-46: the gate that checked everything and was checked by nothing
+
+`scripts/verify_artifacts.py` is the gate that refuses a compiled binary, holds
+the pre-G0 boundary and owns the integrity manifest. Nothing tested it. Three
+behaviour changes to it — N-40's content rule, the corrections that followed,
+and N-49's git exemption — were each proved by running it by hand and reading
+the output, and each time this log recorded that as a weakness and moved on.
+`AGENTS.md` says that when a finding repeats, add a check rather than a
+reminder. Written three times, the reminder became `scripts/test_verify_artifacts.py`.
+
+This is a change to the gate, not only an addition beside it, which is why it
+was held as its own item: `make verify`'s step list is stated in `AGENTS.md`,
+ADR-0012 and `INVARIANTS_AND_BOUNDARIES.md`, and all three are corrected here.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AE-1 | 25 tests over `unittest`, standard library only | No dependency, matching the script's own argument for existing. The script is loaded by path, because `scripts/` is not a package. `ROOT` and `MANIFEST` are read at call time, so each test points them at a tree of its own |
+| AE-2 | `make test-scripts`, wired into `make verify` before `docs-verify` | `python3 -m unittest discover -s scripts -t scripts`. The top-level directory is `scripts` itself so no `__init__.py` is needed, and any future `test_*.py` beside it is picked up without a Makefile change |
+| AE-3 | The claims previously made by hand are now assertions | A bare ELF is named; a payload behind a shebang, a BOM, a space or a newline is refused as "not text"; a Go-shaped Windows PE (`e_lfanew` 0x80) is refused though not named; non-UTF-8 is refused; text passes. `CONTENT_EXCEPTIONS` admits a PNG and never an executable, and its emptiness is itself asserted |
+| AE-4 | N-49's silent failure mode has a test | `test_a_tracked_path_is_never_exempt`: a tracked file matching `*.log` is not exempt. Also covered: untracked-and-ignored is exempt, untracked-and-not-ignored is not, outside a repository nothing is, with `subprocess.run` raising `OSError` nothing is, and an empty walk consults git not at all |
+| AE-5 | The write gate is tested end to end, against the real repository | `--write-manifest` writing only when the error list is empty lives in `main()`, beside validators a synthetic tree cannot satisfy. So those three tests run the real script here: the manifest is saved and restored whatever happens, probes are removed on cleanup, and the two that need the write to *succeed* skip when the tree is already red. The one that needs it to *fail* runs regardless, because it asserts on its own probe's error |
+| AE-6 | The harness immediately found that N-49 shipped a redundant filter and a wrong explanation | The first mutation run removed `git_refuses_to_commit`'s hand-written `ls-files` filter and **every test still passed**. `git check-ignore` consults the index unless given `--no-index`, so a tracked path is already reported as not ignored — git gives the guarantee the filter was written to give. The filter is removed, the docstring now names `--no-index` as the flag deliberately not passed, and AD-2 and probe 4 of the N-49 entry above are corrected. This is the case for a harness, made by the harness on its first run |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | Coverage measurement for Python | `tools/covercheck` enforces per-layer floors for Go. A second coverage mechanism for one script is a gate with its own threshold argument (P-04: the number goes in a record before it is measured), and 25 tests over four public functions is not the case that needs one |
+| — | Tests for the other three scripts | `verify_svg_change_policy.py`, `verify_proposed_plantuml.sh` and `verify_rendered_diagrams.sh` have none. `test_*.py` beside them would be discovered without a Makefile change, so the harness is in place; writing them is not this change |
+| N-50 | Amending `AGENTS.md` step 7 and `README.md` | Unchanged. Both still document `--write-manifest` with no mention of the refusal or its remedy |
+| N-47 | Reconciling the two text implementations | Unchanged: they agree on the git-ignore exemption and both carry an empty exception list, and the machine-local paths remain a genuine difference |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes, with
+`test-scripts` reporting 25 tests, 2 skipped. `python3 scripts/verify_artifacts.py`
+passes and the manifest was regenerated **last**.
+
+A harness that passes proves nothing about a harness that bites, so each claim
+above was checked by breaking the thing it covers and watching the right test
+fail:
+
+| Mutation | Result |
+| --- | --- |
+| Remove the `ls-files` filter from `git_refuses_to_commit` | **All 25 passed** — the finding in AE-6. The filter was redundant and is gone |
+| Pass `--no-index` to `check-ignore`, which turns off the index check the property actually relies on | `test_a_tracked_path_is_never_exempt` fails |
+| Delete the `CONTENT_EXCEPTIONS` check | `test_a_named_exception_is_honoured` fails |
+| Disable the `EXECUTABLE_MAGIC` branch | Three fail, including `test_an_exception_never_admits_a_compiled_executable` and the end-to-end `test_an_error_leaves_the_manifest_untouched` |
+| Return `b""` instead of `None` when git raises `OSError` | All 25 passed, and this one is an equivalent mutant rather than a gap: with a single `check-ignore` call, "git could not answer" and "git matched nothing" both give the empty set |
+
+Directly established: `git check-ignore` reports a path matching `*.log` as
+ignored before `git add -f` and not ignored after it, and reports it as ignored
+either way under `--no-index` (git 2.43.0).
