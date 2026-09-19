@@ -222,4 +222,10 @@ and a named runbook.
 - **Do not weaken a check to make something pass.** Raising a file count for an
   intentional addition is fine; silencing a rule is not. After any intentional
   artifact change run `python3 scripts/verify_artifacts.py --write-manifest`
-  **last**, then verify again.
+  **last**, then verify again. It writes only when there are no errors, so
+  content the verifier refuses stops the regeneration rather than being pinned
+  by it. When a file that is not text stops it, delete the file — re-running the
+  flag refuses again. If the content genuinely belongs, its path goes in
+  `CONTENT_EXCEPTIONS` in the script, which a reviewer sees and which never
+  admits a compiled executable. A build output `git check-ignore` matches and
+  git does not track is exempt.
