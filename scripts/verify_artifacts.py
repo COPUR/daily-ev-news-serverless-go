@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 import zlib
@@ -193,6 +194,11 @@ SECRET_PATTERNS = (
 # settings and nested git worktrees. The walk is over the filesystem rather
 # than over git, so a file like this would otherwise be pinned in the manifest
 # and then fail verification in CI, which cannot have it.
+#
+# Asking git what it would refuse to commit (below) does not subsume this list:
+# neither `.claude/worktrees/` nor `settings.local.json` is in `.gitignore`, so
+# git would happily commit both. The two exemptions answer different questions
+# and the list stays. It is also the floor when git cannot answer at all.
 MACHINE_LOCAL_DIRS = ((".claude", "worktrees"),)
 MACHINE_LOCAL_NAMES = ("settings.local.json",)
 
@@ -210,6 +216,68 @@ def relative(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
+def git_refuses_to_commit(paths: list[Path]) -> set[Path]:
+    """Return the subset of paths git would refuse to commit.
+
+    This is the question `tools/repocheck` asks, and it is asked here for the
+    same reason: building is not the offence, putting the result somewhere it
+    would be committed is. A developer who runs `go build ./tools/archcheck`
+    leaves an executable at a path `.gitignore` names explicitly, and until
+    this existed that file failed verification and blocked `--write-manifest` —
+    the step this repository mandates after every artifact change — until it
+    was deleted. It was also, before the content rule, silently *pinned*.
+
+    A tracked file is never exempt, whatever `.gitignore` says. `check-ignore`
+    answers about ignore rules and not about tracking, so a committed file that
+    happened to match a pattern would otherwise be dropped from the manifest
+    without a word — the exact defect the manifest exists to prevent. There are
+    no such files today; the guard is here so that adding one cannot quietly
+    remove it from the manifest.
+
+    When git cannot answer — not installed, not a repository, an error — the
+    answer is that nothing is exempt, and the walk is what it was before. This
+    check still runs with no git at all; git widens the exemption rather than
+    the check depending on git.
+    """
+
+    if not paths:
+        return set()
+
+    def ask(arguments: tuple[str, ...], stdin: bytes | None = None) -> bytes | None:
+        try:
+            result = subprocess.run(
+                ("git", "-C", str(ROOT)) + arguments,
+                input=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None
+        # `check-ignore` exits 1 when nothing matched, which is an answer.
+        # Anything else is git failing, and a non-answer is not an exemption.
+        if result.returncode not in (0, 1):
+            return None
+        return result.stdout
+
+    listed = ask(("ls-files", "-z"))
+    if listed is None:
+        return set()
+    tracked = {name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name}
+
+    candidates = [path for path in paths if relative(path) not in tracked]
+    if not candidates:
+        return set()
+
+    matched = ask(
+        ("check-ignore", "-z", "--stdin"),
+        "\0".join(relative(path) for path in candidates).encode("utf-8", "surrogateescape"),
+    )
+    if matched is None:
+        return set()
+    ignored = {name for name in matched.decode("utf-8", "surrogateescape").split("\0") if name}
+    return {path for path in candidates if relative(path) in ignored}
+
+
 def repository_files() -> list[Path]:
     files: list[Path] = []
     for path in ROOT.rglob("*"):
@@ -224,7 +292,8 @@ def repository_files() -> list[Path]:
             raise ValueError(f"symlinks are not allowed: {relative(path)}")
         if path.is_file() and path != MANIFEST:
             files.append(path)
-    return sorted(files, key=relative)
+    exempt = git_refuses_to_commit(files)
+    return sorted((path for path in files if path not in exempt), key=relative)
 
 
 def text_files(files: list[Path]) -> list[Path]:
@@ -304,6 +373,23 @@ EXECUTABLE_MAGIC = (
 )
 
 
+# Files allowed to hold something other than text, each with the reason a
+# reviewer needs beside it.
+#
+# It is empty, and that is the point: every tracked file here is valid UTF-8
+# with no NUL byte, diagrams included, because they are SVG. An entry is a
+# change to this script that a reviewer sees, which is the right friction — a
+# binary file in this repository is a design question rather than a setting.
+# `tools/repocheck` carries the same list under the same argument, as
+# `textExceptions`; the two are separate implementations (N-47).
+#
+# A compiled executable is never exempt, whatever is listed here: the check
+# below refuses it before consulting this. An entry admits content review
+# cannot read; it does not admit a build output, which belongs in `build/` or
+# nowhere.
+CONTENT_EXCEPTIONS: frozenset[str] = frozenset()
+
+
 def validate_committed_content(files: list[Path], errors: list[str]) -> None:
     """Refuse to manifest anything that is not text.
 
@@ -324,12 +410,15 @@ def validate_committed_content(files: list[Path], errors: list[str]) -> None:
     `setup-go`. Two implementations of one rule is a cost; a gate that cannot
     run in its own job is worse.
 
-    The same test is not the same rule, and the differences are recorded rather
-    than left to be found. `repocheck` exempts every path `git check-ignore`
-    matches and carries a reviewed `textExceptions` allowlist; this has neither,
-    so a git-ignored build output is refused here and clean there — N-49. The
-    byte test itself is repocheck's: a NUL byte, which no text format here
-    contains and every executable format does, and valid UTF-8.
+    The same test is not the same rule, and what differs is recorded rather than
+    left to be found. Both now exempt what git would refuse to commit and both
+    carry a reviewed, empty exception list (N-49 closed that gap). What remains:
+    this walk also skips `.claude/worktrees/` and `settings.local.json`, which
+    `.gitignore` does not name, so a non-text file there is clean here and
+    refused by `repocheck`; and the two lists are separate objects that can
+    drift apart (N-47). The byte test itself is repocheck's: a NUL byte, which
+    no text format here contains and every executable format does, and valid
+    UTF-8.
     """
     for path in files:
         try:
@@ -341,6 +430,8 @@ def validate_committed_content(files: list[Path], errors: list[str]) -> None:
             errors.append(
                 f"compiled executable, which the manifest must never pin: {relative(path)}"
             )
+            continue
+        if relative(path) in CONTENT_EXCEPTIONS:
             continue
         if b"\x00" in content:
             errors.append(f"not text, so the manifest must not pin it: {relative(path)}")
