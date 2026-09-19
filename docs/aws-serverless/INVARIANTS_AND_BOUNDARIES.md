@@ -158,6 +158,7 @@ make archcheck               # the boundaries
 make repocheck               # hygiene, the branch standard, the dependency inventory
 make cover                   # the per-layer coverage floors
 make test-tenant-isolation   # every TestTenantIsolation..., across the module
+make test-scripts            # the artifact check's own tests, standard library only
 ```
 
 `make test-tenant-isolation` runs across the whole module and fails if fewer
