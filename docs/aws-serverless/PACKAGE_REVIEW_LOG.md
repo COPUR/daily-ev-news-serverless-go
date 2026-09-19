@@ -1704,3 +1704,59 @@ allowlist lookup, and the deployed-runtime guard. All three were caught.
 `python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
 **last**.
 
+## 2026-09-19 — General-purpose news positioning, the tenant persona, and the CPO extraction
+
+Inputs: the owner's decision that the platform is general-purpose news with
+tenant-differentiated scope; three competing persona designs, each judged
+against the context-design skill's failure modes; a functional analysis and
+architecture audit of the whole repository.
+
+### Findings
+
+The news core is already domain-neutral. `internal/content`, `acquisition`,
+`dedup`, `newsletter`, `workflowops`, `catalog` and `tenantmanagement` contain
+no electric, vehicle or charging term; `Article` is headline, body and locale.
+The EV-ness of the platform lives in the product name, the documents, and one
+genuinely vertical context.
+
+The deeper finding is that the codebase has no concept of subject matter at
+all. `SourceType` is provenance — official, aggregator, community — not
+subject; dedup works on fingerprints; Content holds article, variant and
+origin. There is no `Topic`, `Tag`, `Category` or `Section` type anywhere in
+`internal/content/domain`. The platform is domain-neutral because it never had
+to name what a publication is about, so today a tenant's news scope is an
+emergent side effect of which `SourcePolicy` rows it enabled. That is the gap
+the persona fills, and it is why the pivot is additive rather than a rewrite.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | ADR-0031 records the positioning and the persona | `TenantPersona` is the first-class published name and owns nothing — a read-model projection. `EditorialRemit` (TenantScope) and `RemitTemplate` (PlatformScope) are the owned aggregates and they live in Content and editorial; no new bounded context, so ADR-0002's register stays closed |
+| AC-2 | The entitlement collision is closed by prohibition | `sk.AdmissionDecision` gains no `RemitVersion` — the one place two competing tenant-shape concepts would collide, in the kernel, on every context's admission path. The remit carries no allowance and no number that is a limit |
+| AC-3 | Templates are copied, never bound | The deliberate inversion of `Subscription`: a subscription binds an exact version because the platform is accountable to a source operator for lawfulness; a template carries no such accountability, and a live binding would hand the platform a lever over a tenant's editorial line |
+| AC-4 | ADR-0032 plans the CPO and EPDK extraction | The seam is clean — zero production importers, no `cmd` wiring, no persistence adapter. Phases carry exit evidence, and the decisions that are the owner's are listed as open rather than taken |
+| AC-5 | ADR-0022 clause 2 and ADR-0002 amended in the same change | EVT-CNT-003 makes three Content integration facts, so clause 2's "only facts" claim was corrected rather than left false |
+| AC-6 | Two stale claims in ADR-0022 corrected while checking it | Its "EVT-CNT-001 cannot be emitted yet" paragraph was overtaken by ADR-0026, which gave `Article` an `Origin`; `integration.go` now renders the fact through `normalizedFact` and its own comment reads "is now emittable". The 2026-09-13 event count was stale for the same reason |
+| AC-7 | A verified README contradiction fixed | It said the ADR-0021 exception covered "the shared kernel and repository tools only" while `docs/gates/G0.md` grants eight contexts and a deployable, and the tree matches G0.md. The README now agrees with the governing record without widening the exception |
+| AC-8 | A pre-existing splice in README removed | A sentence broken mid-clause with a duplicated fragment after it, reported by the architecture audit; the sentence is rejoined |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-58 | Any code for `EditorialRemit` or `RemitTemplate` | ADR-0031 is `Proposed`. Code follows an accepted record, not a proposed one |
+| N-59 | The module path and repository rename | Explicitly out of scope by the owner's decision: both stay as opaque identifiers |
+| N-60 | The 60 findings of the architecture audit | Only the three touching files this change already edits were fixed. The rest are their own work |
+| N-61 | `DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` section 4's superseded pipeline states | Reported by the audit and by this change's author; ADR-0027 superseded the model and the section was never updated. Out of scope here |
+| N-62a | The ADR-0030 collision | Recorded rather than hidden: this change first allocated ADR-0030 and ADR-0031 from `origin/main` at `35dbcb2`. While it was open, #23 merged and took ADR-0030 for the environment promotion and branch model. This is roadmap risk R-25 — two branches claiming one identifier — and it happened because `git fetch` had been aborting on a malformed local ref, so `origin/main` was stale here. The records were renumbered to ADR-0031 and ADR-0032 before merge; no allocated identifier was reused and main's ADR-0030 is untouched |
+| N-62 | An ADR for the CPO intelligence context itself | It remains the only coded context with no decision record of its own. ADR-0032 plans its extraction; it does not retrospectively record its design |
+
+### Verification performed
+
+`make verify` passes. Every authored file was independently fact-checked
+against the repository: structural ADR rules, every local link resolved from
+its own directory, `repocheck`'s line rules, and every cited identifier
+grepped. Eleven false or half-right claims were found and corrected before
+commit, including a work-package identifier in the ADR index that named a real
+but wrong package — `internal/cpointelligence` implements the cloud-free parts
+of WP-3.1 and WP-3.2, not WP-7.4. `python3 scripts/verify_artifacts.py` passes
+and the manifest was regenerated **last**.

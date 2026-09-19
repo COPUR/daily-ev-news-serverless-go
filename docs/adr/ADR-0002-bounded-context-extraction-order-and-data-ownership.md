@@ -33,6 +33,28 @@ are never an authority (DDD-002); Identity and administration is not a business
 bounded context at all (domain section 2 context map). Aggregates map to
 contexts by the domain section 3 catalogue plus Media section 4.2.
 
+*Amended 2026-09-19:*
+[ADR-0031](ADR-0031-general-purpose-news-and-tenant-persona.md) adds two
+aggregates to Content and editorial, `EditorialRemit` and `RemitTemplate`, and
+adds no context. The register above is unchanged and stays closed: the same
+eleven contexts own facts, the contexts that own no business fact still own
+none, and Identity and administration is still not a business bounded context.
+The aggregate-to-context mapping is the domain section 3 catalogue plus Media
+section 4.2 plus those two, which Content and editorial owns as it owns
+`Article`. The tenant persona that ADR-0031 names owns no fact: it is a
+projection, so it is not an aggregate, takes no `DataScope` and takes no
+authority binding. Clause 1 applies to both added aggregates without change —
+each has one owning context, one `DataScope` and one authority epoch — and this
+record does not restate them, because the record that introduces an aggregate is
+where its scope and invariants are stated. Because no context was added, the
+clause 4 extraction order and the clause 5 Media position are untouched.
+Reframing the product as general-purpose news, with news scope differentiated
+per tenant, moves no ownership here: a remit is a Content and editorial fact in
+the same way the article it governs is. Whether the CPO intelligence context
+later leaves this platform for a separate product is ADR-0031's question and not
+this amendment's; until that record decides it, the register keeps its CPO
+intelligence row.
+
 1. **One writer per fact.** Every fact has exactly one owning context, one
    `DataScope` and one authority epoch, named by `TenantAuthorityBinding` or the
    owning context's `PlatformAuthorityBinding` (P-01, DDD-001, NFR-DAT-001).
