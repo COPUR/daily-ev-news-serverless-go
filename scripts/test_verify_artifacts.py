@@ -318,6 +318,94 @@ class ManifestRoundTrip(TreeTestCase):
         self.assertEqual(errors, ["file missing from manifest: docs/later.md"])
 
 
+class OrderedLists(TreeTestCase):
+    """N-51: a numbered list that uses one number twice is a garbled list."""
+
+    def complaints(self, name: str, body: str) -> list[str]:
+        errors: list[str] = []
+        va.validate_markdown_ordered_lists({self.tree / name: body}, errors)
+        return errors
+
+    def test_the_garbling_agents_md_carried_is_caught(self) -> None:
+        # A rewritten step landed above the step it replaced, not over it.
+        found = self.complaints(
+            "AGENTS.md",
+            "1. First.\n2. Rewritten second.\n2. Superseded second.\n3. Third.\n",
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("repeats item 2", found[0])
+        self.assertIn("line 3 after line 2", found[0])
+
+    def test_the_garbling_contributing_md_carried_is_caught(self) -> None:
+        # The same commit duplicated a two-step block, so two numbers repeat.
+        found = self.complaints(
+            "CONTRIBUTING.md",
+            "3. Third.\n4. Rewritten.\n5. Rewritten.\n4. Superseded.\n5. Superseded.\n6. Sixth.\n",
+        )
+        self.assertEqual(len(found), 2)
+        self.assertTrue(any("repeats item 4" in line for line in found))
+        self.assertTrue(any("repeats item 5" in line for line in found))
+
+    def test_a_list_that_counts_once_is_left_alone(self) -> None:
+        self.assertEqual(self.complaints("ok.md", "1. One.\n2. Two.\n3. Three.\n"), [])
+
+    def test_two_lists_in_one_document_may_both_start_at_one(self) -> None:
+        # Prose at column 0 after a blank line ends a list, so the next one is
+        # a new list and not a repeat of the first.
+        body = "1. One.\n2. Two.\n\nAnd then, separately:\n\n1. One again.\n2. Two again.\n"
+        self.assertEqual(self.complaints("two.md", body), [])
+
+    def test_a_continuation_line_does_not_end_the_list(self) -> None:
+        # An indented wrap is part of the item above it, so the duplicate that
+        # follows is still inside the same list.
+        body = "1. One,\n   wrapped onto a second line.\n\n1. One again.\n"
+        found = self.complaints("wrapped.md", body)
+        self.assertEqual(len(found), 1)
+        self.assertIn("repeats item 1", found[0])
+
+    def test_nesting_is_counted_at_its_own_indent(self) -> None:
+        body = "1. One.\n   1. Nested one.\n   2. Nested two.\n2. Two.\n"
+        self.assertEqual(self.complaints("nested.md", body), [])
+
+    def test_a_repeat_inside_a_nested_list_is_caught(self) -> None:
+        body = "1. One.\n   1. Nested one.\n   1. Nested one again.\n2. Two.\n"
+        found = self.complaints("nested-bad.md", body)
+        self.assertEqual(len(found), 1)
+        self.assertIn("repeats item 1", found[0])
+        self.assertIn("line 3 after line 2", found[0])
+
+    def test_a_numbered_line_in_a_code_fence_is_a_sample_not_an_instruction(self) -> None:
+        body = "1. Run it:\n\n```\n1. this is output\n1. so is this\n```\n\n2. Then stop.\n"
+        self.assertEqual(self.complaints("fenced.md", body), [])
+
+    def test_an_unclosed_fence_swallows_the_rest_rather_than_complaining(self) -> None:
+        # Refusing a document for a numbering defect on the strength of lines
+        # that may be a code sample would be the wrong way to be wrong.
+        body = "1. One.\n\n```\n1. sample\n1. sample\n"
+        self.assertEqual(self.complaints("unclosed.md", body), [])
+
+    def test_a_command_shown_between_two_steps_keeps_one_list(self) -> None:
+        # The fence is indented into item 1, so the list continues across it
+        # and the repeat after it is still caught.
+        body = (
+            "1. One:\n\n   ```\n   run me\n   ```\n\n"
+            "2. Two.\n\n   ```\n   run me too\n   ```\n\n1. One again.\n"
+        )
+        found = self.complaints("checklist.md", body)
+        self.assertEqual(len(found), 1)
+        self.assertIn("repeats item 1", found[0])
+
+    def test_a_fence_at_column_zero_ends_the_list_around_it(self) -> None:
+        # Unindented, it interrupts the list, so what follows is a new one.
+        body = "1. One.\n2. Two.\n\n```\nsample\n```\n\n1. One again.\n2. Two again.\n"
+        self.assertEqual(self.complaints("interrupted.md", body), [])
+
+    def test_only_markdown_is_read_this_way(self) -> None:
+        body = "1. One.\n1. One again.\n"
+        self.assertEqual(self.complaints("notes.txt", body), [])
+        self.assertEqual(len(self.complaints("notes.md", body)), 1)
+
+
 class WriteGate(unittest.TestCase):
     """`--write-manifest` writes only when there are no errors.
 

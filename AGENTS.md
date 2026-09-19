@@ -141,18 +141,15 @@ Before opening a pull request, confirm each item in the description:
    output, and passes the pinned-JAR syntax-only gate. Other essential new
    relationships remain clearly labeled text/Mermaid with manual review.
 2. Source-only proposals do not accept the renderer ADR, update the frozen
-   baseline, or become G0 evidence. After the renderer-container ADR is accepted,
-   edit reviewed PlantUML source, never a
-   before G0, do not change PlantUML/rendered SVG paths; use a clearly labeled
-   source-only text/Mermaid view and manual review for essential new detail.
-2. After the renderer-container ADR is accepted, edit PlantUML source, never a
+   baseline, or become G0 evidence.
+3. After the renderer-container ADR is accepted, edit PlantUML source, never a
    generated SVG directly, and regenerate the matching SVG with the pinned
    PlantUML/JRE/Graphviz/font image digest.
-3. Keep local Markdown links and source/render pairs complete.
-4. Update requirements, BOM, ADR, or contract references affected by the change.
-5. Run `scripts/verify_proposed_plantuml.sh` for source-only proposal syntax.
-6. Run `scripts/verify_rendered_diagrams.sh` in the recorded renderer environment.
-7. Run `python3 scripts/verify_artifacts.py --write-manifest` last. It writes
+4. Keep local Markdown links and source/render pairs complete.
+5. Update requirements, BOM, ADR, or contract references affected by the change.
+6. Run `scripts/verify_proposed_plantuml.sh` for source-only proposal syntax.
+7. Run `scripts/verify_rendered_diagrams.sh` in the recorded renderer environment.
+8. Run `python3 scripts/verify_artifacts.py --write-manifest` last. It writes
    only when there are no errors, so content the verifier refuses stops the
    regeneration instead of being pinned. When a file that is not text stops it,
    delete the file; do not re-run the flag, which refuses with it. If the
@@ -160,7 +157,7 @@ Before opening a pull request, confirm each item in the description:
    script — a reviewed change, and never available to a compiled executable. A
    build output `git check-ignore` matches and git does not track is exempt and
    does not trip it.
-8. Run `python3 scripts/verify_artifacts.py` and inspect the diff.
+9. Run `python3 scripts/verify_artifacts.py` and inspect the diff.
 
 Do not weaken a check merely to make an invalid artifact pass. Changes to
 security, authority, migration, IAM, identity, external publication, or model

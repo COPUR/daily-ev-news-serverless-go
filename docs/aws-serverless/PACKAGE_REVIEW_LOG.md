@@ -1595,7 +1595,7 @@ still unwritten where it is read first.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-51 | `README.md`'s CI-workflow paragraph is garbled | Introduced by `28f45cf` ("ci: make diagram provenance checks portable"): a sentence breaks mid-clause at "Pull requests cannot change rendered SVGs until the architecture owner" and the next line resumes "action, and no AWS credentials or deployment permissions. Its portable diagram gate…", repeating most of a paragraph already above it. It is a bad edit rather than a wrong statement, and it is about the diagram gate rather than the manifest, so it is not this change's subject. Recorded rather than folded in, because one pull request is one reviewable change |
+| N-51 | `README.md`'s CI-workflow paragraph is garbled | *Corrected on 2026-09-19 by the entry below: the attribution here is wrong. `28f45cf` wrote those sentences cleanly; the garbling came from `65bdec3`, the seven-branch consolidation in this session.* A sentence breaks mid-clause at "Pull requests cannot change rendered SVGs until the architecture owner" and the next line resumes "action, and no AWS credentials or deployment permissions. Its portable diagram gate…", repeating most of a paragraph already above it. It is a bad edit rather than a wrong statement, and it is about the diagram gate rather than the manifest, so it is not this change's subject. Recorded rather than folded in, because one pull request is one reviewable change |
 | N-47 | Reconciling the two text implementations | Unchanged: they agree on the git-ignore exemption and both carry an empty exception list; the machine-local paths remain a genuine difference |
 
 ### Verification performed
@@ -1760,3 +1760,119 @@ commit, including a work-package identifier in the ADR index that named a real
 but wrong package — `internal/cpointelligence` implements the cloud-free parts
 of WP-3.1 and WP-3.2, not WP-7.4. `python3 scripts/verify_artifacts.py` passes
 and the manifest was regenerated **last**.
+
+## 2026-09-19 — Closing N-51: prose the consolidation broke, in two files rather than one
+
+N-51 recorded a garbled paragraph in `README.md` and blamed `28f45cf`. Reading
+the history before repairing it showed that attribution is wrong. `28f45cf`
+("ci: make diagram provenance checks portable") extended the paragraph cleanly,
+in one hunk that reads correctly. The garbling came from `65bdec3`,
+"Consolidate every open branch onto one shared kernel" — this session's own
+seven-branch consolidation — which merged that text against `6ca8c84`'s
+pinned-download wording and kept a fragment of each. So the defect was mine,
+recorded against someone else's commit, and the row above is corrected.
+
+Repairing it raised the obvious question: if one paragraph was mangled in that
+consolidation, what else was. A line-level duplicate scan over every tracked
+Markdown file found nothing but legitimate repeats, because the damage is a
+*re-wrapped* duplicate rather than an identical line. A sentence-level scan
+found nothing either, because the first copy is truncated mid-clause and so does
+not match. A scan for adjacent sentences sharing a 50-character opening found
+it — and found a second one.
+
+**`AGENTS.md` was broken the same way, in the same commit.** The artifact-change
+steps carried two items numbered `2`, the first of them a sentence that breaks
+at "edit reviewed PlantUML source, never a" and resumes with the tail of item 1.
+That is the repository's own authoritative rules file, read into every session,
+and it had been wrong for eighteen days.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AH-1 | `README.md`'s CI-workflow paragraph reads as one paragraph again | The duplicated block is removed and the over-long line reflowed. Both gates it describes — the pinned PlantUML download and the portable diagram check — survive, because each side of the botched merge contributed one and neither was lost |
+| AH-2 | `AGENTS.md`'s artifact-change steps are one list, numbered 1 to 9 | The debris in the first item `2` duplicated item 1's tail and item 3's opening, both of which are present and correct elsewhere, so nothing is lost by deleting it. The second item `2` is `65bdec3^`'s item 2 intact and becomes item 3 |
+| AH-3 | The live cross-reference follows the renumbering | `--write-manifest` moves from step 7 to step 8. The change-governance skill cited "step 7" and now cites step 8. The `step 7` mentions in this log's earlier entries are **not** changed: they record what was true when written, and rewriting them would be falsifying the record rather than correcting it |
+| AH-4 | The scan that found it is recorded, not just its result | Line-level and sentence-level duplicate detection both missed this defect class. What catches it is adjacent sentences sharing a leading substring, which survives re-wrapping and truncation. Three runs over every tracked Markdown file; everything else it flagged is table rows and repeated table headers |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | A guardrail for this defect class | The prefix scan is a throwaway, not a check. Making it a rule means choosing a threshold that does not fire on the repeated table headers in `ROUTE_TO_OPERATION_DISPOSITION.md` and `API_CATALOGUE.md`, which are legitimate — P-04 says that number is written down before it is measured, so it is its own change with its own argument. Recorded as N-52 |
+| N-52 | A `repocheck` or `verify_artifacts.py` rule for merge-garbled prose | As above. Worth having: this consolidation garbled two files and neither was noticed for eighteen days by any gate, by review, or by the several passes that read both files for other reasons |
+| N-47 | Reconciling the two text implementations | Unchanged |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes, `test-scripts`
+reporting 25 tests, and the manifest was regenerated **last**. The repaired text
+was reconstructed from `git show 65bdec3^:README.md` and
+`git show 65bdec3^:AGENTS.md` against the current files, so both sides of the
+merge are accounted for rather than one being guessed at.
+
+Re-running the prefix scan after the repair leaves six matches, each checked
+rather than assumed: four are table rows whose long first cell repeats (in
+`BILL_OF_MATERIALS.md`, `DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` and twice in
+`REQUIREMENTS_TRACEABILITY.md`), and two are legitimate prose repeats — two
+provenance entries in `docs/SOURCE_PROVENANCE.md` each closing with the same
+standing assurance that the frozen snapshots are unchanged, and two list items
+in `API_CATALOGUE_BY_BOUNDED_CONTEXT.md` citing the same source document before
+diverging. The provenance one is worth noting for whoever writes N-52: a
+line-based `grep` finds it once, because the second copy is wrapped differently,
+so a rule built on lines would disagree with a rule built on sentences.
+
+## 2026-09-19 — N-51 in a third file, and the guardrail N-52 deferred
+
+Opening the pull request for the entry above meant reading `CONTRIBUTING.md`
+for its checklist. Its change workflow numbers 1, 2, 3, 4, 5, 4, 5, 6, 7, 8.
+The same commit, `65bdec3`, inserted a rewritten items 4–5 pair above the pair
+it replaced instead of over it, and both survived. So the count is three files,
+not two, and the scan recorded above did not find the third one.
+
+That matters more than the third repair does. The two duplicated openings share
+a seventy-four character prefix, half again the fifty the scan used, so it is
+not that the rule was too strict. They sit at lines 13 and 22 with the rest of
+item 4 and all of item 5 between them, and the scan compared *adjacent*
+sentences. Adjacency is what let it through, and the previous entry reported its
+six matches as if the scan had been exhaustive. It had not been.
+
+**The deferral of N-52 was reasoning about the wrong rule.** It argued that a
+guardrail needs a similarity threshold chosen before it is measured (P-04), and
+that the threshold is hard to set without firing on the legitimate repeated
+table headers. That is true of a prose-similarity rule. It is not true of the
+defect these three files actually share, which is not similar prose but a
+numbered list that uses one number twice. Numbering is structure, not a
+measurement: there is no threshold to write down, no legitimate case to tune
+around, and the check is exact.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AI-1 | `CONTRIBUTING.md`'s change workflow is one list, numbered 1 to 8 | The surviving items 4–5 are `65bdec3`'s rewritten pair, which is strictly more specific than the `47eff50` pair it replaced — it names the proposal directory, the no-SVG rule and `verify_proposed_plantuml.sh`, all of which the older wording lacks. Deleting the older pair loses no instruction |
+| AI-2 | `scripts/verify_artifacts.py` refuses a repeated number in an ordered list | `validate_markdown_ordered_lists` counts items per indent within one list. A blank line followed by unindented prose starts a new list, so a document may number as many lists as it likes; fenced blocks are skipped, because a numbered line in a code sample is a sample. A fence at column 0 ends the list around it and one indented into a list item does not, so a checklist that shows a command between two steps stays one list and a repeat after the command is still caught. It names the file and both line numbers |
+| AI-3 | The check is tested, and the tests were shown to bite | Twelve cases in `scripts/test_verify_artifacts.py`, two of them the `AGENTS.md` and `CONTRIBUTING.md` garbling reduced to its shape. Seven mutations of the validator — never recording a seen item, not skipping fences, never ending a list, ignoring indent, reading every text file rather than Markdown, and clearing the count on every fence or on none — each kill at least one test. The harness now reports 37 |
+| AI-4 | The repository passes the new check as it stands | After AI-1, `verify_artifacts.py` reports nothing but the expected manifest mismatches. No existing document is grandfathered and no exception list was added |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-52 | A rule for merge-garbled *prose* | **Still open, and narrowed.** AI-2 closes the list-numbering half, which covers the `AGENTS.md` and `CONTRIBUTING.md` instances. It does not cover the `README.md` instance, which is a garbled paragraph with no list in it — there is no structure there to check, only similarity, and the P-04 threshold argument above stands unchanged for that half |
+| — | Re-running the prefix scan with a wider window | It would very likely find more, and each hit needs reading rather than counting. That is a survey, not this repair, and it belongs with whatever closes the rest of N-52 |
+| N-47 | Reconciling the two text implementations | Unchanged |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes, `test-scripts`
+reporting 37 tests, and the manifest was regenerated **last**. The repaired
+`CONTRIBUTING.md` text was reconstructed by reading `git blame` over the list
+and confirming which commit wrote each of the two pairs, so the pair that was
+kept is the one the consolidation intended to keep rather than the one that
+happened to come first.
+
+**Correction to AH-1, made before this change merged.** `main` moved three
+times while this was open, and `633c9e1` (#26) rewrote the same `README.md`
+section for its own reasons, removing the duplicated block independently. AH-1
+claimed a repair that landed on `main` by another route; what survives of it
+here is the reflow of one paragraph and nothing else. The `AGENTS.md` and
+`CONTRIBUTING.md` repairs and the check in AI-2 are unaffected. Recorded rather
+than quietly dropped, because the row as written would otherwise read as this
+change's result.

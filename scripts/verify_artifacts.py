@@ -75,6 +75,8 @@ REQUIRED_FILES = (
 TEXT_NAMES = {".editorconfig", ".gitignore", "CODEOWNERS", "Makefile", ".tool-versions"}
 TEXT_SUFFIXES = {".md", ".puml", ".py", ".sh", ".svg", ".json", ".yml", ".yaml", ".go", ".mod", ".sum", ".txt"}
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+ORDERED_ITEM_RE = re.compile(r"^(\s*)(\d+)\.\s")
+FENCE_RE = re.compile(r"^\s*(```|~~~)")
 USES_RE = re.compile(r"^\s*uses:\s*[^\s@]+@([^\s#]+)", re.MULTILINE)
 PLANTUML_NAME_RE = re.compile(r"(?m)^@startuml\s+([A-Za-z][A-Za-z0-9_-]*)\s*$")
 PLANTUML_SOURCE_MARKER_RE = re.compile(r"<\?plantuml-src ([A-Za-z0-9_-]+)\?>")
@@ -552,6 +554,63 @@ def validate_markdown_links(decoded: dict[Path, str], errors: list[str]) -> None
                 continue
             if not resolved.exists():
                 errors.append(f"broken local link in {relative(path)}: {target}")
+
+
+def validate_markdown_ordered_lists(decoded: dict[Path, str], errors: list[str]) -> None:
+    """Refuse an ordered list that uses one number twice at the same indent.
+
+    A consolidation that inserts a rewritten step above the step it replaces,
+    instead of over it, leaves both behind and the list reads 1, 2, 3, 4, 5,
+    4, 5, 6. Markdown renders it without complaint, so nothing but a reader
+    notices, and the two numbered instructions then disagree. That is how
+    AGENTS.md carried two items numbered 2 and CONTRIBUTING.md carried two
+    numbered 4 and 5 for eighteen days. Numbering is structure here, because
+    the checklists are cited by step number.
+
+    A blank line followed by unindented prose ends a list, so a document may
+    number as many separate lists as it likes; only a repeat inside one list
+    at one indent is an error. Fenced blocks are skipped: a numbered line in a
+    code sample is a sample, not an instruction. A fence at column 0 ends the
+    list around it, but one indented into a list item does not, so a checklist
+    that shows a command between two steps is still one list.
+    """
+    for path, text in decoded.items():
+        if path.suffix.lower() != ".md":
+            continue
+        seen: dict[int, dict[int, int]] = {}
+        fence: str | None = None
+        blank = False
+        for number, line in enumerate(text.splitlines(), start=1):
+            opener = FENCE_RE.match(line)
+            if fence is not None:
+                if opener and opener.group(1).startswith(fence):
+                    fence = None
+                continue
+            if opener:
+                fence = opener.group(1)
+                if not line.startswith((" ", "\t")):
+                    seen.clear()
+                blank = False
+                continue
+            item = ORDERED_ITEM_RE.match(line)
+            if item:
+                indent = len(item.group(1))
+                value = int(item.group(2))
+                first = seen.setdefault(indent, {}).get(value)
+                if first is not None:
+                    errors.append(
+                        f"ordered list repeats item {value} in {relative(path)}: "
+                        f"line {number} after line {first}"
+                    )
+                seen[indent][value] = number
+                blank = False
+                continue
+            if not line.strip():
+                blank = True
+                continue
+            if blank and not line.startswith((" ", "\t")):
+                seen.clear()
+            blank = False
 
 
 def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
@@ -1158,6 +1217,7 @@ def main() -> int:
     validate_required_files(errors)
     decoded = validate_text_hygiene(files, errors)
     validate_markdown_links(decoded, errors)
+    validate_markdown_ordered_lists(decoded, errors)
     validate_diagrams(decoded, errors)
     validate_proposed_use_case_diagrams(decoded, errors)
     validate_source_provenance(decoded, errors)

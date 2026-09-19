@@ -134,10 +134,11 @@ main class and embedded version before Java loads it. Separately, its portable
 diagram gate decodes each SVG's embedded PlantUML source and requires an exact
 match with the authoritative `.puml` file, XML-parses it, and rejects active or
 external SVG content. Pull requests cannot change rendered SVGs until the
-architecture owner accepts WP-0.4's full renderer container; the resulting current views are G0
-input and G0 ratifies, rather than first authorizes, that ADR. The byte-for-byte re-render command is an additional
-controlled-environment check and requires the renderer prerequisites described
-in the diagram catalogue.
+architecture owner accepts WP-0.4's full renderer container; the resulting
+current views are G0 input and G0 ratifies, rather than first authorizes, that
+ADR. The byte-for-byte re-render command is an additional controlled-environment
+check and requires the renderer prerequisites described in the diagram
+catalogue.
 
 ## Repository boundary
 
