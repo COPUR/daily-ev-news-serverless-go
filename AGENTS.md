@@ -152,7 +152,14 @@ Before opening a pull request, confirm each item in the description:
 4. Update requirements, BOM, ADR, or contract references affected by the change.
 5. Run `scripts/verify_proposed_plantuml.sh` for source-only proposal syntax.
 6. Run `scripts/verify_rendered_diagrams.sh` in the recorded renderer environment.
-7. Run `python3 scripts/verify_artifacts.py --write-manifest` last.
+7. Run `python3 scripts/verify_artifacts.py --write-manifest` last. It writes
+   only when there are no errors, so content the verifier refuses stops the
+   regeneration instead of being pinned. When a file that is not text stops it,
+   delete the file; do not re-run the flag, which refuses with it. If the
+   content genuinely belongs, add its path to `CONTENT_EXCEPTIONS` in the
+   script — a reviewed change, and never available to a compiled executable. A
+   build output `git check-ignore` matches and git does not track is exempt and
+   does not trip it.
 8. Run `python3 scripts/verify_artifacts.py` and inspect the diff.
 
 Do not weaken a check merely to make an invalid artifact pass. Changes to
