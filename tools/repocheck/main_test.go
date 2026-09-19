@@ -478,3 +478,107 @@ func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
 		}
 	})
 }
+
+// TestTheCompiledBinaryRuleConfirmsAGoEmittedPE closes N-48.
+//
+// isPE follows the DOS stub to the signature, but FindCompiledBinaries only
+// ever read headerLength bytes, so a signature past byte 68 could not be
+// reached — and every PE a Go toolchain emits puts it at 0x80. The file was
+// then dropped by both rules: the non-text rule defers anything looksExecutable
+// accepts to this one, and this one could not confirm it. pePreamble above put
+// e_lfanew at 0x40 exactly, which is the one offset that fits, so the existing
+// case passed while a real build output walked through.
+func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
+	// goStylePE is what `GOOS=windows go build` produces: e_lfanew 0x80, well
+	// past the header this rule reads.
+	goStylePE := func() []byte {
+		b := make([]byte, 0x200)
+		b[0], b[1] = 'M', 'Z'
+		binary.LittleEndian.PutUint32(b[0x3c:0x40], 0x80)
+		copy(b[0x80:], []byte{'P', 'E', 0x00, 0x00})
+		return b
+	}
+
+	t.Run("a signature past the header is still confirmed", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "tool.exe"), goStylePE(), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		found, err := FindCompiledBinaries(root)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 1 || found[0] != "tool.exe" {
+			t.Fatalf("a Go-emitted PE was accepted, got %v", found)
+		}
+	})
+
+	t.Run("and the non-text rule still leaves it to this one", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "tool.exe"), goStylePE(), 0o755); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		found, err := FindNonTextFiles(root, nil)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 0 {
+			t.Fatalf("one file was put under two rules, got %v", found)
+		}
+	})
+
+	t.Run("a signature the file does not reach is not a PE", func(t *testing.T) {
+		root := t.TempDir()
+		b := make([]byte, 0x80)
+		b[0], b[1] = 'M', 'Z'
+		binary.LittleEndian.PutUint32(b[0x3c:0x40], 0x4000)
+		if err := os.WriteFile(filepath.Join(root, "truncated"), b, 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		found, err := FindCompiledBinaries(root)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 0 {
+			t.Fatalf("an unconfirmable offset was treated as a PE, got %v", found)
+		}
+	})
+
+	t.Run("an offset that overflows a uint32 does not panic", func(t *testing.T) {
+		// e_lfanew is a uint32 a crafted file chooses. `offset+4` in uint32
+		// wraps to 3, which passes a length test and then slices [4294967295:3].
+		// A guardrail that crashes on a file in the tree reports nothing at all.
+		root := t.TempDir()
+		b := make([]byte, 0x40+4)
+		b[0], b[1] = 'M', 'Z'
+		binary.LittleEndian.PutUint32(b[0x3c:0x40], 0xFFFFFFFF)
+		if err := os.WriteFile(filepath.Join(root, "crafted"), b, 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		found, err := FindCompiledBinaries(root)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 0 {
+			t.Fatalf("a crafted offset was treated as a PE, got %v", found)
+		}
+		if isPE(b) {
+			t.Fatal("isPE confirmed a signature it never read")
+		}
+	})
+
+	t.Run("prose beginning MZ is still left alone", func(t *testing.T) {
+		root := t.TempDir()
+		body := []byte("MZ is the country code we normalise to. " + strings.Repeat("Text. ", 40))
+		if err := os.WriteFile(filepath.Join(root, "notes.md"), body, 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		found, err := FindCompiledBinaries(root)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if len(found) != 0 {
+			t.Fatalf("prose was refused, got %v", found)
+		}
+	})
+}

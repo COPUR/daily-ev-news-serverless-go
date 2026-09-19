@@ -278,7 +278,13 @@ R-19.
   are SVG; the rule states that measured property rather than an aspiration, and
   its exception list is empty. What is exempt is what `git check-ignore` says is
   exempt, not a list of directory names: skipping `.github/` and `.claude/` by
-  their leading dot left two directories of committed source unread. The
+  their leading dot left two directories of committed source unread. The two
+  rules hand off to each other, and that handoff leaked until N-48:
+  `non-text-file` defers anything `looksExecutable` accepts to
+  `compiled-binary`, which read 68 bytes and so could not confirm a Windows PE
+  whose signature offset is 0x80, as every Go-emitted PE's is, so such a file
+  was reported by neither. `compiled-binary` now follows the DOS header's
+  `e_lfanew` into the file rather than bounding where a signature may sit. The
   hard-coded tenant identifier is caught by archcheck's `tenant-sentinel` rule
   rather than here.
 - `internal/sharedkernel/tenanttest` builds the Tenant A / Tenant B / Platform
@@ -296,8 +302,11 @@ R-19.
   `tracecheck-registers`, the Arm64 cross-compile target (which now builds
   `cmd/content-editorial-api`) and `python3 scripts/verify_artifacts.py`, which
   refuses to manifest content that is not text for the same reason `repocheck`
-  refuses to commit it: the manifest pinned three compiled binaries once, so the
-  integrity check was asserting they belonged rather than catching them.
+  refuses to commit it: at `08516fd` the manifest pinned all three compiled
+  binaries then present and the check passed at 169 files, so it was asserting
+  they belonged rather than catching them. The two are the same byte test and
+  not the same rule — the script has neither `repocheck`'s `git check-ignore`
+  exemption nor its exception list, and refuses the PE `repocheck` misses.
 
 **To be added by the package that introduces the pattern.** The analyzer now
 carries the `scope-parameter` rule, which fails any application-layer function

@@ -17,9 +17,14 @@ import (
 //
 // The hole: compiled-binary reads leading bytes, so a payload with a text
 // header walks straight past it. A 31-byte shebang hid a 7.2 MB arm64 ELF from
-// every gate in this repository — repocheck reported clean and the artifact
-// manifest pinned it. Reading further is not the answer, because a script may
-// legitimately contain anything. Refusing content review cannot read is.
+// repocheck, which reported clean. It hid from the artifact manifest too, but
+// only at a path with no text suffix: `scripts/verify_artifacts.py` decodes
+// every path whose suffix is in its TEXT_SUFFIXES set, and `.sh` is in it, so
+// `zz_smuggler.sh` was already refused there as "text file is not UTF-8" while
+// `zz_smuggler` was pinned. The earlier wording here said the manifest pinned
+// the `.sh` file, which it did not. Reading further is not the answer, because
+// a script may legitimately contain anything. Refusing content review cannot
+// read is.
 //
 // What this does not catch, said plainly: a payload encoded as text — base64
 // behind the same shebang — is text, and passes. That is a different defect.
@@ -53,6 +58,13 @@ func isText(content []byte) bool {
 // A file whose leading bytes are a build output is left to the compiled-binary
 // rule, which says something more specific about it. Reporting both would put
 // one file under two rules and teach a reader that the second is noise.
+//
+// The handoff had a hole until N-48. looksExecutable is given the whole file
+// here, so it confirms a Windows PE by following e_lfanew wherever it points,
+// and deferred it to a rule that read only headerLength bytes and could not
+// confirm a PE whose e_lfanew exceeds 64 — which is every PE a Go toolchain
+// emits. Such a file was reported by neither rule. The compiled-binary rule now
+// follows the offset into the file, so what is deferred here is caught there.
 func FindNonTextFiles(root string, exceptions map[string]bool) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

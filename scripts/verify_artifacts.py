@@ -284,9 +284,14 @@ def validate_manifest(files: list[Path], errors: list[str]) -> None:
             errors.append(f"manifest digest mismatch: {name}")
 
 
-# The formats a Go build emits, by their leading bytes. The manifest pinned
-# three compiled binaries once (C-07) and the integrity check then guaranteed
-# their presence rather than refusing them, so this names them precisely.
+# Compiled formats by their leading bytes. This is not every format a Go build
+# emits: a `GOOS=windows` build is a PE, identified by a signature the DOS stub
+# points at rather than by a prefix, so it falls to the NUL-byte test below. It
+# is refused there, but reported as "not text" rather than named.
+#
+# The manifest pinned compiled binaries once (C-07), and the integrity check
+# then guaranteed their presence rather than refusing them, so this names the
+# formats precisely.
 EXECUTABLE_MAGIC = (
     b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit, little-endian
     b"\xce\xfa\xed\xfe",  # Mach-O 32-bit, little-endian
@@ -303,18 +308,28 @@ def validate_committed_content(files: list[Path], errors: list[str]) -> None:
     """Refuse to manifest anything that is not text.
 
     This runs before the manifest is written, which is the whole point. The
-    four compiled binaries of C-07 were not merely missed by this script: it
-    pinned three of them, so the integrity check was actively asserting that a
-    7 MB build output belonged in the tree. A manifest that guarantees the
-    presence of something nobody can read is worse than one that ignores it.
+    compiled binaries of C-07 were not merely missed by this script. At
+    `08516fd` all three then at the repository root — 11.4 MB of macOS arm64 —
+    carried a manifest line matching the bytes committed, and this script
+    reported "artifact verification passed: 169 files": the integrity check was
+    asserting they belonged. A manifest that guarantees the presence of
+    something nobody can read is worse than one that ignores it. By `617b7b7` a
+    fourth binary had arrived and `archcheck` had been rebuilt for another
+    architecture without re-pinning, so the check rejected those two and failed;
+    that is the tree C-07 describes.
 
-    `repocheck` enforces the same property in Go, and this duplicates it rather
+    `repocheck` applies the same byte test in Go, and this duplicates it rather
     than calling it, because the artifact-integrity workflow installs no Go
-    toolchain — it runs this script and nothing else. Two implementations of one
-    rule is a cost; a gate that cannot run in its own job is worse.
+    toolchain — its steps are `actions/checkout`, `python3` and `sh`, with no
+    `setup-go`. Two implementations of one rule is a cost; a gate that cannot
+    run in its own job is worse.
 
-    The text test is the same one repocheck applies: a NUL byte, which no text
-    format here contains and every executable format does, and valid UTF-8.
+    The same test is not the same rule, and the differences are recorded rather
+    than left to be found. `repocheck` exempts every path `git check-ignore`
+    matches and carries a reviewed `textExceptions` allowlist; this has neither,
+    so a git-ignored build output is refused here and clean there — N-49. The
+    byte test itself is repocheck's: a NUL byte, which no text format here
+    contains and every executable format does, and valid UTF-8.
     """
     for path in files:
         try:
