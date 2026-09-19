@@ -1542,10 +1542,11 @@ is exactly that work.
 
 | # | Action | Result |
 | --- | --- | --- |
-| AF-1 | **ADR-0029** records the decision rather than restating the pipeline | An environment is a promotion target selected by a release ID and never a branch; `main` stays the only long-lived branch, section 3.1 unamended; local is not a deployment target but the P-32 clean-clone check; what differs between environments is configuration, approval and evidence, never the revision or the artifact bytes |
+| AF-1 | **ADR-0030** records the decision rather than restating the pipeline | An environment is a promotion target selected by a release ID and never a branch; `main` stays the only long-lived branch, section 3.1 unamended; local is not a deployment target but the P-32 clean-clone check; what differs between environments is configuration, approval and evidence, never the revision or the artifact bytes |
 | AF-2 | The per-environment-branch model is recorded as the rejected alternative, not omitted | It would need a section 3.1 amendment in the same change, and it makes the promoted artifact a function of a branch tip rather than a release ID, which breaks build-once the first time a merge lands on `staging` that is not byte-identical to what `main` built. Three further alternatives are recorded with their reasons, one of them deferred rather than rejected |
 | AF-3 | `CI_CD_ARCHITECTURE.md` gains the two things it did not say | "What an environment is, and is not", stating the branch relationship at the point a reader asks; and "What exists today", naming the two workflows that exist against the seven catalogued, and the five that `scripts/verify_artifacts.py` refuses until G0 is Approved |
 | AF-4 | The document says plainly that it is a specification | Sections 7 to 12 are written in the present tense and describe nothing that is running. That is now stated rather than left for a reader to infer from the status header |
+| AF-5 | The record was allocated 0029, then renumbered to 0030 before merge | PR #22 (`feature/content-local-token-middleware`) was opened eight minutes earlier against the same `main` and had already taken 0029 for a local development principal source. Neither was merged, so nothing was allocated yet and this is not a renumbering of an allocated identifier — it is two branches reading the same `main` and reaching the same next number. The earlier pull request keeps 0029. `docs/adr/README.md` is the serialisation point the multi-agent ownership skill names, and this is what colliding on it looks like: cheap to fix while both are open, a conflict on `main` if neither side looks |
 
 ### Not done and why
 
@@ -1559,7 +1560,7 @@ is exactly that work.
 ### Verification performed
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
-was regenerated **last**. `python3 scripts/verify_artifacts.py` accepts ADR-0029
+was regenerated **last**. `python3 scripts/verify_artifacts.py` accepts ADR-0030
 against the required-section list and the index, and `go run ./tools/tracecheck`
 reports 131 findings over 20 identifiers, unchanged — the ADR cites P-27, P-32,
 NFR-DEP-001, NFR-DEP-002, NFR-DEP-005, NFR-SEC-010 and NFR-OBS-008, each

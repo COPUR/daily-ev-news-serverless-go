@@ -640,7 +640,7 @@ target at all. It is the clean-clone verification of P-32 — `make verify` prov
 the domain, application, contract and adapter layers with no cloud credential.
 Local differs by having no cloud, not by tracking a different branch.
 
-ADR-0029 records this decision, including the per-environment-branch alternative
+ADR-0030 records this decision, including the per-environment-branch alternative
 and why it is rejected.
 
 ### What exists today

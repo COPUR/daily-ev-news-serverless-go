@@ -1,4 +1,4 @@
-# ADR-0029: Environments are promotion targets selected by release ID, not long-lived branches
+# ADR-0030: Environments are promotion targets selected by release ID, not long-lived branches
 
 Status: Proposed
 
