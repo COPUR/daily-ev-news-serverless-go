@@ -227,12 +227,16 @@ def git_refuses_to_commit(paths: list[Path]) -> set[Path]:
     the step this repository mandates after every artifact change — until it
     was deleted. It was also, before the content rule, silently *pinned*.
 
-    A tracked file is never exempt, whatever `.gitignore` says. `check-ignore`
-    answers about ignore rules and not about tracking, so a committed file that
-    happened to match a pattern would otherwise be dropped from the manifest
-    without a word — the exact defect the manifest exists to prevent. There are
-    no such files today; the guard is here so that adding one cannot quietly
-    remove it from the manifest.
+    A tracked file is never exempt, whatever `.gitignore` says, because
+    `check-ignore` consults the index unless told not to: a path already in it
+    is reported as not ignored. `--no-index` is the flag that would turn that
+    off, and it is deliberately not passed. This matters more than it looks —
+    without it a committed file that happened to match a pattern would drop out
+    of the manifest with nothing said, the exact defect the manifest exists to
+    prevent. An earlier draft filtered `ls-files` out by hand first; that was a
+    second implementation of a guarantee git already gives, and no test could
+    tell whether it or git was doing the work, so it is gone. Asking git rather
+    than reproducing its rules is the same argument `tools/repocheck` makes.
 
     When git cannot answer — not installed, not a repository, an error — the
     answer is that nothing is exempt, and the walk is what it was before. This
@@ -259,23 +263,14 @@ def git_refuses_to_commit(paths: list[Path]) -> set[Path]:
             return None
         return result.stdout
 
-    listed = ask(("ls-files", "-z"))
-    if listed is None:
-        return set()
-    tracked = {name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name}
-
-    candidates = [path for path in paths if relative(path) not in tracked]
-    if not candidates:
-        return set()
-
     matched = ask(
         ("check-ignore", "-z", "--stdin"),
-        "\0".join(relative(path) for path in candidates).encode("utf-8", "surrogateescape"),
+        "\0".join(relative(path) for path in paths).encode("utf-8", "surrogateescape"),
     )
     if matched is None:
         return set()
     ignored = {name for name in matched.decode("utf-8", "surrogateescape").split("\0") if name}
-    return {path for path in candidates if relative(path) in ignored}
+    return {path for path in paths if relative(path) in ignored}
 
 
 def repository_files() -> list[Path]:

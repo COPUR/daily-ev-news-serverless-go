@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Tests for `scripts/verify_artifacts.py`, the gate that had none (N-46).
+
+Three behaviour changes to that script — N-40's content rule, the corrections
+that followed it, and N-49's git exemption — were each proved by running the
+script by hand and reading the output. `AGENTS.md` says that when a finding
+repeats, add a check rather than a reminder. Written by hand three times, the
+reminder is now this file.
+
+No dependency: `unittest` and the standard library, like the script itself. The
+script is loaded by path rather than imported as a package, because `scripts/`
+is not one.
+
+`ROOT` and `MANIFEST` are module globals the script reads at call time, so each
+test points them at a tree of its own. The exception is the write gate, which
+lives in `main()` beside validators a synthetic tree cannot satisfy, so it is
+exercised against the real repository: the manifest is saved and restored
+whatever happens, probes are removed, and the two tests that need the write to
+*succeed* skip when the tree is already red for reasons of its own. The one
+that needs it to *fail* runs regardless, because it asserts on its own probe.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().with_name("verify_artifacts.py")
+REPOSITORY = SCRIPT.parent.parent
+
+
+def load_script():
+    """Load verify_artifacts.py as a module without importing `scripts` itself."""
+
+    spec = importlib.util.spec_from_file_location("verify_artifacts_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+va = load_script()
+
+# A build output's leading bytes plus enough NUL bytes to be unmistakably not
+# text. The trailing zeros matter: they are what the NUL test would catch if the
+# magic test did not catch it first.
+ELF = bytes([0x7F]) + b"ELF" + bytes(64)
+
+
+def windows_pe() -> bytes:
+    """A PE laid out the way a Go toolchain lays one out: e_lfanew at 0x80."""
+
+    image = bytearray(0x200)
+    image[0:2] = b"MZ"
+    image[0x3C:0x40] = (0x80).to_bytes(4, "little")
+    image[0x80:0x84] = b"PE\x00\x00"
+    return bytes(image)
+
+
+class TreeTestCase(unittest.TestCase):
+    """Each test gets a tree of its own, with the script pointed at it."""
+
+    def setUp(self) -> None:
+        self.tree = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tree, True)
+        saved = (va.ROOT, va.MANIFEST, va.CONTENT_EXCEPTIONS)
+
+        def restore() -> None:
+            va.ROOT, va.MANIFEST, va.CONTENT_EXCEPTIONS = saved
+
+        self.addCleanup(restore)
+        va.ROOT = self.tree
+        va.MANIFEST = self.tree / "ARTIFACT_MANIFEST.sha256"
+
+    def write(self, name: str, content: bytes | str) -> Path:
+        path = self.tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+        return path
+
+    def git(self, *arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ("git", "-C", str(self.tree)) + arguments,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    def init_repository(self) -> None:
+        if self.git("init", "-q").returncode != 0:
+            self.skipTest("git unavailable")
+
+    def write_manifest(self, files: list[Path]) -> None:
+        """Write the manifest without the progress line landing in test output."""
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            va.write_manifest(files)
+
+    def refusals(self, *paths: Path) -> list[str]:
+        errors: list[str] = []
+        va.validate_committed_content(list(paths), errors)
+        return errors
+
+
+class ContentRefusal(TreeTestCase):
+    """What the manifest must never pin, and what it is told about it."""
+
+    def test_a_compiled_executable_is_named_as_one(self) -> None:
+        path = self.write("archcheck", ELF)
+        self.assertEqual(
+            self.refusals(path),
+            ["compiled executable, which the manifest must never pin: archcheck"],
+        )
+
+    def test_a_payload_behind_a_text_header_is_refused_as_not_text(self) -> None:
+        # N-39's smuggler. The magic test is a byte-0 prefix match, so anything
+        # ahead of the payload demotes it to the generic message. It is still
+        # refused; it is named less precisely, which is the limit of the test.
+        path = self.write("helper", b"#!/bin/sh\n" + ELF)
+        self.assertEqual(
+            self.refusals(path),
+            ["not text, so the manifest must not pin it: helper"],
+        )
+
+    def test_one_byte_ahead_of_the_payload_is_enough_to_demote_it(self) -> None:
+        for name, header in (("space", b" "), ("newline", b"\n"), ("bom", b"\xef\xbb\xbf")):
+            with self.subTest(header=name):
+                path = self.write(name, header + ELF)
+                self.assertEqual(
+                    self.refusals(path),
+                    [f"not text, so the manifest must not pin it: {name}"],
+                )
+
+    def test_a_windows_executable_is_refused_though_not_named(self) -> None:
+        # PE is a signature the DOS stub points at rather than a leading prefix,
+        # so it is not in EXECUTABLE_MAGIC and falls to the NUL test. It is
+        # refused either way. `tools/repocheck` does name it, since N-48.
+        path = self.write("tool.exe", windows_pe())
+        self.assertEqual(
+            self.refusals(path),
+            ["not text, so the manifest must not pin it: tool.exe"],
+        )
+
+    def test_bytes_that_are_not_utf8_are_refused(self) -> None:
+        # No NUL byte, so this is the third branch rather than the second.
+        path = self.write("latin", b"caf\xe9 au lait\n")
+        self.assertEqual(
+            self.refusals(path),
+            ["not valid UTF-8, so the manifest must not pin it: latin"],
+        )
+
+    def test_text_is_left_alone(self) -> None:
+        paths = [
+            self.write("notes.md", "# Notes\n\nOrdinary prose.\n"),
+            self.write("data.json", '{"ok": true}\n'),
+            self.write("alphabets.txt", "Ünicode, Türkçe, 中文, العربية\n"),
+            self.write("empty", b""),
+        ]
+        self.assertEqual(self.refusals(*paths), [])
+
+
+class ContentExceptions(TreeTestCase):
+    """The allowlist admits content review cannot read, never a build output."""
+
+    def test_a_named_exception_is_honoured(self) -> None:
+        path = self.write("docs/logo.png", b"\x89PNG\r\n\x1a\n" + bytes(32))
+        self.assertEqual(
+            self.refusals(path),
+            ["not text, so the manifest must not pin it: docs/logo.png"],
+        )
+        va.CONTENT_EXCEPTIONS = frozenset({"docs/logo.png"})
+        self.assertEqual(self.refusals(path), [])
+
+    def test_an_exception_never_admits_a_compiled_executable(self) -> None:
+        path = self.write("archcheck", ELF)
+        va.CONTENT_EXCEPTIONS = frozenset({"archcheck"})
+        self.assertEqual(
+            self.refusals(path),
+            ["compiled executable, which the manifest must never pin: archcheck"],
+        )
+
+    def test_the_shipped_list_is_empty(self) -> None:
+        # Emptiness is the claim the comment above it makes. An entry arriving
+        # without a reviewer noticing is what this catches.
+        self.assertEqual(va.CONTENT_EXCEPTIONS, frozenset())
+
+
+class GitExemption(TreeTestCase):
+    """N-49: what git would refuse to commit is not repository content."""
+
+    def test_an_untracked_ignored_path_is_exempt(self) -> None:
+        self.init_repository()
+        self.write(".gitignore", "/archcheck\nbuild/\n")
+        stray = self.write("archcheck", ELF)
+        output = self.write("build/bootstrap", ELF)
+        self.assertEqual(
+            va.git_refuses_to_commit([stray, output]), {stray, output}
+        )
+
+    def test_a_tracked_path_is_never_exempt(self) -> None:
+        # The failure mode this exemption could introduce, and it is silent:
+        # `check-ignore` answers about ignore rules and not about tracking, so
+        # without the `ls-files` guard a committed file matching a pattern
+        # would drop out of the manifest with nothing said.
+        self.init_repository()
+        self.write(".gitignore", "*.log\n")
+        tracked = self.write("keep.log", "committed anyway\n")
+        if self.git("add", "-f", "keep.log").returncode != 0:
+            self.skipTest("git unavailable")
+        self.assertEqual(va.git_refuses_to_commit([tracked]), set())
+
+    def test_an_untracked_path_git_would_commit_is_not_exempt(self) -> None:
+        self.init_repository()
+        self.write(".gitignore", "*.log\n")
+        ordinary = self.write("docs/notes.md", "# Notes\n")
+        self.assertEqual(va.git_refuses_to_commit([ordinary]), set())
+
+    def test_outside_a_repository_nothing_is_exempt(self) -> None:
+        # No `git init`. The walk is what it was before the exemption existed.
+        self.write(".gitignore", "/archcheck\n")
+        stray = self.write("archcheck", ELF)
+        self.assertEqual(va.git_refuses_to_commit([stray]), set())
+
+    def test_with_no_git_at_all_nothing_is_exempt(self) -> None:
+        self.init_repository()
+        self.write(".gitignore", "/archcheck\n")
+        stray = self.write("archcheck", ELF)
+
+        def unavailable(*_args, **_kwargs):
+            raise OSError("git is not installed")
+
+        saved = va.subprocess.run
+        va.subprocess.run = unavailable
+        self.addCleanup(setattr, va.subprocess, "run", saved)
+        self.assertEqual(va.git_refuses_to_commit([stray]), set())
+
+    def test_nothing_to_ask_about_asks_nothing(self) -> None:
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("git was consulted for an empty walk")
+
+        saved = va.subprocess.run
+        va.subprocess.run = refuse
+        self.addCleanup(setattr, va.subprocess, "run", saved)
+        self.assertEqual(va.git_refuses_to_commit([]), set())
+
+
+class WalkExemptions(TreeTestCase):
+    """What `repository_files` collects, and what it refuses to collect."""
+
+    def test_a_gitignored_build_output_is_not_walked(self) -> None:
+        self.init_repository()
+        self.write(".gitignore", "/archcheck\n")
+        self.write("docs/notes.md", "# Notes\n")
+        self.write("archcheck", ELF)
+        self.assertEqual(
+            [va.relative(path) for path in va.repository_files()],
+            [".gitignore", "docs/notes.md"],
+        )
+
+    def test_machine_local_paths_are_not_walked(self) -> None:
+        # Neither is in `.gitignore`, so git would commit both: the hand-kept
+        # list is doing work the git question does not do.
+        self.init_repository()
+        self.write("docs/notes.md", "# Notes\n")
+        self.write(".claude/worktrees/scratch/file.md", "# Scratch\n")
+        self.write(".claude/settings.local.json", "{}\n")
+        self.assertEqual(
+            [va.relative(path) for path in va.repository_files()], ["docs/notes.md"]
+        )
+
+    def test_the_manifest_does_not_pin_itself(self) -> None:
+        self.write("docs/notes.md", "# Notes\n")
+        va.MANIFEST.write_text("placeholder\n", encoding="utf-8")
+        self.assertEqual(
+            [va.relative(path) for path in va.repository_files()], ["docs/notes.md"]
+        )
+
+    def test_a_symlink_stops_the_walk(self) -> None:
+        self.write("docs/notes.md", "# Notes\n")
+        try:
+            (self.tree / "link.md").symlink_to(self.tree / "docs/notes.md")
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        with self.assertRaises(ValueError):
+            va.repository_files()
+
+
+class ManifestRoundTrip(TreeTestCase):
+    """A written manifest validates, and a changed byte stops validating."""
+
+    def test_written_then_validated(self) -> None:
+        self.write("docs/notes.md", "# Notes\n")
+        files = va.repository_files()
+        self.write_manifest(files)
+        errors: list[str] = []
+        va.validate_manifest(files, errors)
+        self.assertEqual(errors, [])
+
+    def test_a_changed_file_is_caught(self) -> None:
+        path = self.write("docs/notes.md", "# Notes\n")
+        self.write_manifest(va.repository_files())
+        path.write_text("# Notes\n\nEdited after pinning.\n", encoding="utf-8")
+        errors: list[str] = []
+        va.validate_manifest(va.repository_files(), errors)
+        self.assertEqual(errors, ["manifest digest mismatch: docs/notes.md"])
+
+    def test_an_unpinned_file_is_caught(self) -> None:
+        self.write("docs/notes.md", "# Notes\n")
+        self.write_manifest(va.repository_files())
+        self.write("docs/later.md", "# Later\n")
+        errors: list[str] = []
+        va.validate_manifest(va.repository_files(), errors)
+        self.assertEqual(errors, ["file missing from manifest: docs/later.md"])
+
+
+class WriteGate(unittest.TestCase):
+    """`--write-manifest` writes only when there are no errors.
+
+    This is the whole mechanism of N-40: raising an error is what stops the pin.
+    It lives in `main()` next to validators a synthetic tree cannot satisfy, so
+    it is exercised against the real repository. The test refuses to run on a
+    dirty tree, and restores the manifest whatever happens.
+    """
+
+    def setUp(self) -> None:
+        # The manifest is restored whatever happens, before anything is planted.
+        self.manifest = REPOSITORY / "ARTIFACT_MANIFEST.sha256"
+        self.saved = self.manifest.read_bytes()
+        self.addCleanup(self.manifest.write_bytes, self.saved)
+        self.probe = REPOSITORY / "docs" / "zz_write_gate_probe"
+        self.addCleanup(self.probe.unlink, True)
+
+    def run_script(self, *arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            (sys.executable, str(SCRIPT)) + arguments,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    def require_green_baseline(self) -> None:
+        """Skip when the tree already fails for reasons of its own.
+
+        A test that needs the write to succeed cannot distinguish its own
+        failure from a tree that was already red — mid-edit, before the manifest
+        is regenerated. A test that needs the write to *fail* needs no such
+        guard, and gets none: it asserts on the probe's own error.
+        """
+
+        if self.run_script().returncode != 0:
+            self.skipTest("the repository does not currently verify; nothing to add here")
+
+    def test_an_error_leaves_the_manifest_untouched(self) -> None:
+        self.probe.write_bytes(ELF)
+        result = self.run_script("--write-manifest")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            b"compiled executable, which the manifest must never pin: docs/zz_write_gate_probe",
+            result.stderr,
+        )
+        self.assertEqual(self.manifest.read_bytes(), self.saved)
+
+    def test_a_clean_tree_writes_and_then_validates(self) -> None:
+        self.require_green_baseline()
+        self.assertEqual(self.run_script("--write-manifest").returncode, 0)
+        self.assertEqual(self.manifest.read_bytes(), self.saved)
+        self.assertEqual(self.run_script().returncode, 0)
+
+    def test_a_gitignored_build_output_does_not_block_the_write(self) -> None:
+        # N-49 end to end: the step the change process mandates still works
+        # with a stray build output in the tree.
+        self.require_green_baseline()
+        stray = REPOSITORY / "archcheck"
+        if stray.exists():
+            self.skipTest("a real archcheck build is present")
+        self.addCleanup(stray.unlink, True)
+        stray.write_bytes(ELF)
+        self.assertEqual(self.run_script("--write-manifest").returncode, 0)
+        self.assertEqual(self.manifest.read_bytes(), self.saved)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

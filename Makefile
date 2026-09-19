@@ -82,11 +82,17 @@ build-arm64: ## Build every deployable for Lambda
 docs-verify: ## Verify the documentation artifacts and the manifest
 	python3 scripts/verify_artifacts.py
 
+# The artifact check is the one gate here written in Python, and until N-46 it
+# was the one gate with no tests. Standard library only, like the script.
+.PHONY: test-scripts
+test-scripts: ## Run the tests for the Python verification scripts
+	python3 -m unittest discover -s scripts -t scripts -p 'test_*.py'
+
 .PHONY: verify-fast
 verify-fast: fmt-check vet test-unit archcheck repocheck ## The pre-integration gate
 
 .PHONY: verify
-verify: verify-fast tidy-check cover test-fuzz test-tenant-isolation tracecheck-registers build-arm64 docs-verify ## The pre-pull-request gate
+verify: verify-fast tidy-check cover test-fuzz test-tenant-isolation tracecheck-registers build-arm64 test-scripts docs-verify ## The pre-pull-request gate
 	@echo "verify: all gates passed"
 
 .PHONY: clean
