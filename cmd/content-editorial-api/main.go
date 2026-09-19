@@ -41,7 +41,24 @@ type config struct {
 	admissionStaleness time.Duration
 	maxBodyBytes       int64
 	shutdownGrace      time.Duration
+	localPrincipal     bool
+	localPrincipalKey  []byte
+	localPlacement     string
+	localCoverAssets   []string
 }
+
+// localPrincipalEnabled is the exact and only spelling that turns the local
+// development principal source on. It is compared literally: "1", "true",
+// "yes" and "ENABLED" all leave it off, so no truthy-parsing habit from
+// another system can switch it on by accident.
+const localPrincipalEnabled = "enabled"
+
+// deployedRuntimeMarkers are set by the Lambda runtime. This deployable is an
+// HTTP server and does not run there today, so this check is a cheap tripwire
+// rather than the fence: the fence is that the feature is off unless it is
+// explicitly named, and that it cannot start without a key no deployed
+// configuration carries.
+var deployedRuntimeMarkers = []string{"AWS_LAMBDA_FUNCTION_NAME", "AWS_EXECUTION_ENV", "AWS_LAMBDA_RUNTIME_API"}
 
 // loadConfig reads the environment. Every value is named, and a missing
 // security-relevant value is a startup failure rather than a permissive default:
@@ -54,6 +71,7 @@ func loadConfig() (config, error) {
 		admissionStaleness: envDuration("TENANT_ADMISSION_MAX_STALENESS", 60*time.Second),
 		maxBodyBytes:       int64(envInt("CONTENT_API_MAX_BODY_BYTES", int(inbound.DefaultMaxBodyBytes))),
 		shutdownGrace:      envDuration("CONTENT_API_SHUTDOWN_GRACE", 10*time.Second),
+		localPlacement:     os.Getenv("CONTENT_API_LOCAL_PLACEMENT"),
 	}
 	if cfg.admissionEndpoint == "" {
 		return config{}, errors.New("TENANT_ADMISSION_ENDPOINT is required: there is no local fallback for tenant admission")
@@ -61,6 +79,44 @@ func loadConfig() (config, error) {
 	// An admission decision may be reused for minutes, never for a session.
 	if cfg.admissionStaleness <= 0 || cfg.admissionStaleness > 5*time.Minute {
 		return config{}, errors.New("TENANT_ADMISSION_MAX_STALENESS must be positive and at most 5m")
+	}
+
+	// The local development principal source. With the variable unset this
+	// whole block is skipped and the composition is what it was: no verifier,
+	// and every request refused. Enabling it is a deliberate act that fails
+	// loudly rather than a default that fails open.
+	principalRequested := os.Getenv("CONTENT_API_LOCAL_PRINCIPAL") != ""
+	coversRequested := os.Getenv("CONTENT_API_LOCAL_COVER_ASSETS") != ""
+
+	// One guard for every development-only mechanism: none of them may run in a
+	// deployed runtime, and asking for one there is a startup failure rather
+	// than a warning somebody scrolls past.
+	if principalRequested || coversRequested {
+		for _, marker := range deployedRuntimeMarkers {
+			if os.Getenv(marker) != "" {
+				return config{}, errors.New("a development-only source is enabled in a deployed runtime: ADR-0006's authorizer and the Media context are the only sources there")
+			}
+		}
+	}
+
+	if principalRequested {
+		if raw := os.Getenv("CONTENT_API_LOCAL_PRINCIPAL"); raw != localPrincipalEnabled {
+			return config{}, errors.New("CONTENT_API_LOCAL_PRINCIPAL is set to something other than \"enabled\": it is refused rather than guessed at")
+		}
+		key, err := inbound.ParseLocalTokenKey(os.Getenv("CONTENT_API_LOCAL_PRINCIPAL_KEY"))
+		if err != nil {
+			return config{}, errors.New("CONTENT_API_LOCAL_PRINCIPAL_KEY must be at least 32 hex-encoded bytes when the local principal source is enabled")
+		}
+		cfg.localPrincipal, cfg.localPrincipalKey = true, key
+	}
+
+	// The development cover-asset allowlist. Media and Documents is WP-7A.4, so
+	// without this nothing validates a cover and approval is unreachable.
+	if coversRequested {
+		cfg.localCoverAssets = outbound.ParseDevelopmentCoverAssets(os.Getenv("CONTENT_API_LOCAL_COVER_ASSETS"))
+		if len(cfg.localCoverAssets) == 0 {
+			return config{}, errors.New("CONTENT_API_LOCAL_COVER_ASSETS is set but names no cover asset")
+		}
 	}
 	return cfg, nil
 }
@@ -75,7 +131,20 @@ func run(log *slog.Logger) error {
 	// one this work package owns; the table-backed implementation arrives with
 	// its own IaC, execution role and access-pattern fixtures.
 	articles := outbound.NewMemoryArticleRepository()
-	media := outbound.NewStaticMediaGateway()
+
+	// The cover-asset port. Media and Documents does not exist yet, so the
+	// default is the empty gateway that validates nothing and therefore refuses
+	// every approval; development may name an allowlist instead.
+	var media application.MediaGateway = outbound.NewStaticMediaGateway()
+	if len(cfg.localCoverAssets) > 0 {
+		development, err := outbound.NewDevelopmentMediaGateway(cfg.localCoverAssets...)
+		if err != nil {
+			return err
+		}
+		media = development
+		log.Warn("content-editorial-api: development cover assets are validated without Media; this is not the Media and Documents context",
+			slog.Any("coverAssets", development.CoverAssets()))
+	}
 
 	admission, err := outbound.NewHTTPAdmission(cfg.admissionEndpoint, cfg.admissionTimeout)
 	if err != nil {
@@ -96,9 +165,26 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	// The routes are wrapped only when the local development principal source
+	// is enabled. Unwrapped, the handler finds no principal and refuses every
+	// request, which is the production-shaped behaviour until ADR-0006's
+	// authorizer adapter exists.
+	var routes http.Handler = handler.Routes()
+	if cfg.localPrincipal {
+		verifier, err := inbound.NewLocalTokenVerifier(cfg.localPrincipalKey, sk.SystemClock{}, inbound.LocalTokenOptions{
+			Placement: cfg.localPlacement,
+			Logger:    log,
+		})
+		if err != nil {
+			return err
+		}
+		routes = verifier.Middleware(routes)
+		log.Warn("content-editorial-api: the local development principal source is enabled; this is not an authorizer and must never serve a tenant")
+	}
+
 	server := &http.Server{
 		Addr:              cfg.addr,
-		Handler:           handler.Routes(),
+		Handler:           routes,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

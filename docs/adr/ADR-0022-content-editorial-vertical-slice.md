@@ -56,6 +56,39 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
    gains them when Acquisition exists and a raw item becomes an article
    (WP-4.x). Publishing the fact with those fields empty would assert
    provenance the context does not have, so it is not published at all.
+
+   *Amended 2026-09-19:* two further corrections to this clause, found while
+   checking it. The paragraph above headed "EVT-CNT-001 cannot be emitted yet"
+   was true when written and is not true now:
+   [ADR-0026](ADR-0026-pipeline-seams.md) clause 1 gave `Article` an `Origin`
+   holding the raw item and the source policy it was collected under, and
+   `adapters/outbound/integration.go` renders EVT-CNT-001 through
+   `normalizedFact` for an article that carries one — its own comment reads
+   "is now emittable". An article a person typed has no origin and still
+   publishes no EVT-CNT-001, which is the original reasoning surviving rather
+   than being overturned. Consequently the 2026-09-13 amendment's count is also
+   stale: six of the nine events become EVT-CNT-002, `ArticleDrafted` becomes
+   EVT-CNT-001 when the article has an origin, and two — revision and
+   enrichment proposal — never leave the context.
+
+   *Amended 2026-09-19:* the first paragraph's closing claim — that EVT-CNT-001
+   and EVT-CNT-002 "remain the only facts this context publishes to other
+   contexts" — is no longer true.
+   [ADR-0031](ADR-0031-general-purpose-news-and-tenant-persona.md) allocates a
+   third Content integration fact, EVT-CNT-003 `editorial.remit.activated.v1`,
+   the fact that a tenant's editorial remit has been activated. A
+   general-purpose news platform needs it because news scope is differentiated
+   per tenant rather than fixed by the product, so the remit in force is a fact
+   other contexts must be told about rather than infer. The facts this context
+   publishes to other contexts are EVT-CNT-001, EVT-CNT-002 and EVT-CNT-003.
+   The clause's rule is what survives the correction and is unchanged: a
+   `content.article.*` event is the aggregate's own fact and is never exported,
+   and a fact leaves this context only by being in the catalogue. EVT-CNT-003's
+   payload, its consumers and the transaction that emits it are ADR-0031's to
+   state and section 7 of
+   [Domain and integration architecture](../aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md)
+   to record; ADR-0031 is Proposed, and this amendment is no evidence that it
+   was accepted.
 3. **Routes are `/v1/tenants/{tenantId}/articles/...`**, matching the canonical
    `/v1/...` rule in [Naming and guardrails](../NAMING_AND_GUARDRAILS.md) and
    the shape the Media architecture already uses. The tenant in the path is a
@@ -115,6 +148,14 @@ the Node.js/MongoDB platform remains the sole authority for every binding.
 - **The composition root verifies no token.** It wires no authorizer, so as
   composed it refuses every request. That is the safe direction, but it means
   the deployable is not runnable end to end.
+
+  *Amended 2026-09-19:* measured — the deployable answered `401
+  unauthenticated` on all eleven routes and no request reached Tenant
+  Management. [ADR-0029](ADR-0029-local-development-principal-source.md) adds a
+  development-only principal source that is off unless named exactly, so the
+  slice can be exercised end to end on a clean clone. The default composition
+  is unchanged and still refuses every request; the production authorizer
+  remains ADR-0006's WP-2.5 work.
 - The repository is in-memory. There is no DynamoDB adapter, so nothing
   persists, and the transactional outbox is proven only against a map.
 - Two `ContentHash` types exist, one in the kernel (`sha256:<64 hex>`) and one

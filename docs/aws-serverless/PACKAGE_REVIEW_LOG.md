@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-14
+Last reviewed: 2026-09-19
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -1610,3 +1610,153 @@ by `test_a_named_exception_is_honoured` and
 exemption by `test_a_gitignored_build_output_does_not_block_the_write` and
 `test_an_untracked_ignored_path_is_exempt`. The documents were written from the
 tests rather than from memory of the code.
+
+## 2026-09-19 — The editorial deployable could not serve a request
+
+Inputs: `cmd/content-editorial-api` at `db44c0e`; ADR-0022's accepted risk "the
+composition root verifies no token"; ADR-0006 clauses 3, 5 and 7; a local run of
+the deployable against a stub Tenant Management responder implementing
+`contracts/tenant-admission.v1.json`.
+
+### Findings
+
+The risk ADR-0022 recorded was measured rather than reasoned about. Built and
+run locally, the deployable started, listened, and shut down cleanly on
+`SIGTERM`, and answered `401 unauthenticated` to all eleven routes under
+`/v1/tenants/{tenantId}/articles` — for every credential shape a client could
+present. The stub admission responder logged no request from the API at all, so
+nothing below the handler was reachable: not admission, not a use case, not the
+aggregate. `inbound.WithVerifiedPrincipal` is the only way to establish a
+principal, and it had no caller outside its own test.
+
+A second finding came out of the same run and is **not** fixed here. Approval is
+unreachable in the shipped wiring for an unrelated reason: `NewStaticMediaGateway()`
+starts with no validated cover asset, `Validate` has no production caller, and
+there is no Media context, so `approve` answers `422 cover_asset_required`
+always. The editorial lifecycle therefore dead-ends at `UNDER_REVIEW`. That is
+ADR-0022 decision 4 working as recorded — the port exists before Media does —
+but it means the lifecycle cannot complete until WP-7A.4.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | ADR-0029 records a third, development-only credential class | Off unless `CONTENT_API_LOCAL_PRINCIPAL` equals the literal `enabled`; enabling it without at least 32 hex-encoded key bytes, or in a Lambda runtime, is a startup failure |
+| AC-2 | `internal/content/adapters/inbound/localtoken.go` verifies it | HMAC-SHA256, one fixed algorithm, a domain separator, signature checked before the payload is parsed, `hmac.Equal` for the comparison, standard library only |
+| AC-3 | The payload is closed and carries no authority | Subject and session only; a tenant, grant, membership or placement claim is a refused credential rather than an ignored field. Placement comes from the runtime |
+| AC-4 | The lifetime bound is on issue, not on use | `expiry - issued` above fifteen minutes is refused, so a credential minted to live a year is refused while still fresh rather than accepted for its last fifteen minutes |
+| AC-5 | Every failure produces the one existing refusal | Absent, malformed, unsigned, wrongly signed, expired and over-claiming credentials all reach the handler with no principal and get `401 unauthenticated`; the caller never learns which check refused it |
+| AC-6 | ADR-0022's risk bullet amended, BOM FN-API-16 amended | The standing FN-API-16 clause and its execution role are unchanged; no new BOM identifier allocated and no SEC-nn control claimed |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-51 | ADR-0006's Lambda authorizer adapter | Needs the cloud tier of G0 — an authorizer template, a Cognito client, a credential — which is locked until the owner records G0 as Approved |
+| N-52 | Sender-constrained binding for the local credential | ADR-0006 clause 5 retains the binding and this deviates from it; there is nothing local to bind to. Recorded as a deviation in ADR-0029 rather than silently adopted |
+| N-53 | An amendment to ADR-0006 clause 3's "two token classes, and only two" | ADR-0006 is `Proposed` and owned by the architecture owner; ADR-0029 names the deviation and G0 decides whether clause 3 is amended or ADR-0029 rejected |
+| N-54 | The unreachable approval path | A separate finding, above; it is WP-7A.4's Media read path, not this change's scope |
+| N-55 | A compilation-level fence for the local source | The only tag in use is `lambda.norpc`, which `make build-arm64` passes and a plain `go build` does not, so the untagged developer build would be the permissive one. An honest configuration fence beats a fail-open one presented as stronger |
+
+### Verification performed
+
+`make verify` passes, including `make test-tenant-isolation`. Each of the seven
+guarantees this change adds was proved by breaking it in the source and
+confirming the suite fails: the signature check, the expiry check, the
+issued-lifetime bound, the closed payload, the trailing-document check, the
+exact-spelling comparison in `loadConfig` and the key-length floor. All seven
+were caught. `python3 scripts/verify_artifacts.py` passes and the manifest was
+regenerated **last**.
+
+## 2026-09-19 — The one route a principal did not make reachable
+
+Inputs: the local run recorded in the previous entry; ADR-0022 decision 4 (the
+Media port exists before Media does); ADR-0029 decisions 1-7;
+`internal/content/adapters/outbound/memory.go`.
+
+### Findings
+
+Establishing a verified principal made ten of the eleven editorial routes
+reachable and left one that still could not be exercised at all. Approval binds
+a validated cover asset; `StaticMediaGateway` starts with an empty per-scope
+map, its `Validate` method has no caller outside a test, and there is no Media
+and Documents context — so `approve` answers `422 cover_asset_required` for
+every article, and the lifecycle dead-ends at `UNDER_REVIEW`. This was finding
+N-54 in the previous entry, carried forward and now closed for development.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | `DevelopmentMediaGateway` stands in for Media | Answers for an allowlist of `mca_` correlations named at startup, each parsed through the domain's grammar so a malformed one fails startup rather than never matching |
+| AC-2 | The port's contract is unchanged | An unusable scope is still `ErrUnscoped`, so the scope argument stays load-bearing and the real WP-7A.4 adapter drops in without any caller changing |
+| AC-3 | ADR-0029 amended rather than a second record opened | Decision 8, the per-tenant deviation as an accepted risk, the enforcement tests, and the rejected alternative of calling `Validate` from the composition root |
+| AC-4 | One deployed-runtime guard now covers every development-only mechanism | Previously only the principal source checked the Lambda markers; the cover allowlist is fenced by the same check |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-56 | A per-tenant development cover gateway | It would be inventing the per-tenant fact only Media holds. The stand-in answers the same for every tenant and ADR-0029 records that as its honest difference |
+| N-57 | The Media and Documents read path | WP-7A.4 and ADR-0017; unchanged by this |
+
+### Verification performed
+
+`make verify` passes. The three guarantees were proved by breaking each in the
+source and confirming the suite fails: the scope check in the gateway, the
+allowlist lookup, and the deployed-runtime guard. All three were caught.
+`python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
+**last**.
+
+## 2026-09-19 — General-purpose news positioning, the tenant persona, and the CPO extraction
+
+Inputs: the owner's decision that the platform is general-purpose news with
+tenant-differentiated scope; three competing persona designs, each judged
+against the context-design skill's failure modes; a functional analysis and
+architecture audit of the whole repository.
+
+### Findings
+
+The news core is already domain-neutral. `internal/content`, `acquisition`,
+`dedup`, `newsletter`, `workflowops`, `catalog` and `tenantmanagement` contain
+no electric, vehicle or charging term; `Article` is headline, body and locale.
+The EV-ness of the platform lives in the product name, the documents, and one
+genuinely vertical context.
+
+The deeper finding is that the codebase has no concept of subject matter at
+all. `SourceType` is provenance — official, aggregator, community — not
+subject; dedup works on fingerprints; Content holds article, variant and
+origin. There is no `Topic`, `Tag`, `Category` or `Section` type anywhere in
+`internal/content/domain`. The platform is domain-neutral because it never had
+to name what a publication is about, so today a tenant's news scope is an
+emergent side effect of which `SourcePolicy` rows it enabled. That is the gap
+the persona fills, and it is why the pivot is additive rather than a rewrite.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | ADR-0031 records the positioning and the persona | `TenantPersona` is the first-class published name and owns nothing — a read-model projection. `EditorialRemit` (TenantScope) and `RemitTemplate` (PlatformScope) are the owned aggregates and they live in Content and editorial; no new bounded context, so ADR-0002's register stays closed |
+| AC-2 | The entitlement collision is closed by prohibition | `sk.AdmissionDecision` gains no `RemitVersion` — the one place two competing tenant-shape concepts would collide, in the kernel, on every context's admission path. The remit carries no allowance and no number that is a limit |
+| AC-3 | Templates are copied, never bound | The deliberate inversion of `Subscription`: a subscription binds an exact version because the platform is accountable to a source operator for lawfulness; a template carries no such accountability, and a live binding would hand the platform a lever over a tenant's editorial line |
+| AC-4 | ADR-0032 plans the CPO and EPDK extraction | The seam is clean — zero production importers, no `cmd` wiring, no persistence adapter. Phases carry exit evidence, and the decisions that are the owner's are listed as open rather than taken |
+| AC-5 | ADR-0022 clause 2 and ADR-0002 amended in the same change | EVT-CNT-003 makes three Content integration facts, so clause 2's "only facts" claim was corrected rather than left false |
+| AC-6 | Two stale claims in ADR-0022 corrected while checking it | Its "EVT-CNT-001 cannot be emitted yet" paragraph was overtaken by ADR-0026, which gave `Article` an `Origin`; `integration.go` now renders the fact through `normalizedFact` and its own comment reads "is now emittable". The 2026-09-13 event count was stale for the same reason |
+| AC-7 | A verified README contradiction fixed | It said the ADR-0021 exception covered "the shared kernel and repository tools only" while `docs/gates/G0.md` grants eight contexts and a deployable, and the tree matches G0.md. The README now agrees with the governing record without widening the exception |
+| AC-8 | A pre-existing splice in README removed | A sentence broken mid-clause with a duplicated fragment after it, reported by the architecture audit; the sentence is rejoined |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-58 | Any code for `EditorialRemit` or `RemitTemplate` | ADR-0031 is `Proposed`. Code follows an accepted record, not a proposed one |
+| N-59 | The module path and repository rename | Explicitly out of scope by the owner's decision: both stay as opaque identifiers |
+| N-60 | The 60 findings of the architecture audit | Only the three touching files this change already edits were fixed. The rest are their own work |
+| N-61 | `DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` section 4's superseded pipeline states | Reported by the audit and by this change's author; ADR-0027 superseded the model and the section was never updated. Out of scope here |
+| N-62a | The ADR-0030 collision | Recorded rather than hidden: this change first allocated ADR-0030 and ADR-0031 from `origin/main` at `35dbcb2`. While it was open, #23 merged and took ADR-0030 for the environment promotion and branch model. This is roadmap risk R-25 — two branches claiming one identifier — and it happened because `git fetch` had been aborting on a malformed local ref, so `origin/main` was stale here. The records were renumbered to ADR-0031 and ADR-0032 before merge; no allocated identifier was reused and main's ADR-0030 is untouched |
+| N-62 | An ADR for the CPO intelligence context itself | It remains the only coded context with no decision record of its own. ADR-0032 plans its extraction; it does not retrospectively record its design |
+
+### Verification performed
+
+`make verify` passes. Every authored file was independently fact-checked
+against the repository: structural ADR rules, every local link resolved from
+its own directory, `repocheck`'s line rules, and every cited identifier
+grepped. Eleven false or half-right claims were found and corrected before
+commit, including a work-package identifier in the ADR index that named a real
+but wrong package — `internal/cpointelligence` implements the cloud-free parts
+of WP-3.1 and WP-3.2, not WP-7.4. `python3 scripts/verify_artifacts.py` passes
+and the manifest was regenerated **last**.
