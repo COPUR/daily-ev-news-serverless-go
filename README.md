@@ -79,6 +79,17 @@ python3 scripts/verify_artifacts.py --write-manifest
 python3 scripts/verify_artifacts.py
 ```
 
+`--write-manifest` writes only when there are no errors, so it cannot pin
+something the same run would refuse. A file that is not text — a compiled
+executable, or a payload behind a text header — stops the regeneration rather
+than being recorded as expected content. The remedy is to delete the file, not
+to re-run the flag, which refuses with it; if the content genuinely belongs,
+its path goes in `CONTENT_EXCEPTIONS` in the script, which is a reviewed
+change and is never available to a compiled executable. A build output that
+`git check-ignore` matches and git does not already track is exempt and does
+not trip this, so a stray `./archcheck` or anything under `build/` is left
+alone.
+
 The verifier also enforces the pre-G0 boundary in two tiers. Code (Go
 sources, `go.mod`, Makefile, `internal/`, `tools/`, `test/`, `cmd/`) is
 permitted only under the owner's recorded implementation exception in

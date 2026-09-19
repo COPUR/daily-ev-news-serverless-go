@@ -1565,3 +1565,48 @@ against the required-section list and the index, and `go run ./tools/tracecheck`
 reports 131 findings over 20 identifiers, unchanged — the ADR cites P-27, P-32,
 NFR-DEP-001, NFR-DEP-002, NFR-DEP-005, NFR-SEC-010 and NFR-OBS-008, each
 confirmed present in its register before being cited.
+
+## 2026-09-19 — Closing N-50: the remedy where an agent reads first
+
+`scripts/verify_artifacts.py` has refused non-text content since N-40 and
+exempted what git would refuse to commit since N-49. Neither change reached the
+two documents that instruct the step it refuses on. `AGENTS.md` step 7 said
+"Run `python3 scripts/verify_artifacts.py --write-manifest` last" and nothing
+more; `README.md` gave the two commands and nothing more. The
+change-governance skill carried the refusal and its remedy, and named
+`AGENTS.md` as authoritative over itself — so the repository's own precedence
+order had the explanation in the file that defers and not in the files
+deferred to.
+
+That mattered concretely. Before N-49 a stray `./archcheck` blocked
+`--write-manifest`, and the only instruction an agent had said to run the
+command that was refusing. After N-49 that particular case is exempt, but a
+non-text file git would commit still stops the regeneration, and the remedy was
+still unwritten where it is read first.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AG-1 | `AGENTS.md` step 7 carries the refusal and the remedy | `--write-manifest` writes only when there are no errors, so refused content stops the regeneration instead of being pinned; delete the file rather than re-running the flag, which refuses with it |
+| AG-2 | Both documents name the escape hatch and its limit | If the content genuinely belongs, its path goes in `CONTENT_EXCEPTIONS` — a reviewed change to the script, never available to a compiled executable, which the magic-byte branch refuses before the list is consulted |
+| AG-3 | Both state the N-49 exemption, so the common case is not mistaken for the refusal | A build output `git check-ignore` matches and git does not already track is exempt: a stray `./archcheck` or anything under `build/` is left alone |
+| AG-4 | The skill stops claiming the two lack it | Its boundary paragraph pointed at N-50 by name. It now says the two carry the same remedy and that it restates them, which is the precedence the skill's own preamble declares |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-51 | `README.md`'s CI-workflow paragraph is garbled | Introduced by `28f45cf` ("ci: make diagram provenance checks portable"): a sentence breaks mid-clause at "Pull requests cannot change rendered SVGs until the architecture owner" and the next line resumes "action, and no AWS credentials or deployment permissions. Its portable diagram gate…", repeating most of a paragraph already above it. It is a bad edit rather than a wrong statement, and it is about the diagram gate rather than the manifest, so it is not this change's subject. Recorded rather than folded in, because one pull request is one reviewable change |
+| N-47 | Reconciling the two text implementations | Unchanged: they agree on the git-ignore exemption and both carry an empty exception list; the machine-local paths remain a genuine difference |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes, `test-scripts`
+reporting 25 tests, and the manifest was regenerated **last**. No behaviour
+changes here: every statement added to `AGENTS.md` and `README.md` is asserted
+by an existing test in `scripts/test_verify_artifacts.py` — the write gate by
+`test_an_error_leaves_the_manifest_untouched`, the exception list and its limit
+by `test_a_named_exception_is_honoured` and
+`test_an_exception_never_admits_a_compiled_executable`, and the git-ignore
+exemption by `test_a_gitignored_build_output_does_not_block_the_write` and
+`test_an_untracked_ignored_path_is_exempt`. The documents were written from the
+tests rather than from memory of the code.
