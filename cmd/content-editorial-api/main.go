@@ -44,6 +44,7 @@ type config struct {
 	localPrincipal     bool
 	localPrincipalKey  []byte
 	localPlacement     string
+	localCoverAssets   []string
 }
 
 // localPrincipalEnabled is the exact and only spelling that turns the local
@@ -84,20 +85,38 @@ func loadConfig() (config, error) {
 	// whole block is skipped and the composition is what it was: no verifier,
 	// and every request refused. Enabling it is a deliberate act that fails
 	// loudly rather than a default that fails open.
-	if raw := os.Getenv("CONTENT_API_LOCAL_PRINCIPAL"); raw != "" {
-		if raw != localPrincipalEnabled {
-			return config{}, errors.New("CONTENT_API_LOCAL_PRINCIPAL is set to something other than \"enabled\": it is refused rather than guessed at")
-		}
+	principalRequested := os.Getenv("CONTENT_API_LOCAL_PRINCIPAL") != ""
+	coversRequested := os.Getenv("CONTENT_API_LOCAL_COVER_ASSETS") != ""
+
+	// One guard for every development-only mechanism: none of them may run in a
+	// deployed runtime, and asking for one there is a startup failure rather
+	// than a warning somebody scrolls past.
+	if principalRequested || coversRequested {
 		for _, marker := range deployedRuntimeMarkers {
 			if os.Getenv(marker) != "" {
-				return config{}, errors.New("the local development principal source is enabled in a deployed runtime: ADR-0006's authorizer is the only principal source there")
+				return config{}, errors.New("a development-only source is enabled in a deployed runtime: ADR-0006's authorizer and the Media context are the only sources there")
 			}
+		}
+	}
+
+	if principalRequested {
+		if raw := os.Getenv("CONTENT_API_LOCAL_PRINCIPAL"); raw != localPrincipalEnabled {
+			return config{}, errors.New("CONTENT_API_LOCAL_PRINCIPAL is set to something other than \"enabled\": it is refused rather than guessed at")
 		}
 		key, err := inbound.ParseLocalTokenKey(os.Getenv("CONTENT_API_LOCAL_PRINCIPAL_KEY"))
 		if err != nil {
 			return config{}, errors.New("CONTENT_API_LOCAL_PRINCIPAL_KEY must be at least 32 hex-encoded bytes when the local principal source is enabled")
 		}
 		cfg.localPrincipal, cfg.localPrincipalKey = true, key
+	}
+
+	// The development cover-asset allowlist. Media and Documents is WP-7A.4, so
+	// without this nothing validates a cover and approval is unreachable.
+	if coversRequested {
+		cfg.localCoverAssets = outbound.ParseDevelopmentCoverAssets(os.Getenv("CONTENT_API_LOCAL_COVER_ASSETS"))
+		if len(cfg.localCoverAssets) == 0 {
+			return config{}, errors.New("CONTENT_API_LOCAL_COVER_ASSETS is set but names no cover asset")
+		}
 	}
 	return cfg, nil
 }
@@ -112,7 +131,20 @@ func run(log *slog.Logger) error {
 	// one this work package owns; the table-backed implementation arrives with
 	// its own IaC, execution role and access-pattern fixtures.
 	articles := outbound.NewMemoryArticleRepository()
-	media := outbound.NewStaticMediaGateway()
+
+	// The cover-asset port. Media and Documents does not exist yet, so the
+	// default is the empty gateway that validates nothing and therefore refuses
+	// every approval; development may name an allowlist instead.
+	var media application.MediaGateway = outbound.NewStaticMediaGateway()
+	if len(cfg.localCoverAssets) > 0 {
+		development, err := outbound.NewDevelopmentMediaGateway(cfg.localCoverAssets...)
+		if err != nil {
+			return err
+		}
+		media = development
+		log.Warn("content-editorial-api: development cover assets are validated without Media; this is not the Media and Documents context",
+			slog.Any("coverAssets", development.CoverAssets()))
+	}
 
 	admission, err := outbound.NewHTTPAdmission(cfg.admissionEndpoint, cfg.admissionTimeout)
 	if err != nil {

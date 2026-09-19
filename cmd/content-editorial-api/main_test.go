@@ -123,3 +123,57 @@ func TestLoadConfigStillRequiresAdmissionWhenTheLocalPrincipalSourceIsOn(t *test
 		t.Fatal("the deployable started with a local principal source and no admission endpoint")
 	}
 }
+
+// The development cover-asset allowlist. Media and Documents does not exist, so
+// without this nothing validates a cover and approval is unreachable; with it,
+// only what the operator names is validated.
+
+func TestLoadConfigLeavesTheCoverAssetAllowlistEmptyByDefault(t *testing.T) {
+	withAdmission(t)
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if len(cfg.localCoverAssets) != 0 {
+		t.Fatalf("cover assets = %q, want none", cfg.localCoverAssets)
+	}
+}
+
+func TestLoadConfigReadsTheCoverAssetAllowlist(t *testing.T) {
+	withAdmission(t)
+	t.Setenv("CONTENT_API_LOCAL_COVER_ASSETS", " mca_7k3b8vn5htgpr61z2m9q4x , mca_9m9q4x7k3b8vn5htgpr61z ")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if len(cfg.localCoverAssets) != 2 {
+		t.Fatalf("cover assets = %q, want two", cfg.localCoverAssets)
+	}
+}
+
+func TestLoadConfigRefusesACoverAssetAllowlistThatNamesNothing(t *testing.T) {
+	withAdmission(t)
+	t.Setenv("CONTENT_API_LOCAL_COVER_ASSETS", " , , ")
+
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("an allowlist naming no cover asset was accepted")
+	}
+}
+
+// The deployed-runtime guard covers every development-only mechanism, not just
+// the principal source.
+func TestLoadConfigRefusesTheCoverAssetAllowlistInADeployedRuntime(t *testing.T) {
+	for _, marker := range deployedRuntimeMarkers {
+		t.Run(marker, func(t *testing.T) {
+			withAdmission(t)
+			t.Setenv("CONTENT_API_LOCAL_COVER_ASSETS", "mca_7k3b8vn5htgpr61z2m9q4x")
+			t.Setenv(marker, "content-editorial-api")
+
+			if _, err := loadConfig(); err == nil {
+				t.Fatalf("the cover-asset allowlist was accepted with %s set", marker)
+			}
+		})
+	}
+}
