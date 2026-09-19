@@ -79,6 +79,24 @@ environment**, and nothing else.
    existing `401 unauthenticated` refusal, so a caller never learns which check
    refused it.
 
+8. **A development cover-asset allowlist, for the same reason.** *Amended
+   2026-09-19:* establishing a principal made ten of the eleven routes
+   reachable and left one that still could not be exercised. Approving an
+   article binds a validated cover asset, Content asks the `MediaGateway` port
+   (ADR-0022 decision 4), and Media and Documents is WP-7A.4 — so
+   `StaticMediaGateway` starts empty, its `Validate` method has no production
+   caller, and `approve` answers `422 cover_asset_required` always. The
+   editorial lifecycle dead-ends at `UNDER_REVIEW`.
+
+   `CONTENT_API_LOCAL_COVER_ASSETS` names the correlations a development
+   process treats as validated. Each is parsed through the domain's own
+   `mca_` grammar, so a malformed one is a startup failure rather than a
+   correlation that silently never matches, and an allowlist naming nothing is
+   refused rather than started. The same deployed-runtime guard covers it: one
+   check now fences every development-only mechanism, not just the principal
+   source. Unset, the composition is the empty gateway that validates nothing
+   and refuses every approval.
+
 What is explicitly left open: the production principal source. ADR-0006's
 Lambda authorizer adapter, its proof validation, its replay store and its
 `ActorContext` mapping are WP-2.5 work and are not begun here.
@@ -120,6 +138,16 @@ Lambda authorizer adapter, its proof validation, its replay store and its
   is today, because `NewTenantContext` only compares placement when both sides
   name one. Local use should set it to the value the local admission responder
   returns.
+- **The development cover gateway answers the same for every tenant**, and
+  that is its honest difference from Media. Media validates an asset a tenant
+  uploaded, so its answer is per-tenant; this stand-in cannot know that, so it
+  says so rather than pretending to a per-tenant fact. It still refuses an
+  unusable scope, so the port's contract is unchanged and the real adapter
+  drops in without any caller changing —
+  `TestTenantIsolationTheDevelopmentMediaGatewayStillRequiresAScope` holds that
+  line. A development process that enables it can approve an article with a
+  cover no tenant ever uploaded, which is exactly what it is for and exactly
+  why it may not run anywhere else.
 - The credential is not revocable within its fifteen minutes. Membership changes
   are still caught, because admission is consulted per request and its own
   staleness bound applies.
@@ -132,6 +160,7 @@ Lambda authorizer adapter, its proof validation, its replay store and its
 | Guard with a build tag rather than configuration | The only tag in use is `lambda.norpc`, which `make build-arm64` passes and a plain `go build` does not, so the untagged developer build would be the permissive one. A fail-open fence presented as the strongest one is worse than an honest configuration fence |
 | Reuse ADR-0006's bootstrap token shape | Clause 3 makes a bootstrap token on a business route a denial, and every route here is a business route; adopting the shape would claim conformance this does not have |
 | Accept a signed assertion from a trusted header | A header is caller-supplied data at some hop; `principals.go` exists precisely to keep that confused deputy out of the handler (P-07) |
+| Call `StaticMediaGateway.Validate` from the composition root | Would make a test-only seam a production entry point, and the composition root would be deciding what Media validated — a business fact it does not own |
 | Mint a key at startup when none is supplied | Every restart would silently become authoritative, and a process that starts open is the failure mode `loadConfig` was written to prevent |
 | Leave the gap and test through the handler only | Leaves the composition root — the one place a port and its implementation meet — permanently unexercised, and leaves ADR-0022's risk open indefinitely |
 
@@ -161,6 +190,13 @@ source; no new BOM identifier is allocated, and no SEC-nn control is claimed.
   `...AnExpiredLocalCredentialStopsWorkingMidSession`
   (`test/editorial/local_token_test.go`), prove decisions 1, 5, 6 and 7 and are
   counted by `make test-tenant-isolation`.
+- `TestDevelopmentMediaGatewayAnswersOnlyForItsAllowlist`,
+  `TestDevelopmentMediaGatewayRefusesAnUnusableWiring` and
+  `TestTenantIsolationTheDevelopmentMediaGatewayStillRequiresAScope`
+  (`internal/content/adapters/outbound/developmentmedia_test.go`), with
+  `TestLoadConfigRefusesACoverAssetAllowlistThatNamesNothing` and
+  `TestLoadConfigRefusesTheCoverAssetAllowlistInADeployedRuntime`
+  (`cmd/content-editorial-api/main_test.go`), prove decision 8.
 - `TestLocalTokenVerifierBoundsTheValidityWindow` proves decision 5's
   issued-lifetime reading specifically, including that a credential minted to
   live a year is refused while still fresh.
