@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-14
+Last reviewed: 2026-09-19
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -1610,6 +1610,61 @@ by `test_a_named_exception_is_honoured` and
 exemption by `test_a_gitignored_build_output_does_not_block_the_write` and
 `test_an_untracked_ignored_path_is_exempt`. The documents were written from the
 tests rather than from memory of the code.
+
+## 2026-09-19 — The editorial deployable could not serve a request
+
+Inputs: `cmd/content-editorial-api` at `db44c0e`; ADR-0022's accepted risk "the
+composition root verifies no token"; ADR-0006 clauses 3, 5 and 7; a local run of
+the deployable against a stub Tenant Management responder implementing
+`contracts/tenant-admission.v1.json`.
+
+### Findings
+
+The risk ADR-0022 recorded was measured rather than reasoned about. Built and
+run locally, the deployable started, listened, and shut down cleanly on
+`SIGTERM`, and answered `401 unauthenticated` to all eleven routes under
+`/v1/tenants/{tenantId}/articles` — for every credential shape a client could
+present. The stub admission responder logged no request from the API at all, so
+nothing below the handler was reachable: not admission, not a use case, not the
+aggregate. `inbound.WithVerifiedPrincipal` is the only way to establish a
+principal, and it had no caller outside its own test.
+
+A second finding came out of the same run and is **not** fixed here. Approval is
+unreachable in the shipped wiring for an unrelated reason: `NewStaticMediaGateway()`
+starts with no validated cover asset, `Validate` has no production caller, and
+there is no Media context, so `approve` answers `422 cover_asset_required`
+always. The editorial lifecycle therefore dead-ends at `UNDER_REVIEW`. That is
+ADR-0022 decision 4 working as recorded — the port exists before Media does —
+but it means the lifecycle cannot complete until WP-7A.4.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | ADR-0029 records a third, development-only credential class | Off unless `CONTENT_API_LOCAL_PRINCIPAL` equals the literal `enabled`; enabling it without at least 32 hex-encoded key bytes, or in a Lambda runtime, is a startup failure |
+| AC-2 | `internal/content/adapters/inbound/localtoken.go` verifies it | HMAC-SHA256, one fixed algorithm, a domain separator, signature checked before the payload is parsed, `hmac.Equal` for the comparison, standard library only |
+| AC-3 | The payload is closed and carries no authority | Subject and session only; a tenant, grant, membership or placement claim is a refused credential rather than an ignored field. Placement comes from the runtime |
+| AC-4 | The lifetime bound is on issue, not on use | `expiry - issued` above fifteen minutes is refused, so a credential minted to live a year is refused while still fresh rather than accepted for its last fifteen minutes |
+| AC-5 | Every failure produces the one existing refusal | Absent, malformed, unsigned, wrongly signed, expired and over-claiming credentials all reach the handler with no principal and get `401 unauthenticated`; the caller never learns which check refused it |
+| AC-6 | ADR-0022's risk bullet amended, BOM FN-API-16 amended | The standing FN-API-16 clause and its execution role are unchanged; no new BOM identifier allocated and no SEC-nn control claimed |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-51 | ADR-0006's Lambda authorizer adapter | Needs the cloud tier of G0 — an authorizer template, a Cognito client, a credential — which is locked until the owner records G0 as Approved |
+| N-52 | Sender-constrained binding for the local credential | ADR-0006 clause 5 retains the binding and this deviates from it; there is nothing local to bind to. Recorded as a deviation in ADR-0029 rather than silently adopted |
+| N-53 | An amendment to ADR-0006 clause 3's "two token classes, and only two" | ADR-0006 is `Proposed` and owned by the architecture owner; ADR-0029 names the deviation and G0 decides whether clause 3 is amended or ADR-0029 rejected |
+| N-54 | The unreachable approval path | A separate finding, above; it is WP-7A.4's Media read path, not this change's scope |
+| N-55 | A compilation-level fence for the local source | The only tag in use is `lambda.norpc`, which `make build-arm64` passes and a plain `go build` does not, so the untagged developer build would be the permissive one. An honest configuration fence beats a fail-open one presented as stronger |
+
+### Verification performed
+
+`make verify` passes, including `make test-tenant-isolation`. Each of the seven
+guarantees this change adds was proved by breaking it in the source and
+confirming the suite fails: the signature check, the expiry check, the
+issued-lifetime bound, the closed payload, the trailing-document check, the
+exact-spelling comparison in `loadConfig` and the key-length floor. All seven
+were caught. `python3 scripts/verify_artifacts.py` passes and the manifest was
+regenerated **last**.
 
 ## 2026-09-19 — Closing N-51: prose the consolidation broke, in two files rather than one
 
