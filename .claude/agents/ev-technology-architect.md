@@ -226,6 +226,7 @@ and a named runbook.
   content the verifier refuses stops the regeneration rather than being pinned
   by it. When a file that is not text stops it, delete the file — re-running the
   flag refuses again. If the content genuinely belongs, its path goes in
-  `CONTENT_EXCEPTIONS` in the script, which a reviewer sees and which never
-  admits a compiled executable. A build output `git check-ignore` matches and
+  the `exceptions` list of `tools/config/committed-content.json`, which a
+  reviewer sees, which `tools/repocheck` reads too, and which never admits a
+  compiled executable. A build output `git check-ignore` matches and
   git does not track is exempt.

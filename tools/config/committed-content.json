@@ -1,0 +1,48 @@
+{
+  "$comment": "What this repository will accept as committed content, read by tools/repocheck (Go) and scripts/verify_artifacts.py (Python) rather than described to either. It exists because those two implement the same byte test in two languages and could not call each other: the artifact-integrity workflow installs no Go toolchain, so the Python gate cannot shell out to repocheck, and repocheck must run with no Python assumption. N-47 named the two ways out of that -- one calls the other, or a third artefact both read -- and this is the third artefact. The pattern is already here: tools/archcheck and tools/repocheck both read dependency-inventory.json. Editing this file changes what both tools accept; neither carries a private copy of these bytes, and each fails loudly rather than falling back if this file is missing or malformed, so a silent divergence is not reachable. What is deliberately NOT here: scripts/verify_artifacts.py additionally skips .claude/worktrees/ and settings.local.json, which repocheck scans. That is not drift. The two answer different questions -- what the integrity manifest may pin, and what the working tree may hold -- and a per-machine file is legitimately outside the first and inside the second.",
+  "schemaVersion": 1,
+  "executableMagic": [
+    {
+      "hex": "cffaedfe",
+      "format": "Mach-O 64-bit, little-endian"
+    },
+    {
+      "hex": "cefaedfe",
+      "format": "Mach-O 32-bit, little-endian"
+    },
+    {
+      "hex": "feedfacf",
+      "format": "Mach-O 64-bit, big-endian"
+    },
+    {
+      "hex": "feedface",
+      "format": "Mach-O 32-bit, big-endian"
+    },
+    {
+      "hex": "cafebabe",
+      "format": "Mach-O universal binary"
+    },
+    {
+      "hex": "7f454c46",
+      "format": "ELF"
+    },
+    {
+      "hex": "0061736d",
+      "format": "WebAssembly, which GOOS=wasip1 and js emit"
+    },
+    {
+      "hex": "213c617263683e",
+      "format": "ar archive, which -buildmode=archive emits"
+    }
+  ],
+  "magicRationale": "The formats a Go toolchain can emit, and only those. Images, fonts and archives of content are deliberately absent: they are legitimate here, and flagging them would make this rule something a reviewer learns to skip. Every entry is at least four bytes, which is what keeps prose from matching: most begin with a byte no UTF-8 text can start with, but '!<arch>' does not, so length rather than the leading byte carries the guarantee.",
+  "portableExecutable": {
+    "dosSignatureHex": "4d5a",
+    "lfanewOffset": 60,
+    "lfanewLength": 4,
+    "signatureHex": "50450000",
+    "rationale": "A Windows PE is identified by following the DOS header's e_lfanew to the signature it names, never by the leading bytes alone: 'MZ' is the ISO 3166 code for Mozambique and the opening of one base64 blob in 4096, and a rule that refuses ordinary text is one that gets disabled. GOOS=windows go build emits e_lfanew = 0x80, past any header worth reading for every file in the tree, so the offset is followed into the file (N-48). e_lfanew is a uint32 a crafted file chooses, so it is widened before any arithmetic: computing offset+4 in uint32 wraps, and 0xffffffff once passed a length test and then sliced [4294967295:3]."
+  },
+  "exceptions": [],
+  "exceptionsRationale": "Files allowed to hold something other than text, each with a 'path' and the 'reason' a reviewer needs. It is empty, and that is the point: every tracked file here is valid UTF-8 with no NUL byte, diagrams included, because they are SVG. An entry is a change to this file that a reviewer sees, which is the right friction -- a binary file in this repository is a design question rather than a setting. A compiled executable is never exempt whatever is listed here: both tools refuse it before consulting this list. An entry admits content review cannot read; it does not admit a build output, which belongs in build/ or nowhere."
+}

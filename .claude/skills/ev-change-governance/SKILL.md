@@ -21,8 +21,10 @@ re-run `--write-manifest`, which refuses with it. A build output git would
 refuse to commit does not trip it: the walk exempts what `git check-ignore`
 matches and git does not already track, so a stray `./archcheck` or anything
 under `build/` is left alone. When the content genuinely belongs, its path goes
-in `CONTENT_EXCEPTIONS` in the script, which a reviewer sees and which never
-admits a compiled executable. `AGENTS.md` step 8 and `README.md` carry the same
+in the `exceptions` list of `tools/config/committed-content.json`, with its
+reason, which a reviewer sees and which never admits a compiled executable. That
+file is the one definition both this script and `tools/repocheck` read, so
+neither gate can drift from the other (N-47). `AGENTS.md` step 8 and `README.md` carry the same
 remedy; they are authoritative and this restates them. It also enforces two
 tiers from `docs/gates/G0.md`:
 

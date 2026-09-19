@@ -31,15 +31,6 @@ import (
 // This rule is about opacity, and base64 is not opaque so much as tedious; a
 // reviewer can see it and ask. Nothing here claims to stop obfuscation.
 
-// textExceptions names the files allowed to hold something other than text,
-// each with the reason a reviewer needs.
-//
-// It is empty, and that is the point: this repository has no binary content
-// today. Adding an entry is a code change a reviewer sees, which is the right
-// friction — a binary file here is a design question, in the same way an
-// unfamiliar directory is one for the layer-position rule.
-var textExceptions = map[string]bool{}
-
 // isText reports whether a file's contents are text.
 //
 // A NUL byte is the test that matters: no text format this repository uses
@@ -61,11 +52,15 @@ func isText(content []byte) bool {
 //
 // The handoff had a hole until N-48. looksExecutable is given the whole file
 // here, so it confirms a Windows PE by following e_lfanew wherever it points,
-// and deferred it to a rule that read only headerLength bytes and could not
-// confirm a PE whose e_lfanew exceeds 64 — which is every PE a Go toolchain
-// emits. Such a file was reported by neither rule. The compiled-binary rule now
-// follows the offset into the file, so what is deferred here is caught there.
-func FindNonTextFiles(root string, exceptions map[string]bool) ([]string, error) {
+// and deferred it to a rule that read only a header and could not confirm a PE
+// whose e_lfanew exceeds that — which is every PE a Go toolchain emits. Such a
+// file was reported by neither rule. The compiled-binary rule now follows the
+// offset into the file, so what is deferred here is caught there.
+//
+// Both the formats deferred and the exceptions honoured come from the shared
+// policy in tools/config/committed-content.json, which scripts/verify_artifacts.py
+// reads as well, so the two gates cannot disagree about either (N-47).
+func FindNonTextFiles(root string, policy contentPolicy) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -87,7 +82,7 @@ func FindNonTextFiles(root string, exceptions map[string]bool) ([]string, error)
 		if readErr != nil {
 			return nil
 		}
-		if isText(content) || looksExecutable(content) {
+		if isText(content) || looksExecutable(content, policy) {
 			return nil
 		}
 		rel, relErr := filepath.Rel(root, path)
@@ -95,7 +90,7 @@ func FindNonTextFiles(root string, exceptions map[string]bool) ([]string, error)
 			rel = path
 		}
 		rel = filepath.ToSlash(rel)
-		if exceptions[rel] {
+		if policy.Exceptions[rel] {
 			return nil
 		}
 		out = append(out, rel)
@@ -109,8 +104,8 @@ func FindNonTextFiles(root string, exceptions map[string]bool) ([]string, error)
 // Exemption is git's answer rather than a list of directory names, for the same
 // reason it is in the compiled-binary rule: whether a path is exempt is not a
 // question about its name.
-func CheckNoNonTextFiles(root string) ([]string, error) {
-	found, err := FindNonTextFiles(root, textExceptions)
+func CheckNoNonTextFiles(root string, policy contentPolicy) ([]string, error) {
+	found, err := FindNonTextFiles(root, policy)
 	if err != nil {
 		return nil, err
 	}
