@@ -1669,3 +1669,51 @@ in `API_CATALOGUE_BY_BOUNDED_CONTEXT.md` citing the same source document before
 diverging. The provenance one is worth noting for whoever writes N-52: a
 line-based `grep` finds it once, because the second copy is wrapped differently,
 so a rule built on lines would disagree with a rule built on sentences.
+
+## 2026-09-19 — N-51 in a third file, and the guardrail N-52 deferred
+
+Opening the pull request for the entry above meant reading `CONTRIBUTING.md`
+for its checklist. Its change workflow numbers 1, 2, 3, 4, 5, 4, 5, 6, 7, 8.
+The same commit, `65bdec3`, inserted a rewritten items 4–5 pair above the pair
+it replaced instead of over it, and both survived. So the count is three files,
+not two, and the scan recorded above did not find the third one.
+
+That matters more than the third repair does. The two duplicated openings share
+a seventy-four character prefix, half again the fifty the scan used, so it is
+not that the rule was too strict. They sit at lines 13 and 22 with the rest of
+item 4 and all of item 5 between them, and the scan compared *adjacent*
+sentences. Adjacency is what let it through, and the previous entry reported its
+six matches as if the scan had been exhaustive. It had not been.
+
+**The deferral of N-52 was reasoning about the wrong rule.** It argued that a
+guardrail needs a similarity threshold chosen before it is measured (P-04), and
+that the threshold is hard to set without firing on the legitimate repeated
+table headers. That is true of a prose-similarity rule. It is not true of the
+defect these three files actually share, which is not similar prose but a
+numbered list that uses one number twice. Numbering is structure, not a
+measurement: there is no threshold to write down, no legitimate case to tune
+around, and the check is exact.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AI-1 | `CONTRIBUTING.md`'s change workflow is one list, numbered 1 to 8 | The surviving items 4–5 are `65bdec3`'s rewritten pair, which is strictly more specific than the `47eff50` pair it replaced — it names the proposal directory, the no-SVG rule and `verify_proposed_plantuml.sh`, all of which the older wording lacks. Deleting the older pair loses no instruction |
+| AI-2 | `scripts/verify_artifacts.py` refuses a repeated number in an ordered list | `validate_markdown_ordered_lists` counts items per indent within one list. A blank line followed by unindented prose starts a new list, so a document may number as many lists as it likes; fenced blocks are skipped, because a numbered line in a code sample is a sample. It names the file and both line numbers |
+| AI-3 | The check is tested, and the tests were shown to bite | Ten cases in `scripts/test_verify_artifacts.py`, two of them the `AGENTS.md` and `CONTRIBUTING.md` garbling reduced to its shape. Five mutations of the validator — never recording a seen item, not skipping fences, never ending a list, ignoring indent, and reading every text file rather than Markdown — each kill at least one test. The harness now reports 35 |
+| AI-4 | The repository passes the new check as it stands | After AI-1, `verify_artifacts.py` reports nothing but the expected manifest mismatches. No existing document is grandfathered and no exception list was added |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-52 | A rule for merge-garbled *prose* | **Still open, and narrowed.** AI-2 closes the list-numbering half, which covers the `AGENTS.md` and `CONTRIBUTING.md` instances. It does not cover the `README.md` instance, which is a garbled paragraph with no list in it — there is no structure there to check, only similarity, and the P-04 threshold argument above stands unchanged for that half |
+| — | Re-running the prefix scan with a wider window | It would very likely find more, and each hit needs reading rather than counting. That is a survey, not this repair, and it belongs with whatever closes the rest of N-52 |
+| N-47 | Reconciling the two text implementations | Unchanged |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes, `test-scripts`
+reporting 35 tests, and the manifest was regenerated **last**. The repaired
+`CONTRIBUTING.md` text was reconstructed by reading `git blame` over the list
+and confirming which commit wrote each of the two pairs, so the pair that was
+kept is the one the consolidation intended to keep rather than the one that
+happened to come first.

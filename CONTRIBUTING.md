@@ -19,12 +19,6 @@ decision package; they do not authorize implementation or deployment.
    PlantUML source and regenerate matching SVG together; never hand-edit SVG.
 5. Run `scripts/verify_proposed_plantuml.sh`; run controlled render verification
    in the recorded renderer environment when it is available.
-4. Until pre-G0 WP-0.4 architecture-owner acceptance of the renderer ADR, do not
-   change `.puml` or rendered SVG paths; use a clearly labeled,
-   manually reviewed source-only text/Mermaid view when a new relationship is
-   essential. After the renderer ADR is accepted, change PlantUML source and
-   regenerate matching SVG together; never hand-edit SVG output.
-5. Run the controlled diagram verification in the recorded renderer environment.
 6. Regenerate `ARTIFACT_MANIFEST.sha256` after all intentional changes.
 7. Run `python3 scripts/verify_artifacts.py`, inspect the diff, and confirm the
    expected source/render policy result.
