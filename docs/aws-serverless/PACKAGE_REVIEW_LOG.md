@@ -1665,3 +1665,42 @@ issued-lifetime bound, the closed payload, the trailing-document check, the
 exact-spelling comparison in `loadConfig` and the key-length floor. All seven
 were caught. `python3 scripts/verify_artifacts.py` passes and the manifest was
 regenerated **last**.
+
+## 2026-09-19 — The one route a principal did not make reachable
+
+Inputs: the local run recorded in the previous entry; ADR-0022 decision 4 (the
+Media port exists before Media does); ADR-0029 decisions 1-7;
+`internal/content/adapters/outbound/memory.go`.
+
+### Findings
+
+Establishing a verified principal made ten of the eleven editorial routes
+reachable and left one that still could not be exercised at all. Approval binds
+a validated cover asset; `StaticMediaGateway` starts with an empty per-scope
+map, its `Validate` method has no caller outside a test, and there is no Media
+and Documents context — so `approve` answers `422 cover_asset_required` for
+every article, and the lifecycle dead-ends at `UNDER_REVIEW`. This was finding
+N-54 in the previous entry, carried forward and now closed for development.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AC-1 | `DevelopmentMediaGateway` stands in for Media | Answers for an allowlist of `mca_` correlations named at startup, each parsed through the domain's grammar so a malformed one fails startup rather than never matching |
+| AC-2 | The port's contract is unchanged | An unusable scope is still `ErrUnscoped`, so the scope argument stays load-bearing and the real WP-7A.4 adapter drops in without any caller changing |
+| AC-3 | ADR-0029 amended rather than a second record opened | Decision 8, the per-tenant deviation as an accepted risk, the enforcement tests, and the rejected alternative of calling `Validate` from the composition root |
+| AC-4 | One deployed-runtime guard now covers every development-only mechanism | Previously only the principal source checked the Lambda markers; the cover allowlist is fenced by the same check |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-56 | A per-tenant development cover gateway | It would be inventing the per-tenant fact only Media holds. The stand-in answers the same for every tenant and ADR-0029 records that as its honest difference |
+| N-57 | The Media and Documents read path | WP-7A.4 and ADR-0017; unchanged by this |
+
+### Verification performed
+
+`make verify` passes. The three guarantees were proved by breaking each in the
+source and confirming the suite fails: the scope check in the gateway, the
+allowlist lookup, and the deployed-runtime guard. All three were caught.
+`python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
+**last**.
+
