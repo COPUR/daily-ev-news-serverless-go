@@ -304,9 +304,11 @@ R-19.
   refuses to manifest content that is not text for the same reason `repocheck`
   refuses to commit it: at `08516fd` the manifest pinned all three compiled
   binaries then present and the check passed at 169 files, so it was asserting
-  they belonged rather than catching them. The two are the same byte test and
-  not the same rule — the script has neither `repocheck`'s `git check-ignore`
-  exemption nor its exception list, and refuses the PE `repocheck` misses.
+  they belonged rather than catching them. The two apply the same byte test and
+  now agree on scope: both exempt what git would refuse to commit, and both
+  carry a reviewed, empty exception list. They remain separate implementations
+  that can drift (N-47), and the script additionally skips `.claude/worktrees/`
+  and `settings.local.json`, which `.gitignore` does not name.
 
 **To be added by the package that introduces the pattern.** The analyzer now
 carries the `scope-parameter` rule, which fails any application-layer function
