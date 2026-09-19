@@ -1389,7 +1389,7 @@ contributor commits.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-49 | A git-ignore exemption for `scripts/verify_artifacts.py` | Unchanged by this: the script still walks the working tree rather than git, so a git-ignored `./archcheck` blocks `--write-manifest` until it is deleted. Adding one makes this script consult git, which is a new dependency for a check whose value is that it needs nothing |
+| N-49 | A git-ignore exemption for `scripts/verify_artifacts.py` | Unchanged by this: the script still walks the working tree rather than git, so a git-ignored `./archcheck` blocks `--write-manifest` until it is deleted. Adding one makes this script consult git, which is a new dependency for a check whose value is that it needs nothing. **Closed the next day — see the entry below, which answers that objection rather than overriding it.** |
 | N-50 | Amending `AGENTS.md` step 7 and `README.md` | Unchanged by this. Both still document `--write-manifest` with no mention of the refusal or its remedy |
 | — | A PE that begins with something other than `MZ` | A DOS header is how a PE is identified, and a file that does not carry one is not one this rule claims to find. Nothing here claims to stop deliberate obfuscation; the non-text rule is what catches opaque content whatever its leading bytes |
 
@@ -1402,3 +1402,64 @@ of `TestTheCompiledBinaryRuleConfirmsAGoEmittedPE`: a signature past the header
 is confirmed, the non-text rule still defers it, an offset the file does not
 reach is not a PE, a `0xffffffff` offset neither panics nor is confirmed, and
 prose beginning `MZ` is still left alone.
+
+## 2026-09-19 — Closing N-49: asking git what it would refuse to commit
+
+`scripts/verify_artifacts.py` walked the filesystem and never consulted git, so
+a build output at a path `.gitignore` names explicitly — `/archcheck`,
+`/covercheck`, `/repocheck`, `/tracecheck`, `build/`, `coverage.out` — was
+treated as repository content. Before N-40 it was silently **pinned**; after
+N-40 it was **refused**, and `--write-manifest` refused with it. That is the
+step `AGENTS.md` mandates after every artifact change, so a developer who ran
+`go build ./tools/archcheck` could not regenerate the manifest until they
+worked out which file to delete, with nothing saying so. `repocheck` has always
+taken the opposite position, and states it: building is not the offence,
+putting the result somewhere it would be committed is.
+
+N-49 was held back on the ground that consulting git is "a new dependency for a
+check whose value is that it needs nothing". That objection is answered rather
+than overridden. When git cannot answer — not installed, not a repository, an
+error, a non-zero exit that is not `check-ignore`'s "nothing matched" — nothing
+is exempt and the walk is exactly what it was. The script still runs with no
+git at all; git widens the exemption, and the check does not depend on it.
+`scripts/verify_svg_change_policy.py` already shells to git in the same CI job,
+and `subprocess` is standard library, so no module is added.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AD-1 | `git_refuses_to_commit` exempts untracked paths that `git check-ignore` matches | One `ls-files` and one `check-ignore --stdin`, both NUL-separated, for the whole walk. A stray `./archcheck` and anything under `.idea/`, `.cache/` or `*.log` is left alone instead of refused |
+| AD-2 | A tracked file is never exempt, whatever `.gitignore` says | `check-ignore` answers about ignore rules and not about tracking, so a committed file matching a pattern would otherwise be dropped from the manifest without a word — the defect the manifest exists to prevent. No tracked file matches a pattern today; the guard is there so that adding one cannot quietly un-manifest it |
+| AD-3 | `CONTENT_EXCEPTIONS`, empty, mirrors repocheck's `textExceptions` | A named file may hold something other than text, and an entry is a change to this script a reviewer sees. A compiled executable is never exempt: the magic-byte branch returns before the list is consulted, so an entry admits content review cannot read, not a build output |
+| AD-4 | The machine-local list stays | Asking git does not subsume it. Neither `.claude/worktrees/` nor `settings.local.json` is in `.gitignore`, so git would commit both; the two exemptions answer different questions. It is also the floor when git cannot answer |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-46 | A test harness for `scripts/verify_artifacts.py` | Still none, and this is now the **third** behaviour change to this script proved only by hand — N-40, N-48's sibling corrections, and this. The repeated-failure rule in `AGENTS.md` says to add a check rather than a reminder, and this is the reminder. What makes it its own change rather than a line here: `make verify`'s step list is documented in `AGENTS.md`, ADR-0012 and `INVARIANTS_AND_BOUNDARIES.md`, so adding a Python test step edits the gate and the records that describe it |
+| N-50 | Amending `AGENTS.md` step 7 and `README.md` | Unchanged. Both still document `--write-manifest` with no mention of the refusal. The skill's boundary section now also says a git-ignored build output does *not* trip it, which is one more thing those two do not say |
+| — | Reconciling the two implementations (N-47) | They now agree on the git-ignore exemption and both carry an empty exception list, so two of the three recorded disagreements are gone. They are still separate objects that can drift, and the machine-local paths remain a genuine difference |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**. Proved by five reproductions, since there is no
+harness to hold them (N-46):
+
+1. **Nothing committed was dropped.** On a clean tree `--write-manifest` still
+   writes 420 entries, and the file differs from its predecessor in exactly one
+   line: this script's own digest.
+2. **The N-49 case.** A gitignored ELF at `./archcheck` — `git check-ignore`
+   says ignored, `git status --porcelain` says nothing — now gives "artifact
+   verification passed: 420 files", `--write-manifest` writes 420 entries, and
+   `archcheck` has no manifest line.
+3. **The rule still bites.** The same ELF at `docs/zz_probe_bin`, untracked and
+   not ignored, still gives "compiled executable, which the manifest must never
+   pin" and `--write-manifest` still exits 1 writing nothing.
+4. **Tracked beats ignored.** `docs/zz_tracked.log` matches `*.log` and
+   `check-ignore` says ignored; `git add -f` makes it tracked, and it is
+   manifested — 421 entries including it. Without the `ls-files` guard it would
+   have been dropped.
+5. **Git unreachable.** With `PATH` holding no git (`shutil.which("git")` is
+   `None`), the same `./archcheck` is refused again: nothing is exempt and the
+   behaviour is what it was before this change.
