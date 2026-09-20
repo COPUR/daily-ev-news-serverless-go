@@ -1876,3 +1876,65 @@ here is the reflow of one paragraph and nothing else. The `AGENTS.md` and
 `CONTRIBUTING.md` repairs and the check in AI-2 are unaffected. Recorded rather
 than quietly dropped, because the row as written would otherwise read as this
 change's result.
+
+## 2026-09-20 — Sync duplicates: not the files that were reported, and a rule for the ones that were missed
+
+This change was opened against a report: roughly forty-eight untracked files
+whose names end in a space and a `2` before the extension, left by desktop file
+sync, breaking `go build ./...` with a package-clause collision in
+`internal/sharedkernel` and inflating `tracecheck` from 131 findings against the
+committed tree to 180 against the checkout.
+
+**Neither harm reproduces, and no such file exists.** All three worktrees report
+an empty `git status --porcelain --untracked-files=all`; `git ls-files` holds no
+path of that shape; `go build ./...` and `go vet ./...` pass. The checkout and
+`git archive HEAD` are 441 files each and `tracecheck` reports 138 findings on
+both, so the 180-against-131 divergence is not a property of this tree. Nothing
+matching the report was deleted, because no such file was there to delete.
+
+**Sync debris was there all the same, in the one form both the report and the
+first search missed.** Twenty-three empty directories carried the index instead:
+`internal/content/domain 2`, `internal/catalog/adapters 2`,
+`docs/api/contracts 2` and twenty more, one beside almost every context package.
+Three things hid them at once. Git names no empty directory, so `git status` had
+nothing to say. They hold no `.go` file, so the loader never saw a second
+package clause and the build stayed green. And a directory name has no
+extension, so the `* 2.*` glob that the report and the first search both used
+cannot match one.
+
+That is the shape of a duplication that was partly cleaned: the files went, the
+shells stayed. It is also the reason the rule below judges directories and not
+only files — a decision that looked like over-reach when it was written and was
+the only part of it that found anything.
+
+### Findings
+
+| # | Action | Result |
+| --- | --- | --- |
+| AJ-1 | The reported state was measured before anything was deleted | No file of that shape in any worktree, by index and by filesystem walk, and both reported harms absent. Deleting forty-eight files on the strength of the report would have been deleting unread |
+| AJ-2 | The harm was reproduced on a copy instead | A tracked copy of the tree plus untracked duplicates of `money.go` and `kernel_values_test.go` reproduces the reported message exactly: `found packages sharedkernel (clock.go) and sharedkernel_test (kernel_values_test 2.go)`. A duplicate of a `_test.go` file carries the `_test` variant of the package clause, which is why one stray copy stops the whole build and not one package |
+| AJ-3 | `repocheck` gains `sync-duplicate`: an untracked path whose name ends in a sync tool's index is refused | The index must be the whole final token of the stem, so `FAPI 2.0 + DPoP.svg` and `go 1.22.md` are left alone; ` 1` is not matched, because sync tools start at 2 and a name ending in ` 1` is more often deliberate. Being tracked is the exemption, so a file the repository genuinely calls `chapter 2.md` passes once it is added. A directory is judged on its whole name, since a directory's last dot is not an extension, and a duplicated one is reported once and not descended into |
+| AJ-4 | The rule deliberately does not subtract what `.gitignore` covers | This is where it departs from `compiled-binary` and `non-text-file`, and the difference is the point. Measured on the reproduction: with `* 2.*` ignored, `git status --untracked-files=all` reports zero and `go build ./...` fails with the identical message. Ignoring the pattern deletes the evidence, not the defect |
+| AJ-5 | The twenty-three empty directories were removed, and only then | Found by running the new rule against the working copy rather than by the search that preceded it. Removed with `rmdir`, which refuses a directory that holds anything, so emptiness was enforced by the tool rather than asserted by this record. Both checkouts then report `repocheck: clean` |
+| AJ-6 | The rule is tested, and the tests were shown to bite | Seven cases in `tools/repocheck/duplicates_test.go`, including the real filenames from AJ-2 and a fixture that proves `git check-ignore` really is hiding the file before asserting the rule still fires. Stubbing `FindSyncDuplicates` to return nothing fails five of them; the two that stay green are the false-positive guards, which is the correct behaviour for a neutered rule |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | Adding the pattern to `.gitignore` | Refused on the measurement in AJ-4 rather than on taste. The Go loader does not read `.gitignore` and neither does a filesystem-walking gate, so the entry would buy a quiet `git status` over an unchanged build failure — the same breakage with its only signal suppressed. The empty directories in AJ-5 make the point twice over: git was already silent about them without any help from `.gitignore` |
+| N-63 | A sync duplicate whose name carries no index | Dropbox writes `money (conflicted copy 2026-09-20).go` and a manual save writes `money copy.go`. Both break the build the same way and neither matches this rule. The shape checked here is the one that was reported and the one macOS and OneDrive produce; widening it to `copy` and `conflicted` is a different rule with its own false positives, and guessing at them before seeing one is how a guardrail gets tuned around |
+| N-64 | CI cannot be the enforcement point for this rule | A workflow clones fresh, so the debris is never there and `sync-duplicate` will never fire in CI. It fires only for whoever runs `make verify-fast` on the affected working copy — which is exactly where the build breaks, but it means this is a rule that helps a developer rather than one that defends `main` |
+| — | Explaining where the reported files went | Not knowable from here. They were cleaned before this change opened, or the report was taken against a different tree; the empty directories are consistent with the first and prove neither. Recorded as unresolved rather than reasoned into a story |
+| — | `tools/tracecheck` and `tools/config/traceability-baseline.json` | Untouched, as instructed. The unfiltered run reports 138 findings on the checkout and the same 138 on `git archive HEAD`, so nothing here bears on that repair. `make verify` runs `tracecheck -exclude bom`, which is clean |
+
+### Verification performed
+
+`make verify` passes end to end: `fmt-check`, `vet`, `test-unit`, `archcheck:
+clean`, `repocheck: clean`, `tidy-check`, `cover`, the fuzz and tenant-isolation
+suites, `tracecheck-registers`, `build-arm64`, 37 script tests and
+`docs-verify`. `repocheck` was also run against the main checkout, where it
+found the twenty-three directories and, after AJ-5, reports clean. The
+reproduction in AJ-2 and AJ-4 was built outside the repository and deleted
+afterwards, so no fixture of the defect was left in the tree. The manifest was
+regenerated last.
