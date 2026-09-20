@@ -1,6 +1,7 @@
 // Command repocheck enforces repository hygiene: no secret-shaped literals, no
 // absolute developer paths, no real contact addresses, no committed compiled
-// binaries and nothing else that is not text, a branch name that says what the change carries, and no dependency
+// binaries and nothing else that is not text, no untracked file sync duplicates,
+// a branch name that says what the change carries, and no dependency
 // outside the inventory. Formatting is not checked here; `make fmt-check` runs
 // gofmt as its own gate.
 //
@@ -118,6 +119,16 @@ func main() {
 		findings = append(findings, finding{file: f, rule: "non-text-file",
 			detail: "this file is not text",
 			reason: "Everything this repository commits is text a reviewer can read. Content that is not is either a build output, which belongs in build/ or nowhere, or something whose presence is a design question rather than a file."})
+	}
+	duplicates, err := CheckNoSyncDuplicates(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
+		os.Exit(2)
+	}
+	for _, f := range duplicates {
+		findings = append(findings, finding{file: f, rule: "sync-duplicate",
+			detail: "this path is an untracked copy carrying a file sync tool's index",
+			reason: "P-32: verification runs on a clean clone, and this file is in nobody's clone but this one. A duplicate of a .go file gives its directory a second package clause and `go build ./...` compiles nothing; a duplicate of a document is counted twice by every gate that walks the filesystem. Delete it — .gitignore would only hide it, since neither the Go loader nor a filesystem walk reads .gitignore."})
 	}
 	deps, err := CheckDependencies(root)
 	if err != nil {
