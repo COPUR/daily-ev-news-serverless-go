@@ -1999,3 +1999,82 @@ mutation dies.
 | — | Consolidating `pr-verify.yml` and `artifact-integrity.yml` | Still not taken, and now with less reason to be. It was offered before as the way to let the artifact gate delegate to `repocheck` instead of duplicating its byte test — that was the one real argument for it, and a shared definition answers it without giving the artifact job a Go toolchain it does not otherwise need |
 | — | The machine-local paths | See AJ-4. Unifying them would mean either the manifest pinning per-machine files or `repocheck` ignoring a directory a binary could sit in; both are worse than the asymmetry |
 | N-52 | A rule for merge-garbled prose | Unchanged: the list half closed with the ordered-list check, and the prose half still needs a similarity threshold written down before it is measured (P-04) |
+
+## 2026-09-20 — N-52, part one: the rule and its threshold, written before the measurement
+
+This entry is committed **before** the check exists and before it has been run
+over the repository. P-04 says a threshold is written down before the
+measurement that uses it, and the reason N-52 was deferred three times is that
+its rule needs a number. Fixing the number afterwards, once the repository's
+results are visible, would void the evidence. So the number is here, with its
+argument, and the next entry reports what it found.
+
+### What the defect actually looks like
+
+From `git show 65bdec3:README.md`, the only instance of this class that is not
+a list (the two list instances closed with the ordered-list check):
+
+- One paragraph, no blank line through it, in which a span reappears verbatim.
+- The repeated span is **about 235 characters**: it begins mid-sentence
+  ("decodes each SVG's embedded PlantUML source…"), closes that sentence, and
+  runs into the opening of the next ("Pull requests cannot change rendered SVGs
+  until the architecture owner") without closing it.
+- Both copies are re-wrapped differently, which is why a line-level scan found
+  nothing.
+
+Two consequences for the rule, both of which rule out the obvious designs:
+
+1. **A sentence-count threshold does not work.** The repeated span contains one
+   sentence *ending* and one sentence *opening* and no whole sentence between
+   them. "Two consecutive sentences repeated" would miss the only defect it is
+   being written for.
+2. **A line-level or sentence-level comparison does not work.** Both were tried
+   in the N-51 pass and both found nothing, for the wrapping and truncation
+   above.
+
+### The rule
+
+Within one Markdown document, for each **body paragraph** taken separately:
+normalise whitespace, then refuse if any substring of **200 characters or more**
+occurs twice inside that paragraph.
+
+A body paragraph excludes headings, table rows, fenced code, list items and
+blockquotes. That exclusion is structural rather than a tuning knob, and it is
+what removes the false positives the N-51 pass already catalogued by hand: four
+table rows whose long first cell repeats, and two list items citing the same
+source document. Numbered lists are already checked structurally by
+`validate_markdown_ordered_lists`, so excluding list items here loses no
+coverage of the instances that are known.
+
+### Why 200
+
+The number has to sit above the longest span a writer would deliberately repeat
+and below the span this defect produces.
+
+- **Below the defect:** the observed repeat is about 235 characters, so 200
+  catches it with margin, and would still catch a merge that kept slightly less.
+- **Above deliberate repetition:** the unit a writer repeats on purpose is a
+  sentence. The one prose refrain the N-51 pass identified as legitimate — two
+  entries in `docs/SOURCE_PROVENANCE.md` closing with the same standing
+  assurance — is a single sentence. Prose sentences in this package run to
+  roughly 100–180 characters, so 200 is above a long one and below two.
+
+200 is therefore a bound between two measured shapes, not a value chosen to make
+a particular run pass.
+
+### What happens if the repository fails this
+
+The threshold does **not** move. `AGENTS.md` says a check is not weakened to
+make an invalid artifact pass, and a number revised upward because the run was
+red is exactly the thing this entry exists to prevent. Each hit gets read: it is
+either a real garbling, which is repaired, or genuinely intentional, which gets
+a reviewed exception naming the path and the reason. The next entry reports
+which, and how many of each.
+
+### What this rule does not claim
+
+It compares a paragraph against itself, so a span duplicated across two
+paragraphs is outside it. The observed defect is within one paragraph — the
+merge left no blank line — and a cross-paragraph rule would need a different
+false-positive argument than the one above. Said here rather than discovered
+later.
