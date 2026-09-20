@@ -1,0 +1,50 @@
+#!/bin/sh
+# Run the repository hygiene gate before a commit is written.
+#
+# This exists for the half of `sync-duplicate` that nothing else surfaces.
+#
+# A desktop file sync tool leaves two kinds of debris. The loud kind holds a
+# `.go` file and stops `go build ./...`, and nobody needs a hook to be told
+# about that — the build says so, at length, long before anyone commits. The
+# quiet kind is what this catches: twenty-three empty `* 2` directories once
+# sat in this repository breaking nothing, showing in no `git status` because
+# git names no empty directory, and matching no `* 2.*` search because a
+# directory name has no extension. They were found by running `repocheck` and
+# by nothing else. A hook makes every commit run it.
+#
+# Install with `make hooks`, which points `core.hooksPath` here. It is opt-in
+# because it writes to the developer's git config, and it is a convenience
+# rather than an authority: `make verify-fast` runs the same gate and CI runs
+# it again on a clean clone. Nothing here is gate evidence.
+#
+# `git commit --no-verify` skips it. That is deliberate and not a loophole to
+# close — a hook that cannot be bypassed during a bisect or a conflict
+# resolution is a hook that gets uninstalled.
+
+set -e
+
+# REPOCHECK is the command that runs the gate. It is overridable so the hook's
+# own test can exercise this script verbatim against a prebuilt binary, and so
+# a developer who minds the second `go run` costs can point at one too.
+: "${REPOCHECK:=go run ./tools/repocheck}"
+
+# Git runs a hook from the top level of the working tree, so "." is the
+# repository. Said explicitly rather than relied on, because a future hook
+# invoked another way would otherwise scan whatever directory it started in.
+root=$(git rev-parse --show-toplevel)
+
+if $REPOCHECK "$root"; then
+	exit 0
+fi
+
+cat >&2 <<'MESSAGE'
+
+repocheck refused this commit. The findings above name the rule and the reason.
+
+A sync-duplicate finding is a path desktop file sync left in the working copy.
+Delete it; do not add it to .gitignore, which would hide the finding and change
+nothing else — neither the Go loader nor a filesystem-walking gate reads it.
+
+To commit anyway: git commit --no-verify
+MESSAGE
+exit 1

@@ -49,6 +49,16 @@ archcheck: ## Enforce the layer positions, the import table and dependency admis
 repocheck: ## Enforce repository hygiene, the branch standard and the dependency inventory
 	$(GO) run ./tools/repocheck .
 
+.PHONY: hooks
+hooks: ## Run the hygiene gate before each commit (opt-in; writes git config)
+	@git config core.hooksPath tools/githooks
+	@echo "core.hooksPath: tools/githooks — 'git commit --no-verify' skips it"
+
+.PHONY: hooks-off
+hooks-off: ## Stop running the hygiene gate before each commit
+	@git config --unset core.hooksPath || true
+	@echo "core.hooksPath: unset"
+
 .PHONY: tracecheck
 tracecheck: ## Resolve every cited BOM, NFR and requirement identifier
 	$(GO) run ./tools/tracecheck

@@ -1938,3 +1938,51 @@ found the twenty-three directories and, after AJ-5, reports clean. The
 reproduction in AJ-2 and AJ-4 was built outside the repository and deleted
 afterwards, so no fixture of the defect was left in the tree. The manifest was
 regenerated last.
+
+## 2026-09-20 — A pre-commit hook for the half of `sync-duplicate` that announces nothing
+
+Follow-up to the entry above. `sync-duplicate` landed on `main` in #30 and fires
+only where `repocheck` is run, which N-64 recorded as its limit: CI clones fresh,
+so the rule never has anything to find there. This adds the missing place to run
+it.
+
+**What a pre-commit hook does not buy, said first.** It does not make the loud
+case earlier. A duplicated `.go` file stops `go build ./...` the moment anyone
+builds, which is long before anyone commits; a hook that fires at commit time is
+strictly behind that. Anyone expecting this to prevent the reported breakage
+should expect the wrong thing.
+
+What it buys is the other class, and that class is why #30 existed at all. The
+twenty-three empty `* 2` directories broke no build, showed in no `git status`
+because git names no empty directory, and matched no `* 2.*` search because a
+directory name has no extension. Nothing in the ordinary loop would ever have
+surfaced them; `make verify-fast` would, but it runs before integration rather
+than before each commit. A hook closes the window in which a working copy is
+quietly not a clean clone (P-32).
+
+### Findings
+
+| # | Action | Result |
+| --- | --- | --- |
+| AK-1 | The hook ships in `tools/githooks/pre-commit`, not a new top-level `.githooks/` | The pre-G0 exception in `docs/gates/G0.md` enumerates its scope, and `tools/` and the Makefile are both named in it while a new top-level directory is named nowhere. Putting it where the grant already reaches avoids widening the exception in prose to accommodate a convenience |
+| AK-2 | Installation is opt-in: `make hooks` sets `core.hooksPath`, `make hooks-off` unsets it | The target writes to the developer's git config, which is not something a checkout should do to someone silently. `git commit --no-verify` skips one commit, deliberately — a hook that cannot be bypassed mid-bisect or mid-conflict is a hook that gets uninstalled instead of overridden |
+| AK-3 | The refusal carries the remedy, not just the finding | It repeats that the fix is deletion and that `.gitignore` would hide the finding and change nothing else, because that is the wrong turn a reader takes when a tool refuses a file they did not create. Asserted by test, so the guidance cannot quietly drop out of the message |
+| AK-4 | The hook's own test runs the shipped file verbatim | A `REPOCHECK` variable overrides the command the script invokes, so the test redirects the gate to a prebuilt binary without editing the script under test. The default stays `go run ./tools/repocheck`. A hook tested in paraphrase is a hook nobody has tested |
+| AK-5 | Four tests, each shown to bite | Making the hook `exit 0` fails the refusal test; clearing the executable bit in the index fails the mode test; pointing `make hooks` at a different directory fails the agreement test. The fourth asserts a clean tree still commits, because a guardrail that refuses clean trees is uninstalled the same afternoon |
+| AK-6 | The executable bit is asserted against the git index, not the filesystem | A hook committed `100644` is silently never run, which is the worst outcome available here: a guardrail everyone believes is on. `git ls-files -s` is the only place that answers what other clones will get |
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-65 | The hook is unenforceable, and deliberately so | Opt-in installation and `--no-verify` together mean no reviewer may treat "the hook would have caught it" as evidence. It is a convenience on top of `make verify-fast` and CI, which remain the gates. Recorded so a later reader does not promote it |
+| — | Making the hook prevent the build break | It cannot; the build breaks first. See the opening paragraph. The rule in #30 is what names the cause when it does break, and this only shortens the silent case |
+| — | Widening N-64 | Unchanged. CI still clones fresh and `sync-duplicate` still finds nothing there. This adds a local place to run the gate; it does not make CI able to observe a working copy it never sees |
+| — | Installing the hook for anyone but the person who asks | `make hooks` is a target, not a step in `make verify`. Wiring it into an existing target would make a clone mutate git config as a side effect of verification |
+
+### Verification performed
+
+`make verify` passes end to end. The hook was installed with `make hooks` in
+this working copy and the commit for this change was written through it, so the
+shipped path ran once for real and not only in a temporary repository. The
+manifest was regenerated last.

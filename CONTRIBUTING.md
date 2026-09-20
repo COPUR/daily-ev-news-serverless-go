@@ -55,3 +55,18 @@ Source-only proposal syntax validation does not waive that block.
 
 Do not include credentials, tokens, private keys, certificate material, copied
 APK identity, production records, or unredacted model/provider payloads.
+
+## Running the hygiene gate before each commit
+
+`make hooks` points `core.hooksPath` at `tools/githooks`, so `repocheck` runs
+before every commit; `make hooks-off` undoes it and `git commit --no-verify`
+skips it once. It is opt-in because it writes to your git config, and it is a
+convenience rather than an authority — `make verify-fast` runs the same gate and
+CI runs it again on a clean clone. Nothing the hook reports is gate evidence.
+
+It earns its place on the findings nothing else surfaces. A desktop file sync
+tool that duplicates a `.go` file announces itself, because the build stops. One
+that leaves an empty `* 2` directory announces nothing: git names no empty
+directory, so `git status` stays quiet, and a directory name has no extension,
+so a `* 2.*` search misses it. Twenty-three of those sat in this repository
+until `repocheck` was pointed at the working copy.
