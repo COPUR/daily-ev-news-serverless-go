@@ -1,0 +1,141 @@
+package inbound
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/domain"
+)
+
+// problem is the error contract. It carries a stable code and a fixed message.
+//
+// The message is chosen here, from a closed set — it never contains the cause's
+// text, the rejected input, an idempotency key, a reason a caller wrote or a
+// storage key. The cause goes to the log with the tenant as an attribute; the
+// client gets the code.
+type problem struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// The closed refusal set. One code, one message; a code is never reworded. The
+// two admission codes and their messages are httpauth's and are not restated
+// here: contextFor writes the Refusal it is handed.
+const (
+	codeNotAdmitted        = "not_admitted"
+	codeRunNotFound        = "run_not_found"
+	codeVersionConflict    = "version_conflict"
+	codeIllegalTransition  = "illegal_transition"
+	codeRetryExhausted     = "retry_exhausted"
+	codeReasonRequired     = "reason_required"
+	codeInvalidRequest     = "invalid_request"
+	codeInvalidRequestBody = "invalid_request_body"
+	codeInternalError      = "internal_error"
+
+	messageNotAdmitted        = "the principal is not admitted to act on this resource"
+	messageRunNotFound        = "no such run"
+	messageVersionConflict    = "the run has changed since the version this request names"
+	messageIllegalTransition  = "the run's state does not allow this operation"
+	messageRetryExhausted     = "the stage has used its attempt budget; end the run"
+	messageReasonRequired     = "failing a stage or a run records why"
+	messageInvalidRequest     = "the request is not a valid pipeline command"
+	messageInvalidRequestBody = "the request body could not be read as this operation's contract"
+	messageInternalError      = "the request could not be completed"
+)
+
+// statusFor maps a use-case or domain error to a status and a stable code.
+//
+// Every admission failure collapses to one answer: the client learns that it was
+// refused, not why. Whether the run exists for someone else, the membership
+// lacks the grant, the path named the wrong tenant or the context was a
+// platform one are all the same 403 or 404.
+//
+// The domain causes are matched before the use-case codes that wrap them. The
+// use case reports an illegal transition, a non-monotonic stage move and a
+// stale version all as its version-conflict code, and an exhausted retry budget
+// and a missing reason both as a generic refusal; its errors expose the cause
+// through Unwrap, so the sentinel is still reachable, and matching it first is
+// what keeps every illegal transition from collapsing into version_conflict and
+// every refused command into an internal error.
+func statusFor(err error) (int, problem) {
+	switch {
+	case err == nil:
+		return http.StatusOK, problem{}
+
+	case errors.Is(err, application.ErrNotAdmitted), errors.Is(err, sk.ErrScopeMismatch), errors.Is(err, domain.ErrInvalidScope):
+		return http.StatusForbidden, problem{codeNotAdmitted, messageNotAdmitted}
+
+	case errors.Is(err, application.ErrNotFound):
+		return http.StatusNotFound, problem{codeRunNotFound, messageRunNotFound}
+
+	case errors.Is(err, domain.ErrIllegalTransition), errors.Is(err, domain.ErrStageNotMonotonic):
+		return http.StatusConflict, problem{codeIllegalTransition, messageIllegalTransition}
+
+	case errors.Is(err, domain.ErrRetryExhausted):
+		return http.StatusConflict, problem{codeRetryExhausted, messageRetryExhausted}
+
+	case errors.Is(err, domain.ErrInvalidReason):
+		return http.StatusUnprocessableEntity, problem{codeReasonRequired, messageReasonRequired}
+
+	case errors.Is(err, application.ErrVersionConflict), errors.Is(err, domain.ErrVersionConflict):
+		return http.StatusConflict, problem{codeVersionConflict, messageVersionConflict}
+
+	case errors.Is(err, application.ErrInvalidCommand), errors.Is(err, domain.ErrInvalidId):
+		return http.StatusBadRequest, problem{codeInvalidRequest, messageInvalidRequest}
+	}
+
+	// Everything else is not the caller's mistake: a port failure the use case
+	// refused, a misconfiguration, a wiring defect (an empty actor cannot come
+	// from an admitted context) or a stored row the domain would not rehydrate.
+	// The detail stays in the log.
+	return http.StatusInternalServerError, problem{codeInternalError, messageInternalError}
+}
+
+// refuseFor maps a use-case error onto the closed set and writes it. The
+// admitted tenant rides along so the refusal is logged against it.
+func (h *Handler) refuseFor(w http.ResponseWriter, r *http.Request, tctx sk.TenantContext, err error) {
+	status, p := statusFor(err)
+	tenant := ""
+	if id, ok := tctx.TenantId(); ok {
+		tenant = id.String()
+	}
+	h.refuse(w, r, status, p.Code, p.Message, err, tenant)
+}
+
+func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	if payload == nil {
+		return
+	}
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		h.log.ErrorContext(r.Context(), "workflowops: writing the response failed", slog.String("error", err.Error()))
+	}
+}
+
+// refuse writes the problem to the client and the cause to the log. The tenant
+// is a log attribute; it is never a metric dimension, and it is never in the
+// body of a refusal. The cause is a typed error's text, which by construction
+// carries no input; the body of the request is never logged.
+func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, status int, code, message string, cause error, tenant string) {
+	attrs := []any{
+		slog.Int("status", status),
+		slog.String("errorCode", code),
+		slog.String("method", r.Method),
+		slog.String("route", r.Pattern),
+	}
+	if tenant != "" {
+		attrs = append(attrs, slog.String("tenantId", tenant))
+	}
+	if cause != nil {
+		attrs = append(attrs, slog.String("cause", cause.Error()))
+	}
+	h.log.WarnContext(r.Context(), "workflowops: request refused", attrs...)
+	h.write(w, r, status, problem{Code: code, Message: message})
+}
