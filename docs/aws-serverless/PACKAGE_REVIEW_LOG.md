@@ -2078,3 +2078,61 @@ paragraphs is outside it. The observed defect is within one paragraph — the
 merge left no blank line — and a cross-paragraph rule would need a different
 false-positive argument than the one above. Said here rather than discovered
 later.
+
+## 2026-09-20 — N-52, part two: what the rule found, and an identifier collision
+
+The entry above fixed the rule and the number before any of this ran. This one
+reports the measurement. The threshold did not move, and no exception was added.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AK-1 | `validate_markdown_prose_repeats` refuses a body paragraph that repeats 200 normalised characters of itself | Headings, table rows, fenced code, list items and blockquotes are not prose. A paragraph containing any such line is dropped whole rather than partially, because a table whose rows are separated by a blank line is still a table |
+| AK-2 | It catches the defect it was written for | Run against `git show 65bdec3:README.md`, it reports line 97. Run against `65bdec3:AGENTS.md` and `65bdec3:CONTRIBUTING.md` it reports nothing, which is correct: those are list garblings, already closed structurally by the ordered-list check, and list items are not prose here |
+| AK-3 | The repository passes at 200 | Zero findings across all Markdown at `e95baf9`, with nothing grandfathered and no exception list. The four repeated table rows and the two list-item citations the N-51 pass catalogued by hand cannot fire, because the exclusions remove them structurally rather than by tuning |
+| AK-4 | The fixture is the real paragraph, not a reduction of it | `RepeatedProseSpans.GARBLED` is `65bdec3:README.md` lines 97–111 verbatim. `REPAIRED` is the same paragraph as `main` carries it now and must pass, so the check is shown to refuse the defect without refusing the fix |
+| AK-5 | Windows are kept by text rather than by hash | Hashing is cheaper, but two colliding windows would let the first hide a genuine repeat of the second, and `hash` is seeded per process, so which finding a run reported would depend on the run. A gate whose findings vary on identical input is not one a reviewer can act on |
+| AK-6 | Seven mutations, each killed | Not normalising whitespace; raising the threshold to 240; lowering it to 120; treating tables and lists as prose; not skipping fences; never splitting on a blank line; reading every text file rather than Markdown. **Both threshold directions fail**, so 200 is pinned from above and below rather than merely asserted |
+
+### An identifier collision, found while reading the register
+
+Answering "fix N-52" meant finding N-52, and there are two:
+
+- **N-52**, "Sender-constrained binding for the local credential", raised by the
+  entry for #22.
+- **N-52**, "A `repocheck` or `verify_artifacts.py` rule for merge-garbled
+  prose", raised by the N-50 pass.
+
+N-51 is the same story: "ADR-0006's Lambda authorizer adapter" against
+"`README.md`'s CI-workflow paragraph is garbled". Two parallel lines of work
+each allocated from their own base, and both bases said the next free number was
+51. It is the hazard `ev-multi-agent-ownership` names as a serialization point,
+and `AGENTS.md` already says identifiers are allocated from `main` after
+rebasing — the rule was right and the practice did not follow it.
+
+A scan for rows whose identifier is shared by two different subjects finds the
+same pattern at **N-15 through N-21**, from an earlier pair of passes. So this
+is not a one-off, and the register currently cannot be indexed by identifier.
+
+Nothing is renumbered here. `AGENTS.md` says an allocated identifier is never
+reused or renumbered, and rewriting merged records to resolve a collision is a
+change with its own argument, its own blast radius across 2,000 lines of
+accepted record, and no reason to ride along with a guardrail. Raised as
+**N-65**, allocated from `main` at `e95baf9`, where 64 was the highest in use.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-65 | Two findings share N-51, two share N-52, and seven share N-15..N-21 | The register cannot be indexed by identifier until this is resolved, and resolving it means either renumbering accepted records — which `AGENTS.md` forbids — or a scheme that disambiguates without renumbering, such as qualifying an identifier by the entry that raised it. That is a decision about the record's own format, so it belongs to the architecture owner and not to this pass |
+| — | A cross-paragraph version of this rule | Declared out of scope in the threshold entry before measuring, not discovered afterwards. The observed defect is within one paragraph because the merge left no blank line in it; a cross-paragraph rule needs its own false-positive argument, since a document may legitimately restate a passage in a later section |
+| — | A `repocheck` implementation of the same rule | The artifact gate walks every Markdown file already and needs no Go toolchain, which is where this belongs. Duplicating it in Go would recreate exactly the two-implementation problem N-47 has just finished removing |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes at 444 files,
+`test-scripts` reporting 53, and the manifest was regenerated **last**.
+
+The threshold entry is commit `90a5c78`, which contains the rule, the number and
+its argument and no check and no scan. The implementation and this entry come
+after it, so the ordering P-04 requires is in the history rather than claimed
+here.
