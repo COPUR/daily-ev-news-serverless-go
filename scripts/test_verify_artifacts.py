@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,11 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name("verify_artifacts.py")
 REPOSITORY = SCRIPT.parent.parent
+
+# The definition tools/repocheck reads too. Tests use the committed file rather
+# than a fixture on purpose: a policy the script cannot load is a failure of the
+# suite, not of one case, and a fixture would let the real one rot unnoticed.
+REAL_POLICY = REPOSITORY / "tools/config/committed-content.json"
 
 
 def load_script():
@@ -69,10 +75,10 @@ class TreeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tree = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tree, True)
-        saved = (va.ROOT, va.MANIFEST, va.CONTENT_EXCEPTIONS)
+        saved = (va.ROOT, va.MANIFEST, va.CONTENT_POLICY)
 
         def restore() -> None:
-            va.ROOT, va.MANIFEST, va.CONTENT_EXCEPTIONS = saved
+            va.ROOT, va.MANIFEST, va.CONTENT_POLICY = saved
 
         self.addCleanup(restore)
         va.ROOT = self.tree
@@ -136,15 +142,24 @@ class ContentRefusal(TreeTestCase):
                     [f"not text, so the manifest must not pin it: {name}"],
                 )
 
-    def test_a_windows_executable_is_refused_though_not_named(self) -> None:
-        # PE is a signature the DOS stub points at rather than a leading prefix,
-        # so it is not in EXECUTABLE_MAGIC and falls to the NUL test. It is
-        # refused either way. `tools/repocheck` does name it, since N-48.
+    def test_a_windows_executable_is_named_as_one(self) -> None:
+        # PE is a signature the DOS stub points at rather than a leading prefix.
+        # This used to fall through to the NUL test and be reported as "not
+        # text" while `tools/repocheck` named it, which is the last of the three
+        # disagreements N-47 recorded. Both now follow e_lfanew, using the same
+        # offsets from the shared policy.
         path = self.write("tool.exe", windows_pe())
         self.assertEqual(
             self.refusals(path),
-            ["not text, so the manifest must not pin it: tool.exe"],
+            ["compiled executable, which the manifest must never pin: tool.exe"],
         )
+
+    def test_prose_beginning_mz_is_left_alone(self) -> None:
+        # "MZ" is the ISO 3166 code for Mozambique. A rule that refuses ordinary
+        # text is one that gets disabled, so the offset is followed and the
+        # bytes there are read before anything is claimed.
+        path = self.write("codes.md", "MZ is Mozambique, and MZN is its metical.\n")
+        self.assertEqual(self.refusals(path), [])
 
     def test_bytes_that_are_not_utf8_are_refused(self) -> None:
         # No NUL byte, so this is the third branch rather than the second.
@@ -167,27 +182,117 @@ class ContentRefusal(TreeTestCase):
 class ContentExceptions(TreeTestCase):
     """The allowlist admits content review cannot read, never a build output."""
 
+    def policy_excepting(self, *paths: str) -> None:
+        """Point the script at a policy that allows these paths."""
+
+        source = json.loads(REAL_POLICY.read_text(encoding="utf-8"))
+        source["exceptions"] = [
+            {"path": path, "reason": "the test needs one"} for path in paths
+        ]
+        written = self.tree / "policy.json"
+        written.write_text(json.dumps(source), encoding="utf-8")
+        va.CONTENT_POLICY = written
+
     def test_a_named_exception_is_honoured(self) -> None:
         path = self.write("docs/logo.png", b"\x89PNG\r\n\x1a\n" + bytes(32))
         self.assertEqual(
             self.refusals(path),
             ["not text, so the manifest must not pin it: docs/logo.png"],
         )
-        va.CONTENT_EXCEPTIONS = frozenset({"docs/logo.png"})
+        self.policy_excepting("docs/logo.png")
         self.assertEqual(self.refusals(path), [])
 
     def test_an_exception_never_admits_a_compiled_executable(self) -> None:
         path = self.write("archcheck", ELF)
-        va.CONTENT_EXCEPTIONS = frozenset({"archcheck"})
+        self.policy_excepting("archcheck")
         self.assertEqual(
             self.refusals(path),
             ["compiled executable, which the manifest must never pin: archcheck"],
         )
 
     def test_the_shipped_list_is_empty(self) -> None:
-        # Emptiness is the claim the comment above it makes. An entry arriving
-        # without a reviewer noticing is what this catches.
-        self.assertEqual(va.CONTENT_EXCEPTIONS, frozenset())
+        # Emptiness is the claim the shared file makes about itself. An entry
+        # arriving without a reviewer noticing is what this catches.
+        self.assertEqual(va.load_content_policy(REAL_POLICY).exceptions, frozenset())
+
+
+class SharedPolicy(TreeTestCase):
+    """N-47: one definition of acceptable content, read by both gates."""
+
+    def test_the_shipped_policy_is_the_one_repocheck_reads(self) -> None:
+        # Not a copy of it, and not a fixture standing in for it: the path this
+        # script uses by default is the path the Go tool names.
+        self.assertEqual(va.CONTENT_POLICY, REPOSITORY / "tools/config/committed-content.json")
+        policy = va.load_content_policy(REAL_POLICY)
+        self.assertTrue(policy.magic)
+        for magic in policy.magic:
+            # Shorter than four bytes and it starts matching prose.
+            self.assertGreaterEqual(len(magic), 4, magic.hex())
+        self.assertEqual(policy.dos_signature, b"MZ")
+        self.assertEqual(policy.pe_signature, b"PE\x00\x00")
+
+    def test_the_policy_drives_the_rule_rather_than_decorating_it(self) -> None:
+        # A format removed from the file stops being named, with no code change.
+        path = self.write("thing", ELF)
+        self.assertEqual(
+            self.refusals(path),
+            ["compiled executable, which the manifest must never pin: thing"],
+        )
+        source = json.loads(REAL_POLICY.read_text(encoding="utf-8"))
+        source["executableMagic"] = [
+            entry for entry in source["executableMagic"] if entry["hex"] != "7f454c46"
+        ]
+        written = self.tree / "policy.json"
+        written.write_text(json.dumps(source), encoding="utf-8")
+        va.CONTENT_POLICY = written
+        self.assertEqual(
+            self.refusals(path),
+            ["not text, so the manifest must not pin it: thing"],
+        )
+
+    def test_an_unreadable_policy_stops_the_run_rather_than_narrowing_it(self) -> None:
+        # Falling back to a built-in copy is the private second definition this
+        # change removes. A gate that quietly narrows itself when its rules go
+        # missing is worse than one that stops.
+        path = self.write("archcheck", ELF)
+        bad = {
+            "missing": None,
+            "not json": "{",
+            "no formats": json.dumps({"schemaVersion": 1, "executableMagic": []}),
+            "unknown version": json.dumps(
+                {"schemaVersion": 99, "executableMagic": [{"hex": "7f454c46"}]}
+            ),
+            "odd hex": json.dumps(
+                {"schemaVersion": 1, "executableMagic": [{"hex": "7f454c4"}]}
+            ),
+            "magic short enough to match prose": json.dumps(
+                {"schemaVersion": 1, "executableMagic": [{"hex": "7f45"}]}
+            ),
+            "exception without a reason": json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "executableMagic": [{"hex": "7f454c46"}],
+                    "portableExecutable": {
+                        "dosSignatureHex": "4d5a",
+                        "lfanewOffset": 60,
+                        "lfanewLength": 4,
+                        "signatureHex": "50450000",
+                    },
+                    "exceptions": [{"path": "a.bin"}],
+                }
+            ),
+        }
+        for name, body in bad.items():
+            with self.subTest(name):
+                written = self.tree / "policy.json"
+                if body is None:
+                    written.unlink(missing_ok=True)
+                else:
+                    written.write_text(body, encoding="utf-8")
+                va.CONTENT_POLICY = written
+                found = self.refusals(path)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("committed-content policy", found[0])
 
 
 class GitExemption(TreeTestCase):

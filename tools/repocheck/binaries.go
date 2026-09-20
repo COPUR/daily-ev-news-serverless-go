@@ -27,48 +27,19 @@ import (
 // This check reads leading bytes instead of the name, so an executable is
 // caught whatever it is called.
 
-// executableMagic is the leading bytes of the formats a Go toolchain can emit.
-// Images, fonts and archives of content are deliberately absent: they are
-// legitimate here, and flagging them would make this rule something a reviewer
-// learns to skip.
-//
-// Every entry is at least four bytes and begins with a byte no UTF-8 text can
-// start with. A shorter prefix would collide with prose: "MZ" alone is the ISO
-// 3166 code for Mozambique and the first two characters of one base64 blob in
-// 4096, so PE is identified by its signature below rather than by a prefix.
-var executableMagic = [][]byte{
-	{0xcf, 0xfa, 0xed, 0xfe},            // Mach-O 64-bit, little-endian
-	{0xce, 0xfa, 0xed, 0xfe},            // Mach-O 32-bit, little-endian
-	{0xfe, 0xed, 0xfa, 0xcf},            // Mach-O 64-bit, big-endian
-	{0xfe, 0xed, 0xfa, 0xce},            // Mach-O 32-bit, big-endian
-	{0xca, 0xfe, 0xba, 0xbe},            // Mach-O universal binary
-	{0x7f, 'E', 'L', 'F'},               // ELF
-	{0x00, 'a', 's', 'm'},               // WebAssembly, which GOOS=wasip1 and js emit
-	{'!', '<', 'a', 'r', 'c', 'h', '>'}, // ar archive, which -buildmode=archive emits
-}
-
-// headerLength covers every prefix above and the DOS header whose e_lfanew the
-// PE check reads. It is not where a PE signature has to live: that offset is
-// followed from the file, so this constant bounds what is read for every file
-// in the tree rather than what a PE is allowed to be (N-48).
-const headerLength = 0x40 + 4
-
-// peSignature is what the DOS header's e_lfanew points at in a real PE.
-var peSignature = []byte{'P', 'E', 0x00, 0x00}
-
 // looksExecutable reports whether the bytes it is given are a format a Go build
-// can produce.
+// can produce, according to the shared policy in tools/config/committed-content.json.
 //
 // For PE this answers only within those bytes. A caller holding a whole file —
 // the non-text rule does — gets a complete answer; a caller holding a header
 // uses looksExecutableFile instead.
-func looksExecutable(header []byte) bool {
-	for _, magic := range executableMagic {
+func looksExecutable(header []byte, policy contentPolicy) bool {
+	for _, magic := range policy.Magic {
 		if len(header) >= len(magic) && bytes.Equal(header[:len(magic)], magic) {
 			return true
 		}
 	}
-	return isPE(header)
+	return isPE(header, policy)
 }
 
 // looksExecutableFile reports whether an open file is a compiled executable,
@@ -81,48 +52,50 @@ func looksExecutable(header []byte) bool {
 // read for a file beginning "MZ" and nothing for every other file, which is
 // cheaper than reading a larger header for all of them and exact rather than a
 // guess at how far a signature might sit.
-func looksExecutableFile(file io.ReaderAt, header []byte) bool {
-	if looksExecutable(header) {
+func looksExecutableFile(file io.ReaderAt, header []byte, policy contentPolicy) bool {
+	if looksExecutable(header, policy) {
 		return true
 	}
-	offset, ok := peSignatureOffset(header)
+	offset, ok := peSignatureOffset(header, policy)
 	if !ok {
 		return false
 	}
-	signature := make([]byte, len(peSignature))
+	signature := make([]byte, len(policy.PESignature))
 	// Short of the offset, or unreadable: not a PE this can confirm, and
 	// guessing is how false positives start.
 	if _, err := file.ReadAt(signature, offset); err != nil {
 		return false
 	}
-	return bytes.Equal(signature, peSignature)
+	return bytes.Equal(signature, policy.PESignature)
 }
 
 // peSignatureOffset reports where a DOS header says its PE signature is. It
 // does not confirm a PE — prose beginning "MZ" has an offset too, and the
 // bytes there have to be read before anything is claimed.
-func peSignatureOffset(header []byte) (int64, bool) {
-	if len(header) < 0x40 || header[0] != 'M' || header[1] != 'Z' {
+func peSignatureOffset(header []byte, policy contentPolicy) (int64, bool) {
+	end := policy.LfanewOffset + policy.LfanewLength
+	if len(header) < end || !bytes.HasPrefix(header, policy.DOSSignature) {
 		return 0, false
 	}
 	// int64, because e_lfanew is a uint32 a crafted file chooses: computing
 	// offset+4 in uint32 wraps, and 0xffffffff once passed a length test and
 	// then sliced [4294967295:3], panicking the whole run.
-	return int64(binary.LittleEndian.Uint32(header[0x3c:0x40])), true
+	return int64(binary.LittleEndian.Uint32(header[policy.LfanewOffset:end])), true
 }
 
 // isPE identifies a Windows executable by following the DOS stub to the PE
 // signature within the bytes given. Matching "MZ" alone would refuse ordinary
 // text, and a rule that refuses ordinary text is one that gets disabled.
-func isPE(header []byte) bool {
-	offset, ok := peSignatureOffset(header)
+func isPE(header []byte, policy contentPolicy) bool {
+	offset, ok := peSignatureOffset(header, policy)
 	if !ok {
 		return false
 	}
-	if offset+int64(len(peSignature)) > int64(len(header)) {
+	width := int64(len(policy.PESignature))
+	if offset+width > int64(len(header)) {
 		return false
 	}
-	return bytes.Equal(header[offset:offset+int64(len(peSignature))], peSignature)
+	return bytes.Equal(header[offset:offset+width], policy.PESignature)
 }
 
 // FindCompiledBinaries returns every file under root whose leading bytes say it
@@ -134,7 +107,7 @@ func isPE(header []byte) bool {
 // source — and any nested `vendor/`. Whether a path is exempt is not a question
 // about its name; it is a question about whether git would commit it, which
 // IgnoredByGit answers.
-func FindCompiledBinaries(root string) ([]string, error) {
+func FindCompiledBinaries(root string, policy contentPolicy) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -160,12 +133,12 @@ func FindCompiledBinaries(root string) ([]string, error) {
 			return nil
 		}
 		defer file.Close()
-		header := make([]byte, headerLength)
+		header := make([]byte, policy.headerLength())
 		n, readErr := file.Read(header)
 		if n <= 0 || (readErr != nil && n == 0) {
 			return nil
 		}
-		if looksExecutableFile(file, header[:n]) {
+		if looksExecutableFile(file, header[:n], policy) {
 			rel, relErr := filepath.Rel(root, path)
 			if relErr != nil {
 				rel = path
@@ -211,8 +184,8 @@ func IgnoredByGit(root string, paths []string) map[string]bool {
 //
 // A build output under an ignored path is left alone: building is not the
 // offence, putting the result somewhere it would be committed is.
-func CheckNoCompiledBinaries(root string) ([]string, error) {
-	found, err := FindCompiledBinaries(root)
+func CheckNoCompiledBinaries(root string, policy contentPolicy) ([]string, error) {
+	found, err := FindCompiledBinaries(root, policy)
 	if err != nil {
 		return nil, err
 	}

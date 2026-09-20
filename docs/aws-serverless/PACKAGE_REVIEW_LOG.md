@@ -1938,3 +1938,64 @@ found the twenty-three directories and, after AJ-5, reports clean. The
 reproduction in AJ-2 and AJ-4 was built outside the repository and deleted
 afterwards, so no fixture of the defect was left in the tree. The manifest was
 regenerated last.
+
+## 2026-09-20 — Closing N-47: one definition of acceptable content, read twice
+
+N-47 has been carried "unchanged" through six entries. It records that
+`tools/repocheck` and `scripts/verify_artifacts.py` implement the same byte
+test in two languages and can drift apart, and it named the two ways out:
+one calls the other, or a third artefact both read. The first is closed —
+the artifact-integrity workflow installs no Go toolchain, so the Python gate
+cannot shell out to `repocheck`, and `repocheck` must run with no Python
+assumption — so the second is the whole of it. This does that.
+
+The pattern was already here and unused for this: `tools/archcheck` and
+`tools/repocheck` both read `tools/config/dependency-inventory.json`. The new
+`tools/config/committed-content.json` carries the executable magic, the PE
+parameters and the exception list, and both gates load it. Neither keeps a
+private copy, so neither can disagree with the other about what a compiled
+executable is.
+
+Three disagreements were recorded when N-47 was raised. Two closed earlier:
+the git-ignore exemption (N-49) and the exception list, which became two empty
+lists that happened to agree. The third closes here.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AJ-1 | `tools/config/committed-content.json` is the definition, and both gates read it | Eight executable formats, the DOS/e_lfanew/PE parameters, and the exception list, each with the rationale a reviewer needs beside it. `tools/repocheck/policy.go` and `load_content_policy` in the Python script are two readers of one file, not two copies of one list |
+| AJ-2 | The Python gate names a Windows PE instead of calling it "not text" | The last of the three recorded disagreements. `repocheck` has followed `e_lfanew` since N-48; this did not, so a Go-emitted PE was refused here under the wrong name. Both now read the same offsets from the shared file. A PE was always *refused* here — its DOS header is full of NUL bytes — so this corrects a report, not a hole |
+| AJ-3 | An unreadable policy stops both gates rather than narrowing them | Missing, unparseable, wrong `schemaVersion`, no formats, bad hex, a magic under four bytes, an exception without a reason: each is an error in both implementations, never a fallback. The built-in copy a fallback would reach for is the second definition this change removes |
+| AJ-4 | The remaining difference is written into the file as deliberate | `verify_artifacts.py` also skips `.claude/worktrees/` and `settings.local.json`, which `repocheck` scans. That is not drift: the two answer different questions — what the manifest may pin, and what the working tree may hold — and a per-machine file is legitimately outside the first and inside the second |
+| AJ-5 | The four live documents that named the old constant now name the file | `README.md`, `AGENTS.md`, the change-governance skill and the `ev-technology-architect` agent definition. The `CONTENT_EXCEPTIONS` and `textExceptions` mentions in this log's earlier entries are **not** changed: they record what was true when written |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes at 444 files,
+`test-scripts` reporting 41, and the manifest was regenerated **last**. The
+count is 444 rather than the 442 this pass first measured because `2dc7ef5`
+(#30) landed while this was open and was merged in; `tools/repocheck/main.go`
+took both changes cleanly, loading the shared policy before the two rules that
+need it and leaving the new sync-duplicate rule beside them.
+
+Written test-first in both languages: the Go tests named `contentPolicy` before
+it existed and failed to compile, and the Python PE expectation was flipped to
+"compiled executable" and failed before `looks_executable` followed the offset.
+
+Seven mutations, each killed by at least one test. Python: never following the
+PE offset; falling back to a built-in list when the policy is unreadable;
+consulting the exception list before the executable branch. Go: returning a
+default policy instead of an error; a `headerLength` that ignores the PE
+parameters; a loader that drops the exception list; an unchecked
+`schemaVersion`. The sixth of those **survived the first run** — the shipped
+exception list is empty, and the test set `Exceptions` on the struct rather
+than loading a file that had one, so nothing proved the loader read the list at
+all. `policyFromFile` now builds a policy through the real loader, and the
+mutation dies.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | Consolidating `pr-verify.yml` and `artifact-integrity.yml` | Still not taken, and now with less reason to be. It was offered before as the way to let the artifact gate delegate to `repocheck` instead of duplicating its byte test — that was the one real argument for it, and a shared definition answers it without giving the artifact job a Go toolchain it does not otherwise need |
+| — | The machine-local paths | See AJ-4. Unifying them would mean either the manifest pinning per-machine files or `repocheck` ignoring a directory a binary could sit in; both are worse than the asymmetry |
+| N-52 | A rule for merge-garbled prose | Unchanged: the list half closed with the ordered-list check, and the prose half still needs a similarity threshold written down before it is measured (P-04) |

@@ -153,8 +153,9 @@ Before opening a pull request, confirm each item in the description:
    only when there are no errors, so content the verifier refuses stops the
    regeneration instead of being pinned. When a file that is not text stops it,
    delete the file; do not re-run the flag, which refuses with it. If the
-   content genuinely belongs, add its path to `CONTENT_EXCEPTIONS` in the
-   script — a reviewed change, and never available to a compiled executable. A
+   content genuinely belongs, add its path and reason to the `exceptions` list
+   in `tools/config/committed-content.json`, which `tools/repocheck` reads too
+   — a reviewed change, and never available to a compiled executable. A
    build output `git check-ignore` matches and git does not track is exempt and
    does not trip it.
 9. Run `python3 scripts/verify_artifacts.py` and inspect the diff.
