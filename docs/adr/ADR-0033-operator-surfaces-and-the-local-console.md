@@ -165,7 +165,11 @@ P-07, P-11, P-12, P-13, P-32. ADR-0022 (route shape, port to Media), ADR-0029
 - `test/localconsole`: a test proves it refuses to start with
   `AWS_LAMBDA_FUNCTION_NAME`, `AWS_EXECUTION_ENV` or
   `AWS_LAMBDA_RUNTIME_API` set; a test proves the verbs a screen offers equal
-  the transition table's; `make build-arm64` iterates `cmd/*` only.
+  the transition table's; every stage test runs over Tenant Management's real
+  use case and seeded store, and one proves that a tenant the store never
+  seeded, and a context the tenant holds no authority binding for, are
+  refused through the page; `make build-arm64` iterates `cmd/*` only, and
+  `make run-console` is the one way the console is started.
 - Each `docs/aws-serverless/operator-surfaces/<context>.md` cites the domain
   file whose transition table it reproduces.
 

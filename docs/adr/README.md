@@ -17,8 +17,10 @@ module identity and the owner's pre-G0 implementation exception, and
 resolution and Newsletter contexts, 0026 records the seams between them, and
 0027 and 0028 record Workflow operations and Product catalog, 0029 records the
 local development principal source, 0030 records the environment promotion and
-branch model, and 0031 and 0032 record the general-purpose news positioning
-with the tenant persona and the CPO intelligence extraction. Numbers are
+branch model, 0031 and 0032 record the general-purpose news positioning
+with the tenant persona and the CPO intelligence extraction, and 0033 records
+the shared transport admission ports, the per-context operator surfaces and
+the local operator console. Numbers are
 allocated
 from `main` after rebasing; two open branches never claim the same number
 (roadmap risk R-25).
@@ -68,6 +70,7 @@ sections, and a row in the index below.
 | 0030 | Environments are promotion targets selected by release ID, not long-lived branches; `main` stays the only long-lived branch and nothing promotes before G0 | Proposed | WP-0.4 | [ADR-0030](ADR-0030-environment-promotion-and-branch-model.md) |
 | 0031 | General-purpose news positioning and the tenant persona: an editorial remit owned by Content, a persona that is a projection owning nothing, and templates copied rather than bound | Proposed | WP-5.2 | [ADR-0031](ADR-0031-general-purpose-news-and-tenant-persona.md) |
 | 0032 | CPO and EPDK intelligence extraction to a separate product: the seam, the phases and the decisions that remain the owner's | Proposed | WP-3.1, WP-3.2 | [ADR-0032](ADR-0032-cpo-intelligence-extraction.md) |
+| 0033 | Operator surfaces and the local console: transport admission ports shared in `internal/platform/httpauth`, an inbound adapter and a derived surface document per context, and a developer-harness console at `test/localconsole` that acts only through the routes | Proposed | WP-1.6, G1 candidate evidence | [ADR-0033](ADR-0033-operator-surfaces-and-the-local-console.md) |
 
 `Not yet recorded` means the decision is required by the register and its
 context already exists in the package documents, but no record has been
