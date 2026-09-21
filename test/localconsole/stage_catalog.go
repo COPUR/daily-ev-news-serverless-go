@@ -102,7 +102,6 @@ func (s *catalogStage) RefusalCopy() map[string]string {
 		"invalid_chunk":         "A chunk carries the digest of the bytes it was read from and at most as many products as one chunk may hold.",
 		"invalid_reason":        "This decision records why. Give a reason.",
 		"refused":               "The catalogue's current state does not allow this command. For a migration that means it has no live version, or no product in the live version is in that category; otherwise the route could not record the change.",
-		"internal_error":        "The route could not complete this request. Check the log.",
 	}
 }
 

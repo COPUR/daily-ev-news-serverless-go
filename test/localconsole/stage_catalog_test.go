@@ -59,7 +59,7 @@ var (
 	catalogPhraseRe   = regexp.MustCompile(`Type the phrase <code>([a-z]+-[0-9a-f]{12})</code>`)
 )
 
-// requestImport offers a one-file import through the page and returns the
+// requestImport catalogOffers a one-file import through the page and returns the
 // import id the redirect named.
 func catalogRequest(t *testing.T, h *stageHarness, cookies []*http.Cookie, source string, chunks int) string {
 	t.Helper()
@@ -114,7 +114,7 @@ func catalogGoLive(t *testing.T, h *stageHarness, cookies []*http.Cookie, seed, 
 	return id
 }
 
-func offers(t *testing.T, body, what string) {
+func catalogOffers(t *testing.T, body, what string) {
 	t.Helper()
 	if !strings.Contains(body, what) {
 		t.Errorf("the page does not offer %q:\n%s", what, body[:min(1200, len(body))])
@@ -124,7 +124,7 @@ func offers(t *testing.T, body, what string) {
 func hides(t *testing.T, body, what string) {
 	t.Helper()
 	if strings.Contains(body, what) {
-		t.Errorf("the page offers %q and must not", what)
+		t.Errorf("the page catalogOffers %q and must not", what)
 	}
 }
 
@@ -134,42 +134,42 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	h := newCatalogHarness(t)
 	a := h.as(h.pair.A.Principal.Subject, tenanttest.TenantARaw)
 
-	// An unused catalogue reads as empty, not absent, and offers no governed
+	// An unused catalogue reads as empty, not absent, and catalogOffers no governed
 	// command: there is nothing to reclassify and nothing to roll back to.
 	rec := h.get(a, "/catalog")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("catalog page: %d %s", rec.Code, head(rec, 400))
 	}
 	body := rec.Body.String()
-	offers(t, body, "No version has been activated yet")
+	catalogOffers(t, body, "No version has been activated yet")
 	hides(t, body, `action="/catalog/migration"`)
 	hides(t, body, `action="/catalog/rollback"`)
 
 	rec = h.get(a, "/catalog/imports")
 	body = rec.Body.String()
-	offers(t, body, "No import has been offered")
-	offers(t, body, `action="/catalog/imports/request"`)
+	catalogOffers(t, body, "No import has been offered")
+	catalogOffers(t, body, `action="/catalog/imports/request"`)
 
 	// Offer a two-chunk file. 202 is a receipt, and the page says so.
 	first, second := catalogDigest("file-1/1"), catalogDigest("file-1/2")
 	id := catalogRequest(t, h, a, catalogSource(t, first, second), 2)
 	rec = h.get(a, "/catalog/imports/"+id+"?ok=requested")
 	body = rec.Body.String()
-	offers(t, body, "202 Accepted, a receipt of committed intent")
-	offers(t, body, `<span class="state">RECEIVED</span>`)
+	catalogOffers(t, body, "202 Accepted, a receipt of committed intent")
+	catalogOffers(t, body, `<span class="state">RECEIVED</span>`)
 	// From RECEIVED the table allows rejection and, through the reader, the
 	// move into VALIDATING. Validate and Activate are not offered.
-	offers(t, body, `action="/catalog/imports/`+id+`/reject"`)
-	offers(t, body, "Harness only: play the reader")
-	offers(t, body, `action="/catalog/imports/`+id+`/read_chunk"`)
-	offers(t, body, `action="/catalog/imports/`+id+`/fail_chunk"`)
+	catalogOffers(t, body, `action="/catalog/imports/`+id+`/reject"`)
+	catalogOffers(t, body, "Harness only: play the reader")
+	catalogOffers(t, body, `action="/catalog/imports/`+id+`/read_chunk"`)
+	catalogOffers(t, body, `action="/catalog/imports/`+id+`/fail_chunk"`)
 	hides(t, body, `/validate"`)
 	hides(t, body, `/activate"`)
 	if v := catalogVersionOn(t, body); v != "1" {
 		t.Fatalf("a requested import is at version 1, page says %s", v)
 	}
 
-	// The reader reports chunk 1. VALIDATING offers Validate and Reject and
+	// The reader reports chunk 1. VALIDATING catalogOffers Validate and Reject and
 	// still takes chunks.
 	catalogAct(t, h, a, id, "read_chunk", url.Values{
 		"expectedVersion": {"1"}, "chunk": {"1"}, "chunkHash": {first}, "vendor": {"Vendor Co"},
@@ -177,12 +177,12 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	})
 	rec = h.get(a, "/catalog/imports/"+id)
 	body = rec.Body.String()
-	offers(t, body, `<span class="state">VALIDATING</span>`)
-	offers(t, body, "1 of 2 chunks")
-	offers(t, body, `/validate"`)
-	offers(t, body, `/reject"`)
-	offers(t, body, "Harness only: play the reader")
-	offers(t, body, `name="chunk" value="2"`)
+	catalogOffers(t, body, `<span class="state">VALIDATING</span>`)
+	catalogOffers(t, body, "1 of 2 chunks")
+	catalogOffers(t, body, `/validate"`)
+	catalogOffers(t, body, `/reject"`)
+	catalogOffers(t, body, "Harness only: play the reader")
+	catalogOffers(t, body, `name="chunk" value="2"`)
 	hides(t, body, `/activate"`)
 
 	// Validating a partial file is offered by the table and refused by the
@@ -199,10 +199,10 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	catalogAct(t, h, a, id, "validate", url.Values{"expectedVersion": {"3"}})
 	rec = h.get(a, "/catalog/imports/"+id+"?ok=validate")
 	body = rec.Body.String()
-	offers(t, body, `<span class="state">VALIDATED</span>`)
-	offers(t, body, "Nobody outside this context can see it yet")
-	offers(t, body, `/activate"`)
-	offers(t, body, `/reject"`)
+	catalogOffers(t, body, `<span class="state">VALIDATED</span>`)
+	catalogOffers(t, body, "Nobody outside this context can see it yet")
+	catalogOffers(t, body, `/activate"`)
+	catalogOffers(t, body, `/reject"`)
 	hides(t, body, `/validate"`)
 	// A validated import takes no more chunks: the reader's panel is gone.
 	hides(t, body, "play the reader")
@@ -216,21 +216,21 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	catalogAct(t, h, a, id, "activate", url.Values{"expectedVersion": {"4"}})
 	rec = h.get(a, "/catalog/imports/"+id+"?ok=activate")
 	body = rec.Body.String()
-	offers(t, body, `<span class="state">ACTIVATED</span>`)
-	offers(t, body, "<strong>live</strong>")
-	offers(t, body, "is terminal; the table allows no transition from it")
+	catalogOffers(t, body, `<span class="state">ACTIVATED</span>`)
+	catalogOffers(t, body, "<strong>live</strong>")
+	catalogOffers(t, body, "is terminal; the table allows no transition from it")
 	hides(t, body, `<form method="post" action="/catalog/imports/`+id)
 
-	// The catalogue now points at it, lists what it says, and offers a
+	// The catalogue now points at it, lists what it says, and catalogOffers a
 	// migration but no rollback: no other version has been served.
 	rec = h.get(a, "/catalog")
 	body = rec.Body.String()
-	offers(t, body, "Live version <a class=\"id\" href=\"/catalog/imports/"+id+"\">")
-	offers(t, body, "Wallbox One")
-	offers(t, body, "Adapter Three")
-	offers(t, body, `action="/catalog/migration"`)
+	catalogOffers(t, body, "Live version <a class=\"id\" href=\"/catalog/imports/"+id+"\">")
+	catalogOffers(t, body, "Wallbox One")
+	catalogOffers(t, body, "Adapter Three")
+	catalogOffers(t, body, `action="/catalog/migration"`)
 	hides(t, body, `action="/catalog/rollback"`)
-	offers(t, body, "Nothing to roll back to")
+	catalogOffers(t, body, "Nothing to roll back to")
 
 	// A product page names the version that stated it.
 	rec = h.get(a, "/catalog/products")
@@ -249,8 +249,8 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	other := catalogGoLive(t, h, a, "file-2", "SKU-9|Nine|cables|WH-1|2")
 	rec = h.get(a, "/catalog")
 	body = rec.Body.String()
-	offers(t, body, "Live version <a class=\"id\" href=\"/catalog/imports/"+other+"\">")
-	offers(t, body, `<input type="hidden" name="to" value="`+id+`">`)
+	catalogOffers(t, body, "Live version <a class=\"id\" href=\"/catalog/imports/"+other+"\">")
+	catalogOffers(t, body, `<input type="hidden" name="to" value="`+id+`">`)
 	hides(t, body, `<input type="hidden" name="to" value="`+other+`">`)
 
 	// The rollback preview changes nothing and names the phrase; the typed
@@ -260,13 +260,13 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 		t.Fatalf("rollback preview: %d %s", rec.Code, head(rec, 600))
 	}
 	body = rec.Body.String()
-	offers(t, body, "Nothing has changed")
+	catalogOffers(t, body, "Nothing has changed")
 	pm := catalogPhraseRe.FindStringSubmatch(body)
 	if pm == nil || !strings.HasPrefix(pm[1], "rollback-") {
 		t.Fatalf("the preview names no phrase: %s", body[:min(1200, len(body))])
 	}
 	rec = h.get(a, "/catalog")
-	offers(t, rec.Body.String(), "Live version <a class=\"id\" href=\"/catalog/imports/"+other+"\">")
+	catalogOffers(t, rec.Body.String(), "Live version <a class=\"id\" href=\"/catalog/imports/"+other+"\">")
 
 	rec = h.post(a, "/catalog/rollback", url.Values{"reason": {"the second file was wrong"}, "to": {id}, "confirmation": {pm[1]}})
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/catalog?ok=rolled_back" {
@@ -274,10 +274,10 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	}
 	rec = h.get(a, "/catalog?ok=rolled_back")
 	body = rec.Body.String()
-	offers(t, body, "Rolled back: the catalogue points at the version named")
-	offers(t, body, "Live version <a class=\"id\" href=\"/catalog/imports/"+id+"\">")
-	offers(t, body, `<input type="hidden" name="to" value="`+other+`">`)
-	offers(t, body, "Wallbox One")
+	catalogOffers(t, body, "Rolled back: the catalogue points at the version named")
+	catalogOffers(t, body, "Live version <a class=\"id\" href=\"/catalog/imports/"+id+"\">")
+	catalogOffers(t, body, `<input type="hidden" name="to" value="`+other+`">`)
+	catalogOffers(t, body, "Wallbox One")
 
 	// A migration: preview, then a confirmation, then a validated import that
 	// still needs a person to activate it. 202 is a receipt.
@@ -286,16 +286,16 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 		t.Fatalf("migration preview: %d %s", rec.Code, head(rec, 600))
 	}
 	body = rec.Body.String()
-	offers(t, body, "move 2 products from chargers to wallboxes")
+	catalogOffers(t, body, "move 2 products from chargers to wallboxes")
 	pm = catalogPhraseRe.FindStringSubmatch(body)
 	if pm == nil || !strings.HasPrefix(pm[1], "reclassify-") {
 		t.Fatalf("the preview names no phrase: %s", body[:min(1200, len(body))])
 	}
-	// A category nobody is in previews with nothing affected and offers no
+	// A category nobody is in previews with nothing affected and catalogOffers no
 	// confirmation, because the route would refuse one.
 	rec = h.get(a, "/catalog/migration?"+url.Values{"reason": {"probe"}, "from": {"nowhere"}, "to": {"elsewhere"}}.Encode())
 	body = rec.Body.String()
-	offers(t, body, "would change nothing")
+	catalogOffers(t, body, "would change nothing")
 	hides(t, body, `name="confirmation"`)
 
 	rec = h.post(a, "/catalog/migration", url.Values{
@@ -310,14 +310,14 @@ func TestCatalogStoryThroughThePages(t *testing.T) {
 	}
 	rec = h.get(a, rec.Header().Get("Location"))
 	body = rec.Body.String()
-	offers(t, body, "Migration accepted: 202, a receipt of committed intent")
-	offers(t, body, `<span class="state">VALIDATED</span>`)
-	offers(t, body, `/activate"`)
+	catalogOffers(t, body, "Migration accepted: 202, a receipt of committed intent")
+	catalogOffers(t, body, `<span class="state">VALIDATED</span>`)
+	catalogOffers(t, body, `/activate"`)
 	hides(t, body, "<strong>live</strong>")
 
 	// The live catalogue is untouched until that second decision.
 	rec = h.get(a, "/catalog")
-	offers(t, rec.Body.String(), "Live version <a class=\"id\" href=\"/catalog/imports/"+id+"\">")
+	catalogOffers(t, rec.Body.String(), "Live version <a class=\"id\" href=\"/catalog/imports/"+id+"\">")
 }
 
 // --- (b) no tenant ---------------------------------------------------------------
@@ -432,7 +432,7 @@ func TestCatalogStalePageGetsTheRealConflict(t *testing.T) {
 		t.Fatalf("stale validate: %d %s", rec.Code, head(rec, 600))
 	}
 	if !strings.Contains(rec.Body.String(), `href="/catalog/imports/`+id+`"`) {
-		t.Error("the refusal page offers no way back to the import")
+		t.Error("the refusal page catalogOffers no way back to the import")
 	}
 	// Re-reading a chunk from a refreshed page is the domain's own refusal,
 	// not a version conflict: the chunk is already accounted for.
@@ -459,7 +459,7 @@ func TestCatalogWrongPhraseIsRefusedAndNothingMoves(t *testing.T) {
 		t.Error("the refusal page does not lead back to the preview")
 	}
 	rec = h.get(a, "/catalog")
-	offers(t, rec.Body.String(), "Live version <a class=\"id\" href=\"/catalog/imports/"+second+"\">")
+	catalogOffers(t, rec.Body.String(), "Live version <a class=\"id\" href=\"/catalog/imports/"+second+"\">")
 
 	// A version never served is not a target, and the route says so.
 	rec = h.get(a, "/catalog/rollback?"+url.Values{"reason": {"r"}, "to": {"imp_0000000000000000000001"}}.Encode())
@@ -479,7 +479,7 @@ func TestCatalogWrongPhraseIsRefusedAndNothingMoves(t *testing.T) {
 // --- the verbs are the table's ----------------------------------------------------
 
 // TestCatalogVerbsEqualTheTransitionTable is the ADR-0033 proof for this
-// stage: for every state, the actions the page offers are exactly the legal
+// stage: for every state, the actions the page catalogOffers are exactly the legal
 // pairs of the domain's table, and the reader's panel is offered exactly
 // where the import still takes chunks.
 func TestCatalogVerbsEqualTheTransitionTable(t *testing.T) {
@@ -498,7 +498,7 @@ func TestCatalogVerbsEqualTheTransitionTable(t *testing.T) {
 			}
 		}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf("%s: page offers %v, table allows %v", from, got, want)
+			t.Errorf("%s: page catalogOffers %v, table allows %v", from, got, want)
 		}
 		for _, v := range catalogOperatorVerbs(string(from)) {
 			if v.Action == "read_chunk" {
@@ -510,11 +510,11 @@ func TestCatalogVerbsEqualTheTransitionTable(t *testing.T) {
 			t.Errorf("%s: reader panel offered = %v, want %v", from, !reader, reader)
 		}
 		if from.IsTerminal() && (len(got) != 0 || catalogReaderMayReport(string(from))) {
-			t.Errorf("%s is terminal and the page offers %v", from, got)
+			t.Errorf("%s is terminal and the page catalogOffers %v", from, got)
 		}
 	}
 	if catalogVerbsFor("NOT_A_STATE") != nil || catalogReaderMayReport("NOT_A_STATE") {
-		t.Error("an unknown state offers verbs")
+		t.Error("an unknown state catalogOffers verbs")
 	}
 	for action := range catalogVerbRoutes {
 		if _, labelled := catalogVerbLabels[action]; !labelled {

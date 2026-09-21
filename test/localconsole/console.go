@@ -53,9 +53,13 @@ type Console struct {
 	mux       *http.ServeMux
 	routes    http.Handler
 	operators *operators
-	copy      map[string]string
-	log       *slog.Logger
-	clock     func() time.Time
+	// copy is each stage's own refusal copy, by slug; the shared set is the
+	// fallback. Per stage, because a generic code such as "refused" means
+	// one thing at one route and another at the next, and the operator's
+	// words for it must be the ones the stage that answered wrote.
+	copy  map[string]map[string]string
+	log   *slog.Logger
+	clock func() time.Time
 }
 
 // refusalCopier is the optional half of a Stage: the operator's words for the
@@ -91,15 +95,10 @@ func New(stages []Stage, ops *operators, authenticate func(http.Handler) http.Ha
 		}
 	}
 
-	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, log: log, clock: clock, copy: map[string]string{}}
-	for code, text := range refusalCopy {
-		c.copy[code] = text
-	}
+	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, log: log, clock: clock, copy: map[string]map[string]string{}}
 	for _, s := range stages {
 		if copier, ok := s.(refusalCopier); ok {
-			for code, text := range copier.RefusalCopy() {
-				c.copy[code] = text
-			}
+			c.copy[s.Slug()] = copier.RefusalCopy()
 		}
 	}
 
@@ -239,12 +238,12 @@ func (c *Console) render(w http.ResponseWriter, r *http.Request, status int, nam
 		}
 		p.Stages = append(p.Stages, v)
 	}
-	if p.Refusal != nil {
-		if copyText, ok := c.copy[p.Refusal.Code]; ok {
-			p.Refusal.Copy = copyText
-		} else {
-			p.Refusal.Copy = "The route refused this action."
+	if p.Refusal != nil && p.Refusal.Copy == "" {
+		slug := ""
+		if p.Stage != nil {
+			slug = p.Stage.Slug
 		}
+		p.Refusal.Copy = c.copyFor(slug, p.Refusal.Code)
 	}
 	var buf bytes.Buffer
 	if err := c.templates.ExecuteTemplate(&buf, name, p); err != nil {
@@ -257,6 +256,18 @@ func (c *Console) render(w http.ResponseWriter, r *http.Request, status int, nam
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// copyFor is the operator's words for a code: the stage's own first, then the
+// shared set, then a line that says only that the route refused.
+func (c *Console) copyFor(slug, code string) string {
+	if text, ok := c.copy[slug][code]; ok {
+		return text
+	}
+	if text, ok := refusalCopy[code]; ok {
+		return text
+	}
+	return "The route refused this action."
 }
 
 // refused renders a refusal for the page the operator acted from.

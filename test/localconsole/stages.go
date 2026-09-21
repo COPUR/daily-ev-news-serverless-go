@@ -74,7 +74,15 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Stage{session, acquire, dedup, review, assemble, runs}, nil
+	catalogAdmission, err := adm.For("catalog")
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := newCatalogStage(catalogAdmission, clock, log)
+	if err != nil {
+		return nil, err
+	}
+	return []Stage{session, acquire, dedup, review, assemble, runs, catalog}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,

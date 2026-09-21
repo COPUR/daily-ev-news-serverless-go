@@ -106,7 +106,7 @@ func (s *sessionStage) show(w http.ResponseWriter, r *http.Request, c *Console) 
 		}
 		data.Selection = &selection
 	} else {
-		data.Refusal = &refusalView{Status: rep.Status, Code: rep.Code, Message: rep.Message, Copy: c.copy[rep.Code]}
+		data.Refusal = &refusalView{Status: rep.Status, Code: rep.Code, Message: rep.Message, Copy: c.copyFor(s.Slug(), rep.Code)}
 	}
 	c.render(w, r, http.StatusOK, "session", page{Title: "Session", Stage: s.view(), Data: data})
 }
