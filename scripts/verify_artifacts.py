@@ -544,10 +544,10 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
         len(renders),
         len(proposal_sources),
     )
-    if counts != (76, 17, 1, 10, 10, 28):
+    if counts != (77, 18, 1, 10, 10, 28):
         errors.append(
             "AWS package provenance count mismatch: expected "
-            "76 total / 17 top-level docs / 1 frozen catalogue / 10 frozen "
+            "77 total / 18 top-level docs / 1 frozen catalogue / 10 frozen "
             "PlantUML / 10 frozen SVG / 28 proposals, got "
             f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / "
             f"{counts[4]} / {counts[5]}"

@@ -31,11 +31,29 @@ type Service struct {
 	runs        AcquisitionRunRepository
 	clock       sk.Clock
 	ids         sk.IdGenerator
+	// fetcher and rawItems are the connector seam. They are nil unless a
+	// composition root wires one, and the two use cases that read a source
+	// refuse while they are: a deployable that does not collect is built
+	// without a connector rather than with one it never calls.
+	fetcher  SourceFetcher
+	rawItems RawItemStore
+}
+
+// Option configures a Service beyond its required ports.
+type Option func(*Service)
+
+// WithConnector wires the seam that lets this service read a source and keep
+// what it read. Both are required together: a fetcher with nowhere to put the
+// bytes could collect only receipts, which is evidence for nothing.
+func WithConnector(fetcher SourceFetcher, rawItems RawItemStore) Option {
+	return func(s *Service) {
+		s.fetcher, s.rawItems = fetcher, rawItems
+	}
 }
 
 // NewService wires the ports. Nothing request-, user- or tenant-specific is
 // held here: one Service serves every tenant and the scope arrives per call.
-func NewService(policies SourcePolicyRepository, definitions PlatformSourceRepository, runs AcquisitionRunRepository, clock sk.Clock, ids sk.IdGenerator) (*Service, error) {
+func NewService(policies SourcePolicyRepository, definitions PlatformSourceRepository, runs AcquisitionRunRepository, clock sk.Clock, ids sk.IdGenerator, options ...Option) (*Service, error) {
 	switch {
 	case policies == nil:
 		return nil, newError(CodeMisconfigured, "the source policy repository port is not wired")
@@ -48,7 +66,11 @@ func NewService(policies SourcePolicyRepository, definitions PlatformSourceRepos
 	case ids == nil:
 		return nil, newError(CodeMisconfigured, "no id generator was injected")
 	}
-	return &Service{policies: policies, definitions: definitions, runs: runs, clock: clock, ids: ids}, nil
+	service := &Service{policies: policies, definitions: definitions, runs: runs, clock: clock, ids: ids}
+	for _, option := range options {
+		option(service)
+	}
+	return service, nil
 }
 
 // scopeFor derives the scope for one call and checks the grant it needs. It is
@@ -431,7 +453,7 @@ func policyResult(p *domain.SourcePolicy) PolicyResult {
 func runResult(r *domain.AcquisitionRun) RunResult {
 	return RunResult{
 		RunId: r.Id().String(), SourcePolicyId: r.PolicyId().String(), State: r.State().String(),
-		ItemCount: r.ItemCount(), Version: r.Version(), TerminalReason: r.TerminalReason(),
+		ItemCount: r.ItemCount(), BatchLimit: r.BatchLimit(), Version: r.Version(), TerminalReason: r.TerminalReason(),
 	}
 }
 

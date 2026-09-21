@@ -99,6 +99,10 @@ type RunResult struct {
 	SourcePolicyId string
 	State          string
 	ItemCount      uint32
+	// BatchLimit is the bound the run was admitted with. It is reported
+	// because a caller that collects for this run must not read more than the
+	// run will accept, and because a policy change mid-run does not raise it.
+	BatchLimit     uint32
 	Version        uint64
 	TerminalReason string
 }
