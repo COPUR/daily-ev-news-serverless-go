@@ -98,7 +98,14 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 			return nil, err
 		}
 	}
-	return []Stage{session, acquire, dedup, review, assemble, runs, catalog, cpo}, nil
+	// Administration is last because it is not a pipeline step. It shares the
+	// admission store, so a lifecycle or membership change made there is what
+	// every stage to its left is admitted against on the next request.
+	admin, err := newAdminStage(adm, log)
+	if err != nil {
+		return nil, err
+	}
+	return []Stage{session, acquire, dedup, review, assemble, runs, catalog, cpo, admin}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,

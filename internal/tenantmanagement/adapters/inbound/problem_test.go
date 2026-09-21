@@ -26,12 +26,13 @@ func TestRefusalSetIsClosed(t *testing.T) {
 		"invalid_request":            {http.StatusBadRequest, false},
 		"invalid_request_body":       {http.StatusBadRequest, false},
 		"internal_error":             {http.StatusInternalServerError, false},
-		"illegal_transition":         {http.StatusConflict, true},
-		"version_conflict":           {http.StatusConflict, true},
+		"illegal_transition":         {http.StatusConflict, false},
+		"version_conflict":           {http.StatusConflict, false},
+		"tenant_not_found":           {http.StatusNotFound, false},
+		"membership_not_found":       {http.StatusNotFound, false},
+		"membership_exists":          {http.StatusConflict, false},
 		"legal_hold_already_decided": {http.StatusConflict, true},
 		"legal_hold_undecided":       {http.StatusUnprocessableEntity, true},
-		"tenant_not_found":           {http.StatusNotFound, true},
-		"membership_not_found":       {http.StatusNotFound, true},
 		"run_not_found":              {http.StatusNotFound, true},
 	}
 	if len(refusals) != len(want) {
@@ -138,15 +139,23 @@ func TestStatusForMapsEveryKnownErrorToItsCode(t *testing.T) {
 	}
 }
 
-// The reserved codes have no producer: no error either register raises today
-// maps to them, so a test cannot claim to have reached one. When a route
-// reaches one, this test is what changes.
-func TestReservedCodesHaveNoProducerYet(t *testing.T) {
+// Which codes have a producer, and which are still allocated against nothing.
+//
+// This test is the one the earlier version of itself said would change when a
+// route reached a reserved code. The platform administration family reached
+// five of them — illegal_transition, version_conflict, tenant_not_found,
+// membership_not_found and the newly allocated membership_exists — and each
+// carries the meaning it was reserved with, which is the point of allocating
+// a code once. `run_not_found` is the last one with no producer: no run
+// repository port exists in this context.
+func TestRefusalCodeProducers(t *testing.T) {
 	everyKnownError := []error{
 		application.ErrMissingPort, application.ErrMalformedRequest, application.ErrUnverifiedPrincipal,
 		application.ErrNotFound, application.ErrScopeMismatch, application.ErrTenantNotAdmissible,
 		application.ErrNotAMember, application.ErrWrongCell, application.ErrResidencyViolation,
 		application.ErrServiceNotAllowlisted,
+		application.ErrNotPlatformScoped, application.ErrTenantNotFound, application.ErrMembershipNotFound,
+		application.ErrMembershipExists, application.ErrVersionConflict, application.ErrIllegalTransition,
 		domain.ErrInvalidLifecycleTransition, domain.ErrReceiptKindMismatch, domain.ErrReceiptOutOfSequence,
 		domain.ErrReceiptScopeMismatch, domain.ErrInvalidBoundedContext, domain.ErrInvalidWriterId,
 		domain.ErrInvalidAuthorityTransition, domain.ErrInvalidEntitlement, domain.ErrFeatureNotEntitled,
@@ -159,26 +168,32 @@ func TestReservedCodesHaveNoProducerYet(t *testing.T) {
 		domain.ErrReservationNotOpen, domain.ErrReservationConflict, domain.ErrInvalidRegion,
 		domain.ErrInvalidResidency, domain.ErrInvalidReceipt, domain.ErrInvalidRequestedTenant,
 	}
-	unproduced := map[string]bool{
-		"version_conflict": true, "tenant_not_found": true, "membership_not_found": true, "run_not_found": true,
-	}
+	unproduced := map[string]bool{"run_not_found": true}
 	for _, err := range everyKnownError {
 		if _, p := statusFor(err); unproduced[p.Code] {
-			t.Errorf("%v produces the reserved code %s", err, p.Code)
+			t.Errorf("%v produces %s, which the register says nothing produces", err, p.Code)
 		}
 	}
-	// And the reserved-but-unproduced codes are exactly those flagged.
-	for code, r := range refusals {
-		if r.Reserved && !unproduced[code] {
-			produced := false
-			for _, err := range everyKnownError {
-				if _, p := statusFor(err); p.Code == code {
-					produced = true
-				}
+	// Every other code in the register is reachable from some error. A code
+	// nothing can produce is either a spelling mistake or a promise, and both
+	// are worse than an absent code.
+	for code := range refusals {
+		if unproduced[code] {
+			continue
+		}
+		produced := false
+		for _, err := range everyKnownError {
+			if _, p := statusFor(err); p.Code == code {
+				produced = true
 			}
-			if !produced {
-				t.Errorf("%s is reserved with a producer in the register, but statusFor never yields it", code)
-			}
+		}
+		// The four codes the transport raises itself, never from an error.
+		switch code {
+		case "invalid_request_body", "internal_error", "unauthenticated", "not_admitted":
+			produced = true
+		}
+		if !produced {
+			t.Errorf("%s is in the register, but statusFor never yields it and no handler raises it", code)
 		}
 	}
 }

@@ -45,14 +45,22 @@ var refusals = map[string]refusal{
 	"invalid_request_body": {http.StatusBadRequest, "the request body could not be read as this operation's contract", false},
 	"internal_error":       {http.StatusInternalServerError, "the request could not be completed", false},
 
-	// Reserved for the lifecycle, placement and offboarding routes the surface
-	// design names and no use case serves yet.
-	"illegal_transition":         {http.StatusConflict, "the tenant's current state does not allow this operation", true},
-	"version_conflict":           {http.StatusConflict, "the record has changed since the version this request names", true},
+	// The platform administration family produces these. Each was reserved
+	// here before a use case existed; the administration use case is that
+	// use case, so they carry the meaning they were allocated with and not
+	// a new one. They are answered on the platform family only: on the two
+	// admission routes an absent record must stay one flat 403, because
+	// there a 404 would tell an unauthorized caller which tenants exist.
+	"illegal_transition":   {http.StatusConflict, "the tenant's current state does not allow this operation", false},
+	"version_conflict":     {http.StatusConflict, "the record has changed since the version this request names", false},
+	"tenant_not_found":     {http.StatusNotFound, "no such tenant", false},
+	"membership_not_found": {http.StatusNotFound, "no such membership", false},
+	"membership_exists":    {http.StatusConflict, "this subject already has a membership in this tenant", false},
+
+	// Reserved for the placement, entitlement and offboarding routes the
+	// surface design names and no use case serves yet.
 	"legal_hold_already_decided": {http.StatusConflict, "the legal hold on this offboarding run has already been decided", true},
 	"legal_hold_undecided":       {http.StatusUnprocessableEntity, "the legal hold on this offboarding run has not been decided", true},
-	"tenant_not_found":           {http.StatusNotFound, "no such tenant", true},
-	"membership_not_found":       {http.StatusNotFound, "no such membership", true},
 	"run_not_found":              {http.StatusNotFound, "no such run", true},
 }
 
@@ -86,6 +94,7 @@ func statusFor(err error) (int, problem) {
 		errors.Is(err, application.ErrScopeMismatch),
 		errors.Is(err, application.ErrNotFound),
 		errors.Is(err, application.ErrServiceNotAllowlisted),
+		errors.Is(err, application.ErrNotPlatformScoped),
 		errors.Is(err, sk.ErrAdmissionDenied),
 		errors.Is(err, sk.ErrTenantSuspended),
 		errors.Is(err, sk.ErrMembershipStale),
@@ -109,10 +118,23 @@ func statusFor(err error) (int, problem) {
 		errors.Is(err, domain.ErrInvalidOffboardingRun):
 		return refuseWith("invalid_request")
 
-	case errors.Is(err, domain.ErrInvalidLifecycleTransition),
+	case errors.Is(err, application.ErrIllegalTransition),
+		errors.Is(err, domain.ErrInvalidLifecycleTransition),
 		errors.Is(err, domain.ErrInvalidPlacementTransition),
 		errors.Is(err, domain.ErrOffboardingRunNotOpen):
 		return refuseWith("illegal_transition")
+
+	case errors.Is(err, application.ErrVersionConflict):
+		return refuseWith("version_conflict")
+
+	case errors.Is(err, application.ErrTenantNotFound):
+		return refuseWith("tenant_not_found")
+
+	case errors.Is(err, application.ErrMembershipNotFound):
+		return refuseWith("membership_not_found")
+
+	case errors.Is(err, application.ErrMembershipExists):
+		return refuseWith("membership_exists")
 
 	case errors.Is(err, domain.ErrLegalHoldAlreadyDecided):
 		return refuseWith("legal_hold_already_decided")
@@ -136,6 +158,14 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, status int, pa
 }
 
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
+	writeJSON(w, r, status, payload, h.log, "tenantmanagement: writing the response failed")
+}
+
+// writeJSON writes one answer with the headers every answer of this context
+// carries: no store, no sniffing, and a media type that says what it is. It
+// is shared by both handlers so that a second family cannot answer without
+// them.
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, payload any, log *slog.Logger, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -144,7 +174,7 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payl
 		return
 	}
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		h.log.ErrorContext(r.Context(), "tenantmanagement: writing the response failed", slog.String("error", err.Error()))
+		log.ErrorContext(r.Context(), message, slog.String("error", err.Error()))
 	}
 }
 

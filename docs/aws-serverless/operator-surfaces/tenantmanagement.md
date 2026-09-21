@@ -23,17 +23,29 @@ returns, every grant is one the application declares, and nothing — state,
 verb, role or code — is invented.
 
 The context is built to three layers: `domain`, `application`, and an
-`adapters/` directory holding the inbound HTTP adapter
-(`adapters/inbound/{handler.go,problem.go,response.go}`), the in-process
-admission source (`adapters/inbound/admission.go`) and an in-memory store for
-the six read-only ports (`adapters/outbound/memory.go`). It has no `cmd/`
-deployable, no `Save` or `Create` port, no outbox, no domain event, and one
-contract in code, `contracts/tenant-admission.v1.json`. The application
-exposes exactly two use cases, `AdmitActor` and `AdmitService`, both
-read-only. Everything below is proportioned to that fact: two routes are
-mounted, one on the public family and one on an internal family, and the nine
-target operations `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md`
-§5.10 lists are owed and recorded with what each lacks.
+`adapters/` directory holding two inbound HTTP handlers
+(`adapters/inbound/{handler.go,administration.go,problem.go,response.go}`),
+the in-process admission source (`adapters/inbound/admission.go`) and an
+in-memory store for the six read-only ports and the two administration ports
+(`adapters/outbound/memory.go`). It has no `cmd/` deployable, no outbox and
+no domain event, and one contract in code,
+`contracts/tenant-admission.v1.json`.
+
+The application exposes two use cases. `admission.go` holds `AdmitActor` and
+`AdmitService`, both read-only; `administration.go` holds
+`AdministrationService`, which reads across tenants and writes the account
+lifecycle and memberships under compare-and-set. They are separate because
+they serve different principals and therefore carry different refusal
+vocabularies: admission collapses every failure onto one answer so that a
+caller cannot learn which tenants exist, while administration answers a
+platform principal who can already list them and is told which record was
+missing or which version moved.
+
+Everything below is proportioned to that. Seven routes are mounted across
+three families — the bootstrap selection, the internal decision route, and
+the platform administration family — and of the eleven target operations
+`docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` §5.10 lists, four
+are now served and the rest are owed and recorded with what each lacks.
 
 ## 2. Authoritative sources
 
@@ -43,18 +55,21 @@ target operations `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md`
 | `internal/tenantmanagement/domain/membership.go` | Who belongs: `GrantMembership`, `ChangeGrants`, `Revoke`, `Binds`, the monotonic version |
 | `internal/tenantmanagement/domain/placement.go`, `entitlement.go`, `reservation.go`, `authority.go`, `holding.go`, `journal.go`, `provisioning.go`, `offboarding.go`, `vocabulary.go` | The other ten aggregates, the receipt vocabulary, the 36 untyped sentinels prefixed `tenantmanagement:` |
 | `internal/tenantmanagement/application/admission.go` | `AdmitActor`, `AdmitService`, `resolve`, `requireScope`, the six read-only ports and the clock, `MaxNonceLength` |
-| `internal/tenantmanagement/application/errors.go` | The ten application `Code` constants and their `&Error{Code}` sentinels |
+| `internal/tenantmanagement/application/administration.go` | `AdministrationService`, the operator lifecycle step table (`lifecycleStepTable`, `StepsFrom`, `StepReaches`, `ParseLifecycleStep`), the two administration ports, `DefaultPageLimit`/`MaxPageLimit`, and the read projections |
+| `internal/tenantmanagement/application/errors.go` | The sixteen application `Code` constants and their `&Error{Code}` sentinels |
 | `internal/sharedkernel/tenantcontext.go`, `grants.go`, `scope.go` | `AdmissionDecision`, `Principal`, the system allowlist, `NewTenantContext`, `NewSystemTenantContext`, `GrantSet`, `PlatformScope` (scope.go) |
 | `internal/platform/httpauth/principal.go`, `tenant.go` | `PrincipalSource`, `AdmissionSource` (principal.go), the two collapsed refusals `unauthenticated` and `not_admitted` with fixed messages (tenant.go) |
 | `contracts/tenant-admission.v1.json` | The closed decision contract |
 | `internal/tenantmanagement/adapters/inbound/handler.go` | `Routes()` (the bootstrap family: the selection), `InternalRoutes()` (the decision route), `SessionTenantSelectionsPath`, `InternalTenantAdmissionsPath`, the bounded decoder, `verifiedPrincipal`, `relayable` |
+| `internal/tenantmanagement/adapters/inbound/administration.go` | The platform administration family: `AdministrationHandler`, `AdministrationContextSource`, the four route constants, and the two recorded divergences from the catalogue (200 for every membership change; 202 with no command status URL) |
 | `internal/tenantmanagement/adapters/inbound/problem.go` | The closed refusal register, its reserved entries, `refuseWith`, `statusFor`; `TestRefusalSetIsClosed` holds the adapter to it |
 | `internal/tenantmanagement/adapters/inbound/response.go` | `selectionResponse` (what a browser receives) and `decisionResponse` (the v1 contract field for field) |
 | `internal/tenantmanagement/adapters/inbound/admission.go` | `InProcessAdmission`: the use case as an `httpauth.AdmissionSource`, bound to one bounded context at construction, minting the nonce per call |
 | `internal/tenantmanagement/adapters/inbound/tenant_isolation_test.go` | The paired fixtures through both routes |
-| `internal/tenantmanagement/adapters/outbound/memory.go` | `MemoryStore`: the six read-only ports over seeded records, with `Put*` methods a composition root seeds through |
+| `internal/tenantmanagement/adapters/outbound/memory.go` | `MemoryStore`: the six read-only ports and the two administration ports over the same records, with `Put*` methods a composition root seeds through |
 | `internal/content/adapters/outbound/admission.go` | The consumer's side of the v1 contract: `GET` with `subject` and `tenant` as query parameters, deny on anything but 200 |
 | `internal/content/adapters/inbound/{handler.go,problem.go,response.go}` | The route-shape and refusal-set precedent every adapter follows (ADR-0033 decision 2) |
+| `test/localconsole/stage_admin.go` | The administration page: the verbs it offers are `application.StepsFrom`, and the platform context it acts under is a borrowed service identity it labels as one |
 | `test/localconsole/{admission.go,stage_session.go,stages.go,operator.go,console.go}` | The harness: the seed and the per-context admission sources (admission.go); the Session stage that mounts `Routes()` and asks the selection route (stage_session.go); the tenant cookie is a navigation choice only and a typed subject or tenant is refused (operator.go) |
 | `docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §3, §4, §6, §7 | Target aggregates, state spellings, operations and grants, commands |
 | `docs/api/API_CATALOGUE.md` §4.3-4.5 | Session and tenant operations with profile, grant, status and deployable; access classes; SP-INT |
@@ -93,6 +108,26 @@ This document was first derived at an earlier commit, when the context had no
   for the selection route. The BOM gives FN-API-03 to `content-api`; the
   catalogue places `session.tenant.select` on FN-API-10 `session-api` with
   FN-API-11, and the comments now say FN-API-10.
+- The platform administration family exists and five of the register's
+  reserved codes now have producers. `AdministrationService`
+  (`application/administration.go`) and `AdministrationHandler`
+  (`adapters/inbound/administration.go`) serve `platform.tenants.list`,
+  `platform.tenants.get`, `tenants.lifecycle.change` and
+  `tenants.memberships.change`, plus a memberships listing the catalogue
+  puts on FN-API-01. `illegal_transition`, `version_conflict`,
+  `tenant_not_found` and `membership_not_found` carry the meanings they were
+  reserved with; `membership_exists` is newly allocated. They are answered on
+  the platform family only: on the two admission routes an absent record
+  stays one flat 403.
+- The guard §7.2 recorded as owed is closed. `ChangeGrants` and a second
+  `Revoke` on a revoked membership are refused by the use case as
+  `illegal_transition`, so an operator is never told they changed something
+  that was already gone. The aggregate still permits both; the guard is the
+  use case's, and `TestMembershipCommandsRefuseARevokedMembership` pins it.
+- The context has `Save` and `Create` ports now, on the account and the
+  membership only, both compare-and-set. It still has no outbox and no
+  domain event: P-15 is owed, not satisfied, and no command here publishes a
+  fact.
 - Isolation fixtures through both routes exist
   (`tenant_isolation_test.go`): a membership in Tenant A admits nothing in
   Tenant B; the same subject in two tenants is two memberships; every
@@ -110,9 +145,9 @@ context's application declares none of its own.
 | --- | --- | --- |
 | Bootstrap subject (class B) | A verified `sk.Principal` — subject, session, `Verified` set only by a verifier (`tenantcontext.go`, `httpauth.WithVerifiedPrincipal`). Locally, ADR-0029's Local token: no tenant, membership, grant or placement claim (`content/adapters/inbound/localtoken.go`). Class B carries no grant (`TENANT_ACCESS_IMPLEMENTATION_PLAN.md`) | `POST /v1/session/tenant-selections` for its own subject. Nothing else here; denied on every business route (`API_CATALOGUE.md`) |
 | Tenant member | `TenantMembership.Binds` true (`membership.go`) for an account with `MayAdmit` true (`account.go`), placement inside residency, entitlement profile and authority binding present (`admission.go`); grants are what the membership carries | The business contexts' routes according to those grants. No Tenant Management route is tenant-member class today |
-| Tenant administrator (`tenant:memberships:admin`) | **Nothing in code.** No `sk.Grant` constant exists in this context; the string appears only in documents (`TENANT_ACCESS_IMPLEMENTATION_PLAN.md`, `API_CATALOGUE.md`, DIA) and is absent from `tenanttest.FullGrants` (`sharedkernel/tenanttest/paired.go`). A membership could carry the string — `GrantSet` accepts any non-empty name — but no use case reads it | Nothing today. Proposed: `tenants.memberships.change` once a use case, a `Save` port with outbox (P-15), a grant constant declared here and a WP-0.3 register entry with a named owner exist (G0 evidence row 5 is `No`, `docs/gates/G0.md`) |
-| Platform operator (`platform:tenants:read/admin/place/export/offboard`) | **Nothing in code.** `sk.PlatformScope` exists (`scope.go`) but no constructor derives a platform-scoped context from a principal; `AdmitActor` yields only `TenantScope(requested)` (`vocabulary.go`). A `platform` assertion is not in the tenant-id grammar and is refused as `invalid_request` | Nothing today. Proposed: the `/v1/platform/tenants/...` family once a separately granted platform-admin adapter resolves and audits an explicit tenant target through Tenant Management (AGENTS.md boundaries); the acting-tenant banner is mandatory there |
-| System service (class S) | `AdmitService`: `ServiceAllowlist.Allows` (`admission.go`) and the kernel allowlist — outbox-relay, scheduler, reconciler, retention-sweeper (`tenantcontext.go`). No membership, no grants (`HasGrant` always false, `tenantcontext.go`) | The one command family the allowlist row names, in-process only: `AdmitService` returns `sk.TenantContext`, not a wire type (DDD-003), with no contract, so there is no route. Downstream it is wider than intent: Content's `scopeFor` skips the grant check for a system context and says narrowing it to a command family is not yet implemented (`content/application/service.go`) |
+| Tenant administrator (`tenant:memberships:admin`) | **Still nothing in code.** No `sk.Grant` constant exists in this context; the string appears only in documents (`TENANT_ACCESS_IMPLEMENTATION_PLAN.md`, `API_CATALOGUE.md`, DIA) and is absent from `tenanttest.FullGrants` (`sharedkernel/tenanttest/paired.go`). A membership could carry the string — `GrantSet` accepts any non-empty name — but no use case reads it | `tenants.memberships.change` exists as a use case and a route, but **not for this actor**: it is served on the platform family under a platform-scope system context, not on a tenant-member route under this grant. Declaring the grant, and moving the operation to a tenant-member route behind it, is WP-0.3's with a named owner (G0 evidence row 5 is `No`, `docs/gates/G0.md`). It still has no outbox: P-15 is owed |
+| Platform operator (`platform:tenants:read/admin/place/export/offboard`) | **Still nothing in code.** `sk.PlatformScope` exists (`scope.go`) but no constructor derives a platform-scoped context from a *principal*; `AdmitActor` yields only `TenantScope(requested)` (`vocabulary.go`), and a `platform` assertion is not in the tenant-id grammar. None of the five grant strings is declared | The `/v1/platform/tenants/...` family is mounted and reachable only where a composition root hands `AdministrationHandler` an `AdministrationContextSource`; with none wired, which is every deployable's default, it refuses every request as `not_admitted`. The one implementation is the local console, which borrows `sk.ServiceReconciler` (§8). Authority there is the platform system context itself and nothing finer: the family enforces no grant because none exists to enforce |
+| System service (class S) | `AdmitService`: `ServiceAllowlist.Allows` (`admission.go`) and the kernel allowlist — outbox-relay, scheduler, reconciler, retention-sweeper (`tenantcontext.go`). No membership, no grants (`HasGrant` always false, `tenantcontext.go`). Under `PlatformScope` the kernel mints the context directly, with no tenant record consulted, which is what `AdministrationContextSource` yields | The one command family the allowlist row names, in-process only: `AdmitService` returns `sk.TenantContext`, not a wire type (DDD-003), with no contract, so there is no route. Downstream it is wider than intent: Content's `scopeFor` skips the grant check for a system context and says narrowing it to a command family is not yet implemented (`content/application/service.go`) |
 | Calling deployable (FN-API-11 consumer) | Target: IAM SigV4 between deployables, not routable from the edge (SP-INT, `API_CATALOGUE.md`). In code the decision route trusts its private listener for the principal and re-checks everything else | `GET /v1/internal/tenant-admissions?subject=&tenant=` (`InternalRoutes()`) and the v1 decision. The console does not mount it: its stages reach the use case in process |
 | Local console operator (harness) | ADR-0029 local development credential: subject and session, no authority (`test/localconsole/operator.go`). The store is seeded so that every configured subject is a member of every configured tenant, carrying `tenanttest.FullGrants` or, for a subject whose name contains "reader", only the `:read` grants (`test/localconsole/admission.go`) | The selection route for any configured tenant and any seeded bounded context, and through it the grants the seed gave that subject |
 | Reader | Not modelled anywhere in the target | Nothing; no screen is drawn |
@@ -276,14 +311,58 @@ default (package comment; Pool §3 rule 4).
 
 ### 5.1 Mounted
 
-Both routes map onto `AdmitActor`. Refusals follow §6. The bootstrap family
-is `Routes()`; the decision route is `InternalRoutes()`, which a composition
-root mounts on a private listener.
+Three families. The bootstrap family is `Routes()` and the decision route is
+`InternalRoutes()`, both on `Handler` and both mapping onto `AdmitActor`; the
+platform administration family is `PlatformRoutes()` on
+`AdministrationHandler` and maps onto `AdministrationService`. A composition
+root mounts each on its own listener: the bootstrap family behind the edge,
+the decision route on loopback, the platform family on the platform
+operator's listener. Refusals follow §6.
 
 | Operation | Method and path | Use case | Grant | Success | Request | Response | BOM |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `session.tenant.select` | `POST /v1/session/tenant-selections` | `AdmitActor` — the verification half of DIA; the token-issuing half (ADR-0006) does not exist here | none: bootstrap class B (`TENANT_ACCESS_IMPLEMENTATION_PLAN.md`); the caller is a verified `sk.Principal` with a non-blank subject and nothing more (`verifiedPrincipal`) | `200` | body `tenantId` (candidate; `ParseRequestedTenant`), `nonce` (non-blank, at most `MaxNonceLength` = 64), `context` (bounded context slug, `ParseBoundedContext`); strict, bounded to 16 KiB by default; principal never in the body; `AssertedCell` from `Principal.Placement` as observed by the runtime. The decision is run through `sk.NewTenantContext` at this transport's clock and asserted against the tenant asked for (`relayable`) before it is answered | `tenantId, subject, lifecycle, membershipVersion, entitlementVersion, decidedAt, grants[]` (`selectionResponse`; grants sorted). Epochs and placement are withheld from a browser | FN-API-10 `session-api` (+ FN-API-11 verification, in-process in the harness) |
 | admission decision (no DIA §6 operation id; the port of `ROUTE_TO_OPERATION_DISPOSITION.md`) | `GET /v1/internal/tenant-admissions?subject=&tenant=` (`InternalTenantAdmissionsPath`), which the consumer reaches at the URL its configuration names (`cmd/content-editorial-api/main.go` `TENANT_ADMISSION_ENDPOINT`) | the `AdmissionSource` the handler was built with — `InProcessAdmission` over `AdmitActor` in the harness | none: SP-INT, IAM SigV4 between deployables (`API_CATALOGUE.md`); the route trusts its private listener for the principal | `200` | query `subject` (non-blank, at most 200 characters, the contract's bound), `tenant` (`ParseRequestedTenant`), both parsed before any port is consulted. The context and the nonce `resolve` requires come from the source, not the wire | the closed v1 contract, ten fields, `additionalProperties: false` (`decisionResponse`); a decision the kernel would refuse is answered as one 403, never relayed (`relayable`) | FN-API-11 `tenant-admission-api` |
+
+#### The platform administration family
+
+Served by `AdministrationHandler` (`adapters/inbound/administration.go`).
+Every route first verifies the principal, then asks the
+`AdministrationContextSource` a composition root wired, then checks that what
+came back is a system context in the platform scope; each step refuses on its
+own and none trusts the one before it. With no source wired the whole family
+answers `not_admitted`. No grant is enforced, because none is declared (§3).
+
+| Operation | Method and path | Use case | Grant | Success | Request | Response | Deployable |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `platform.tenants.list` | `GET /v1/platform/tenants?limit=&cursor=` (`PlatformTenantsPath`) | `ListTenants` | none declared | `200` | `limit` clamped to `DefaultPageLimit` = 25 / `MaxPageLimit` = 100 by the service, never by the port; a non-numeric limit is the default and not a refusal | `items[]` of `accountResponse` (`tenantId, state, kernelLifecycle, mayAdmit, tenantEpoch, recoveryAuthEpoch, lastReceiptSequence, regions[]`), `nextCursor` | **None allocated.** The catalogue puts the read on FN-API-01 `query-api`, marked NEW |
+| `platform.tenants.get` | `GET /v1/platform/tenants/{tenantId}` (`PlatformTenantPath`) | `GetTenant` | none declared | `200` | the path tenant, parsed by `ParseRequestedTenant` before any port is read | `tenantDetailResponse`: the account, `placement` and `entitlements` as nullable objects (an account in provisioning legitimately has neither, and `null` says absent where a zero object would say "placed in the empty cell"), and `steps[]` of `{step, reaches}` from `StepsFrom` | **None allocated**; FN-API-01, NEW |
+| `tenants.lifecycle.change` | `POST /v1/platform/tenants/{tenantId}/lifecycle` (`PlatformTenantLifecyclePath`) | `ChangeLifecycle` | none declared | `202` | body `step` (one row of the operator step table), `expectedTenantEpoch`, `reason` (non-blank, at most 500 characters); strict, bounded, unknown field refused | `accountResponse` carrying the state the aggregate actually reached — `lifecycle_start_receipt_pending`, `reactivating` or `offboarding_requested`, never `suspended` | **None allocated** |
+| `tenants.memberships.change` | `POST /v1/platform/tenants/{tenantId}/memberships` (`PlatformTenantMembershipsPath`) | `GrantMembership`, `ChangeGrants`, `RevokeMembership` | none declared | `200` | body `change` (`grant` \| `change_grants` \| `revoke`), `subject`, `grants[]`, `expectedVersion` (not read for `grant`). `change` is explicit so a client cannot revoke by sending an empty grant list | `membershipResponse` (`tenantId, subject, grants[], version, active`) | **None allocated**; the catalogue puts this on a tenant-member route (§5.3) |
+| memberships listing (no catalogue operation id; `tenant.memberships.list` is the nearest) | `GET /v1/platform/tenants/{tenantId}/memberships?limit=&cursor=` | `ListMemberships` | none declared | `200` | as the accounts listing; the account is read first, so a listing for a tenant that does not exist is `tenant_not_found` and not an empty page — an empty page means the tenant admits nobody, which is a different fact | `items[]` of `membershipResponse`, `nextCursor` | **None allocated**; FN-API-01, NEW |
+
+No schema exists under `contracts/` for any of these. They are Proposed wire
+types, separate from the application's own summaries (DDD-003, P-14), and no
+client may decode them strictly until one does.
+
+Two divergences from the catalogue are deliberate and recorded rather than
+hidden in the adapter:
+
+1. **A membership change answers 200 whether it adds or reduces.** The
+   catalogue and ADR-0013 decision 2 say 202 for a reduction, because the
+   loss of access is fenced by a receipt. This slice has no lane that issues
+   one, so a 202 would promise a fence that is never applied. When the
+   receipt lane exists, the status changes and this row is what changes with
+   it.
+2. **A lifecycle change answers 202 with no command status URL.** The 202 is
+   honest — the transition genuinely does not complete without the broker's
+   receipt — but `commands.get` (UX-001) has no producer here, so the answer
+   carries the state the aggregate reached and nothing to poll.
+
+The `reason` a lifecycle command carries is required and not stored: no field
+on `TenantAccount` holds it and no journal entry is written here. It is
+refused when blank so that a client written against the catalogue is not
+silently accepted while sending nothing.
 
 The `TenantSelection` and `TenantSelectionResult` schemas the catalogue names
 (`API_CATALOGUE.md`, `contracts/paths/session.yaml`) do not exist under
@@ -295,16 +374,17 @@ types, separate from `sk.AdmissionDecision` (DDD-003, P-14), not a contract.
 Each row names the domain method that would back it and what is missing.
 None has a use case, a `Save` port, an outbox (P-15), a declared grant
 constant or a contract schema; the platform rows also lack a platform-scope
-admission path (§3).
+admission path for a human principal (§3). The four operations §5.1 now
+serves are struck from this table; what is still owed for them — a declared
+grant, a deployable, an outbox, a contract schema, a receipt lane and a
+command-status route — is recorded in §5.1 and §9 rather than here.
 
 | Operation (catalogue line) | Path and status | Grant (documents only) | Domain method | Screen |
 | --- | --- | --- | --- | --- |
 | `session.memberships.list` | `GET /v1/session/memberships` → 200 | none, class B | **none**: `MembershipRepository.Load` takes `(scope, subject)` (`admission.go`); no list-by-subject port, no DATA-15 projection | stage panel reads configuration instead (§8) |
-| `tenant.get`, `tenant.memberships.list` | `GET /v1/tenant`, `GET /v1/tenant/memberships` → 200 | `tenant:read`, `tenant:memberships:admin` | reads served by FN-API-01 `query-api`, marked NEW; no port here | account detail, membership list |
-| `tenants.memberships.change` | `POST /v1/tenant/memberships` → 200 add / 202 reduction; `expectedVersion` | `tenant:memberships:admin` | `GrantMembership`, `ChangeGrants`, `Revoke` | membership list and detail |
-| `platform.tenants.list`, `platform.tenants.get` | `GET /v1/platform/tenants[/{tenantId}]` → 200 | `platform:tenants:read` | reads via FN-API-01, NEW | account list and detail |
-| `tenants.provision` | `POST /v1/platform/tenants` → 202 | `platform:tenants:admin` | `RequestProvisioning` | provisioning list |
-| `tenants.lifecycle.change` | `POST /v1/platform/tenants/{tenantId}/lifecycle` → 202; `expectedTenantEpoch`, reason | `platform:tenants:admin` | `RequestSuspension`, `RequestReactivation` | account detail |
+| `tenant.get` | `GET /v1/tenant` → 200 | `tenant:read` | read served by FN-API-01 `query-api`, marked NEW; no tenant-member port here. The same facts are readable on the platform family (§5.1), which is a different actor |
+| `tenants.memberships.change` as a **tenant-member** route | `POST /v1/tenant/memberships` → 200 add / 202 reduction; `expectedVersion` | `tenant:memberships:admin` | served on the platform family instead (§5.1); moving it behind a tenant-member grant needs that grant declared (WP-0.3) and a receipt lane for the 202 | membership list and detail |
+| `tenants.provision` | `POST /v1/platform/tenants` → 202 | `platform:tenants:admin` | `RequestProvisioning`: gated on a `TENANT_BOOTSTRAP` receipt, and no lane issues one | provisioning list |
 | `tenants.entitlements.change` | `PUT /v1/platform/tenants/{tenantId}/entitlements` → 200 increase / 202 reduction; `expectedPolicyVersion` | `platform:tenants:admin` | `Revise` | entitlement detail |
 | `tenants.placement.change` | `POST .../placements` → 202; expected epochs and cell | `platform:tenants:place` | `BeginPlacementChange` | placement detail |
 | `tenants.exports.create` | `POST .../exports` → 202; reason | `platform:tenants:export` | `StartExportRun` (created by FN-WRK-18A after the intent) | export list |
@@ -334,10 +414,11 @@ Body is `{"code","message"}` with `Cache-Control: no-store`; the message is
 fixed and carries no input; the cause goes to the log with the tenant as an
 attribute (`problem.go`; UX-002).
 
-### 6.1 Shipped: reachable through the two mounted routes
+### 6.1 Shipped: reachable through the mounted routes
 
 Reproduced from the `refusals` register in `problem.go`; `statusFor` is the
-mapping.
+mapping. One register serves all three families, because the vocabulary is
+the context's; which codes a family can answer with is the family's.
 
 | Code | Status | Message | From |
 | --- | --- | --- | --- |
@@ -347,30 +428,61 @@ mapping.
 | `invalid_request_body` | 400, 413 over the bound | the request body could not be read as this operation's contract | the adapter's strict bounded decoder: malformed JSON, an unknown field, a second document; POST only |
 | `internal_error` | 500 | the request could not be completed | `application.ErrMissingPort`; any port error passed through unwrapped; a code outside the register, which `refuseWith` answers as this rather than inventing a message |
 
-The flatness of `not_admitted` is deliberate: which check refused tells an
-unauthorized caller which tenants exist or which it belongs to. A screen
-cannot build 'you lack this grant' from a 403; capability-shaped UI comes
-from the `grants[]` the selection returned.
+The flatness of `not_admitted` is deliberate on the two admission routes:
+which check refused tells an unauthorized caller which tenants exist or which
+it belongs to. A screen cannot build 'you lack this grant' from a 403;
+capability-shaped UI comes from the `grants[]` the selection returned. On
+those routes `application.ErrNotFound` therefore collapses to this 403 and
+never to a 404.
+
+On the platform administration family it is also what
+`ErrNotPlatformScoped` answers as, which is every refusal of the seam: an
+unwired context source, a source that errored, and a source that yielded
+anything but a system context in the platform scope.
+
+#### Answered on the platform administration family only
+
+These five carry the meanings they were reserved with in the register; the
+family in §5.1 is their producer. They are 404 and 409 rather than one flat
+403 because the caller already holds a platform-scope context and can list
+every tenant: withholding which record was missing would hide their typo and
+reveal nothing.
+
+| Code | Status | Message | From |
+| --- | --- | --- | --- |
+| `tenant_not_found` | 404 | no such tenant | `application.ErrTenantNotFound` — `AccountAdministration.Load` answered `ErrNotFound`, or a save found no account |
+| `membership_not_found` | 404 | no such membership | `application.ErrMembershipNotFound` — `MembershipAdministration.Load` answered `ErrNotFound` under an existing tenant |
+| `membership_exists` | 409 | this subject already has a membership in this tenant | `application.ErrMembershipExists` — a second `grant` for one subject, which would restart the version at 1 and un-fence every context issued against the first |
+| `version_conflict` | 409 | the record has changed since the version this request names | `application.ErrVersionConflict` — `expectedTenantEpoch` or `expectedVersion` is not the record's current one. Compared in the use case *before* the aggregate is asked to transition, and again in the port under its own lock, so staleness never reaches a screen dressed as a malformed request |
+| `illegal_transition` | 409 | the tenant's current state does not allow this operation | `application.ErrIllegalTransition` — the lifecycle left the state the step is legal from, or the membership is revoked. The second is the guard §7.2 recorded as owed, and it is the use case's: the aggregate permits `ChangeGrants` and a second `Revoke` on a revoked membership and would advance the version each time |
 
 ### 6.2 Reserved: allocated in the register for the owed routes, reachable through none today
 
 These entries carry `Reserved: true` in `problem.go`, so a code is allocated
 once and never re-used with another meaning. Their messages are the code's.
+`TestRefusalCodeProducers` holds the adapter to exactly this list: every
+other code in the register is reachable from some error or raised by a
+handler, and a code nothing can produce is either a spelling mistake or a
+promise.
 
 | Code | Status | Message | From |
 | --- | --- | --- | --- |
-| `illegal_transition` | 409 | the tenant's current state does not allow this operation | `domain.ErrInvalidLifecycleTransition` (`account.go`), `ErrInvalidPlacementTransition` (`placement.go`), `ErrOffboardingRunNotOpen` (`offboarding.go`), mapped in `statusFor`. In the target these are raised by the broker after the API's 202 and reach the operator through command status (P-21, UX-001); in the in-process harness they would be synchronous |
-| `version_conflict` | 409 | the record has changed since the version this request names | **no producer in either register.** The `expectedVersion` / `expectedTenantEpoch` / `expectedPolicyVersion` comparisons the catalogue names exist in no use case |
-| `legal_hold_already_decided` | 409 | the legal hold on this offboarding run has already been decided | `domain.ErrLegalHoldAlreadyDecided` (`offboarding.go`), mapped in `statusFor` |
-| `legal_hold_undecided` | 422 | the legal hold on this offboarding run has not been decided | `domain.ErrLegalHoldUndecided` (`offboarding.go`), mapped in `statusFor` |
-| `tenant_not_found` | 404 | no such tenant | no producer: `application.ErrNotFound` is `not_admitted` on both mounted routes; a platform read would map it here |
-| `membership_not_found` | 404 | no such membership | no producer: would be `application.ErrNotFound` from `MembershipRepository.Load` under an admitted scope |
-| `run_not_found` | 404 | no such run | no producer; no run repository port exists yet |
+| `legal_hold_already_decided` | 409 | the legal hold on this offboarding run has already been decided | `domain.ErrLegalHoldAlreadyDecided` (`offboarding.go`), mapped in `statusFor` but reachable through no route: no offboarding-decision use case exists |
+| `legal_hold_undecided` | 422 | the legal hold on this offboarding run has not been decided | `domain.ErrLegalHoldUndecided` (`offboarding.go`), same |
+| `run_not_found` | 404 | no such run | **no producer at all**; no run repository port exists in this context |
+
+`illegal_transition` also carries `domain.ErrInvalidLifecycleTransition`
+(`account.go`), `ErrInvalidPlacementTransition` (`placement.go`) and
+`ErrOffboardingRunNotOpen` (`offboarding.go`) through `statusFor`. In the
+target those are raised by the broker after the API's 202 and reach the
+operator through command status (P-21, UX-001); the administration family's
+own producer is the use-case guard in §6.1, which is synchronous.
 
 `ErrInvalidEntitlement` is raised both for malformed input and for a
-non-increasing policy version (§4.4); a mutating use case must compare the
-expected version first so that staleness reaches a screen as
-`version_conflict`, not `invalid_request`.
+non-increasing policy version (§4.4); when a revision use case exists it must
+compare the expected version first so that staleness reaches a screen as
+`version_conflict`, not `invalid_request` — the pattern
+`ChangeLifecycle` and the two membership commands already follow.
 
 ### 6.3 Never on the operator wire
 
@@ -390,7 +502,8 @@ context's `Routes()` through its Session stage (`stage_session.go`). Every
 page acts only by issuing a request to a mounted `/v1` route; a screen whose
 route is not mounted is specified here so that its verb set is derived once
 from the table, and is not rendered until the route exists. Of the screens
-below, only 7.0 exists. A verb that would be
+below, 7.0, 7.1 and 7.2 exist; 7.3 and 7.4 exist as the read-only panels of
+7.1; the rest do not. A verb that would be
 refused is not offered; six disabled buttons is a worse screen than none.
 No tenant identifier is rendered as a name, and none is ever typed. No
 accessibility NFR exists (the families are AVL, CAP, CMP, CST, DAT, DEP, MED,
@@ -432,56 +545,94 @@ built; what follows describes it.
   id in code font as identifiers; no aggregate carries a tenant display name
   (`TenantSummary`, `API_CATALOGUE.md`, is NEW with no schema).
 
-### 7.1 TenantAccount — list ('Tenants by lifecycle') and detail
+### 7.1 TenantAccount — list ('Tenants') and detail — exists
 
-- **List reads**: opaque id, the fifteen-state Go lifecycle, `TenantEpoch`,
-  `RecoveryAuthEpoch`, `MayAdmit`; `KernelLifecycle` beside it as 'what
-  admission sees', never instead of it. No verb. No read route
-  (`platform.tenants.list` is NEW on FN-API-01).
-- **Detail verbs by state**: `active` → Request suspension (202
-  'suspension requested; the tenant keeps serving until the start fence
-  receipt'); `suspended` → Request reactivation (202), Request
-  offboarding (202, SP-PD with reason); every other state → none.
-- **Empty**: 'No such tenant.' **Conflict**: 'The tenant's lifecycle epoch
-  has moved since you read it. Re-read; the screen shows the new state and
-  offers only its verbs.' Never re-send with the new epoch automatically.
-- **Refusal copy**: `illegal_transition` — 'The tenant is no longer in the
-  state this action needs. Re-read; the receipt-gated steps between states
-  are the broker's, not yours.'; `version_conflict` — 'This tenant changed
-  since you read it.'; `not_admitted` — 'You may not act on this tenant.'
+The Administration stage (`test/localconsole/stage_admin.go`) is this screen
+as built; what follows describes it. Both pages are the platform family of
+§5.1 and need no tenant selection — they list every tenant — so, unlike a
+tenant-scoped stage, only the operator has to be chosen.
 
-### 7.2 TenantMembership — list and detail
+- **List reads**: `GET /v1/platform/tenants`. Opaque id, the fifteen-state Go
+  lifecycle, `TenantEpoch`, `RecoveryAuthEpoch`, `LastReceiptSequence`,
+  `MayAdmit`, residency; `KernelLifecycle` in its own column as 'what
+  admission sees', never instead of the domain state. For a healthy tenant
+  the two spell the same word; they diverge where it matters, and a
+  suspending tenant reads `suspending` to an operator and `suspended` to
+  admission. No verb on the list.
+- **Detail reads**: `GET /v1/platform/tenants/{tenantId}` and the memberships
+  listing. The account, the placement and entitlement panels of 7.3 and 7.4
+  read-only, the memberships of 7.2, and the verbs.
+- **Detail verbs by state**: exactly `steps[]`, which is
+  `application.StepsFrom` filtered by the current state and nothing the
+  console keeps: `active` → Request suspension; `suspended` → Request
+  reactivation, Request offboarding; every other state → none. Each form
+  carries the `expectedTenantEpoch` the page was drawn with and a required
+  reason, and names the state the step reaches, which is the waiting state
+  and never the destination.
+- **Empty**: a state with no operator step shows 'This tenant's state offers
+  an operator no step' and says why — the transitions out of it consume a
+  receipt or are a worker's. **Conflict**: `version_conflict`, keyed on the
+  code, telling the operator to reload; the page never re-sends with the new
+  epoch.
+- **Refusal copy**: the stage's `RefusalCopy()`, keyed on the code
+  (`illegal_transition`, `version_conflict`, `tenant_not_found`,
+  `membership_not_found`, `membership_exists`, `invalid_request`,
+  `not_admitted`), with the route's fixed message beneath it.
+- **Honesty banner**: the list carries a `harness-only` panel saying the page
+  acts under a borrowed service identity, because no platform principal
+  exists (§8).
 
-- **List reads**: subject, sorted grants, version, active. **Verb**: Grant
-  membership (subject and at least one grant). No read route
-  (`tenant.memberships.list` is NEW on FN-API-01; no list port here).
-- **Detail verbs by state**: `active` → Change grants (an addition 200,
-  a reduction 202 'accepted; takes effect at the receipt'), Revoke (202
-  'revocation accepted; the membership stays active until the receipt');
-  `revoked` → none. The code does not refuse `ChangeGrants` or a second
-  `Revoke` on a revoked membership and would advance the version again; offering them would let an operator believe they did something.
-  A use case must guard this; recorded for the owner.
+### 7.2 TenantMembership — list and detail — exists
+
+Built as a section of the tenant detail page rather than as its own screen: a
+membership is read and changed in the context of the tenant it belongs to,
+and a separate page would mean carrying a tenant identifier between two
+screens for no gain.
+
+- **List reads**: `GET /v1/platform/tenants/{tenantId}/memberships`. Subject,
+  sorted grants, version, active.
+- **Verbs by state**: `active` → Change grants, Revoke, both carrying the
+  `expectedVersion` the page was drawn with; `revoked` → none, and the page
+  says why. The guard this section previously recorded as owed is closed:
+  `ChangeGrants` and a second `Revoke` on a revoked membership are refused as
+  `illegal_transition` by the use case, so an operator is never told they
+  changed something that was already gone. Both changes answer 200, not the
+  catalogue's 202 for a reduction (§5.1 divergence 1).
+- **Grant**: a form at the foot of the page, subject plus checkboxes for the
+  grants in `tenanttest.FullGrants`. A grant is chosen and never typed; a
+  grant the console does not know cannot be granted from the page, which is
+  the register doing its job. A second grant for one subject is
+  `membership_exists`.
 - **Empty**: 'No memberships in this tenant. A tenant with no membership
-  admits nobody.' **Conflict**: 'This membership changed since you read it
-  (expectedVersion). Re-read; your unsent grant set is kept on screen.'
-- **Refusal copy**: `invalid_request` — 'A membership must keep at least one
-  grant; to remove all access, revoke it instead.'; `membership_not_found`
-  — 'No such membership in this tenant.'
+  admits nobody.' **Conflict**: `version_conflict`, keyed on the code.
+- **Refusal copy**: `invalid_request` — a membership keeps at least one
+  grant; to remove all access, revoke instead. Sending no grants is refused
+  by the route, not by the page: the page does not decide that on the route's
+  behalf.
 
-### 7.3 TenantPlacement — list and detail
+### 7.3 TenantPlacement — read-only panel of 7.1 — exists
 
 - **Reads**: cell, region, state, epoch, target cell when fencing or
-  migrating. **Detail verbs by state**: `settled` → Begin placement change
+  migrating; an absent placement is reported as absent and does not fail the
+  read, because an account in provisioning legitimately has none. **No verb
+  in any state**: `BeginPlacementChange` is gated on a placement start fence
+  receipt and this slice has no lane that issues one, so the panel says so
+  rather than offering a button. The verbs below are what the screen would
+  offer when that lane exists.
+- **Would-be detail verbs by state**: `settled` → Begin placement change
   (202 'move requested; the current cell keeps serving until the start
   fence'); `fencing`, `migrating`, `unknown` → none.
 - **Conflict**: 'The placement epoch moved since you read it. Re-read; if a
   move is in flight the screen offers nothing.' **Refusal copy**:
   `illegal_transition` — 'A placement change is already in progress.'
 
-### 7.4 EntitlementProfile — list and detail
+### 7.4 EntitlementProfile — read-only panel of 7.1 — exists
 
 - **Reads**: policy version, budget reference (never an amount), sorted
-  features and quotas. **Detail verb**: Revise (version above current,
+  features and quotas; an absent profile is reported as absent. **No verb**:
+  `Revise` has no use case. The verb below is what the screen would offer
+  when one exists.
+- **Would-be detail verb**: Revise (version above current,
   budget, at least one non-zero quota; 200 increase / 202 reduction).
 - **Conflict**: 'The policy version moved since you read it. Re-read.' Note
   for the use case owner: `Revise` raises `ErrInvalidEntitlement` for a
@@ -553,8 +704,23 @@ built; what follows describes it.
 
 ## 8. What is harness-only and why
 
-No route is harness-only: both mounted routes are served by a BOM row. The
-harness-only material is not a route:
+No route is harness-only. The two admission routes are served by a BOM row;
+the five platform administration routes are served by none, which is a
+different problem and is recorded in §5.1 and §9, not here. The harness-only
+material is not a route:
+
+0. **The borrowed platform identity** (`test/localconsole/stage_admin.go`).
+   No platform principal exists: `httpauth` derives tenant contexts only, and
+   the kernel's sole platform-scoped constructor takes an allowlisted
+   `SystemService`. The stage therefore implements
+   `AdministrationContextSource` by minting one context for
+   `sk.ServiceReconciler` — the one allowlisted service whose job is to read
+   and repair tenant control records — and the page says so in a labelled
+   panel rather than letting an operator believe they hold platform
+   authority. The operator's own credential is still verified by the adapter
+   before the seam is asked, and the seam refuses an unverified principal
+   again rather than trust that order. Allocating a real identity is the
+   owner's (§9).
 
 1. **The seed** (`test/localconsole/admission.go`). `InProcessAdmission` and
    `MemoryStore` are the context's own adapters and are not harness-only;
@@ -588,7 +754,34 @@ the application-level `TestTenantIsolationAdmissionRefusesARecordFromAnotherScop
 
 - **Grants.** `tenant:memberships:admin` and `platform:tenants:*` are
   documented and undeclared. Declaring them is WP-0.3's, with a named owner;
-  G0 evidence row 5 is `No`.
+  G0 evidence row 5 is `No`. Until they exist the platform administration
+  family enforces authority at one granularity — a system context in the
+  platform scope — and cannot tell a reader from an administrator.
+- **Who the platform administration family belongs to.** No BOM row carries
+  it. The catalogue puts its reads on FN-API-01 `query-api` (NEW) and leaves
+  its commands unhomed; a separate platform tenant-administration deployable,
+  with its own role and its own reach into DATA-11, is the technology
+  architect's to allocate. The routes exist so a screen can be built and
+  reviewed before that allocation, not instead of it.
+- **A platform principal.** The console borrows a service identity (§8).
+  Whether tenant administration gets a `SystemService` of its own, or the
+  kernel grows a constructor for a human platform operator, is a
+  shared-kernel change with its own review.
+- **The outbox.** `ChangeLifecycle`, `GrantMembership`, `ChangeGrants` and
+  `RevokeMembership` write a record and publish nothing. Tenant Management
+  declares no domain event type, so there is no fact to publish and P-15 is
+  owed. Every consumer of a lifecycle or membership change learns of it by
+  asking admission again, which is correct for admission and is not a
+  substitute for an event.
+- **The receipt lane.** Four lifecycle transitions and one placement
+  transition consume a `SecurityReceipt` that `RecoveryJournal.IssueReceipt`
+  produces. Nothing in this slice issues one, so every lifecycle path stops
+  at its first waiting state. That is why the page offers three steps and not
+  fifteen, and why a membership reduction answers 200.
+- **The index the accounts listing reads.** `AccountAdministration.List` is a
+  platform-scope read across tenant-leading partitions. In the proposed
+  DynamoDB store that is an index read, not a scan; which index and what its
+  key is has no DATA row and is the data architect's.
 - **The decision route's bounded context.** The consumer sends `subject`
   and `tenant` only; `resolve` requires a nonce and a bounded context, and
   the adapter takes both from the `AdmissionSource` it was built with. Over

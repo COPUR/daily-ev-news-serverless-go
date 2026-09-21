@@ -2265,3 +2265,81 @@ own policy.
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
 manifest was regenerated **last**.
+
+## 2026-09-21 — The tenant administration page, and five reserved codes get producers
+
+The owner asked for the tenant administration page. Until this change Tenant
+Management could only answer questions about tenants; it could not change
+one. The account lifecycle, the membership that admits anyone, the placement
+and the entitlement profile were all read-only ports behind one use case
+whose whole job was admission. This entry records the second use case, the
+platform family that serves it, and the page.
+
+The scope is the account lifecycle and memberships. Provisioning, entitlement
+revision, placement change, exports and offboarding decisions are not in it,
+and the reason is the same for each: they need a security receipt that the
+recovery journal issues and the broker consumes, or a step-up authentication,
+and this slice has neither lane. Building them would have meant a page whose
+buttons the aggregates refuse.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AN-1 | A second use case, not a wider first one | `AdministrationService` (`application/administration.go`) is separate from `AdmissionService` because the two serve different principals and therefore owe different refusals. Admission collapses every failure onto one 403 so a caller cannot learn which tenants exist; administration answers a platform principal who can already list them, so an absent record is a 404 that saves them a typo and reveals nothing. One service doing both would have had to pick one vocabulary |
+| AN-2 | Two ports, both compare-and-set | `AccountAdministration` and `MembershipAdministration` add a listing and a write to the ports admission already declares. The account's `tenantEpoch` guards a lifecycle change and the membership's `version` guards a membership change, because those are the values an already-issued context is fenced against: a write that did not name the version it read would un-fence contexts an operator never saw. The comparison happens twice — in the use case before the aggregate is asked to transition, and in the port under its own lock — so a stale caller is told the record moved rather than being told the transition was illegal, which would be true and would send them to re-read the wrong thing |
+| AN-3 | The read-only ports stay read-only | Placement and entitlements are the ports admission declares, reused and not widened. This use case shows both and changes neither, so a save port for either would be authority it must not have |
+| AN-4 | A lifecycle step table, checked against the aggregate | Three of `TenantAccount`'s fifteen transitions are an operator's; the rest are the broker's, four of them receipt-gated. `lifecycleStepTable` names those three with the state each is legal from and the state it reaches, and `StepsFrom` filters it. `TestTheStepTableMatchesTheAggregate` walks every state and every row: a step the table offers must be one the aggregate performs to the state the table names, and a step it withholds must be one the aggregate refuses. The table cannot drift from `account.go` without that test failing |
+| AN-5 | The guard §7.2 recorded as owed is closed | `TenantMembership` permits `ChangeGrants` and a second `Revoke` on a revoked membership and advances the version each time. The operator-surface document recorded that a use case owes a guard, because an operator told their change succeeded on a membership that admits nobody has been told something untrue. Both are now refused as `illegal_transition`, and a test proves the version does not move |
+| AN-6 | Five reserved refusal codes get producers | `illegal_transition`, `version_conflict`, `tenant_not_found` and `membership_not_found` were allocated in this context's register with no producer, precisely so a later route could not re-use them with another meaning. This is that route, and each carries the meaning it was reserved with. `membership_exists` is newly allocated: a second grant for one subject would restart the version at 1 and un-fence every context issued against the first, which is not a version conflict and not a malformed request. `run_not_found` is the last code with no producer |
+| AN-7 | The platform family, gated on a seam that is nil everywhere | `AdministrationHandler` follows the precedent `platform-source-api` and the CPO platform view already set: it answers only where a composition root hands it an `AdministrationContextSource`, and every deployable's default is none, so mounting it by accident yields a family that refuses everything. The handler verifies the principal, asks the seam, and then checks that what came back is a system context in the platform scope — three steps, none trusting the one before it, and the use case checks again |
+| AN-8 | Two divergences from the catalogue, recorded rather than hidden | A membership change answers 200 whether it adds or reduces: ADR-0013 decision 2's 202-for-a-reduction is about a receipt this slice has no lane for, and a 202 would promise a fence that is never applied. A lifecycle change answers 202 with no command status URL: the 202 is honest, because the transition genuinely does not complete without the broker's receipt, but `commands.get` has no producer here |
+| AN-9 | The page derives its verbs and shares the store | `test/localconsole/stage_admin.go` renders exactly `steps[]`, which is the use case's table filtered by the current state, and each form carries the epoch the page was drawn with. It is built over the same `MemoryStore` the console admits through, so a suspension made on the page is a 403 at every other stage on the next request — which is the point of the page, and what a second store would have turned into a simulation |
+| AN-10 | The page says whose identity it is borrowing | No platform principal exists: `httpauth` derives tenant contexts only and the kernel's one platform-scoped constructor takes an allowlisted `SystemService`. The stage mints a context for `sk.ServiceReconciler` and carries a labelled panel saying so. Inventing a `SystemService` for tenant administration would have been a shared-kernel change made in passing |
+
+### Fixtures
+
+Through the use case: every read and every command refuses the zero context,
+a tenant context and a system context under a tenant scope; the step table
+against the aggregate; a suspension request reaching the waiting state and
+not `suspended`; a stale epoch and a stale version; a revoked membership
+refusing both commands without moving the version; an absent placement and
+profile reported as absent rather than failing the read; a port failure
+passed through and never reported as an absent record. Tenant A, Tenant B and
+the platform scope: each tenant lists only its own membership, A's subject is
+not a member of B, suspending A leaves B admitting, and an account filed
+under another tenant's scope is refused as a scope mismatch.
+
+Through the routes: the whole family refusing with no seam wired; an
+unverified principal refused before the seam is asked; a seam that yields a
+tenant context refused; the 202 carrying the state the aggregate reached;
+each refusal code at its status; an unknown field and a second document; a
+refusal body carrying no tenant and no subject.
+
+Through the store: the accounts listing refusing a tenant scope and an unset
+scope; paging without repeating or skipping; the epoch and version
+comparisons including a replayed write; a foreign record refused; and the
+administration and admission ports proven to read the same records.
+
+Through the console: the operator with no credential redirected; an active
+tenant offering one verb and a waiting tenant none; the suspension refused at
+the Review and Session stages afterwards; a stale epoch rendered as
+`version_conflict` with the code on the page; a form with no epoch refused
+before the route is called; the membership story from grant to revocation
+including the second-grant and second-revoke refusals; a membership granted
+in Tenant A invisible in Tenant B.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `tenants.provision` | `RequestProvisioning` is gated on a `TENANT_BOOTSTRAP` receipt and nothing issues one |
+| — | `tenants.entitlements.change`, `tenants.placement.change` | `Revise` has no use case; `BeginPlacementChange` is gated on a placement start fence receipt. Both are shown read-only, with the panel saying why there is no verb |
+| — | `tenants.exports.create`, `tenants.offboarding-decisions.create` | Both need SP-PD step-up authentication, which this harness cannot perform, and the offboarding run has no repository port |
+| — | An outbox for the four commands | Tenant Management declares no domain event type, so there is no fact to publish. P-15 stays owed, and this change does not pretend otherwise |
+| — | A declared grant | `platform:tenants:*` and `tenant:memberships:admin` are documented and undeclared. Declaring them is WP-0.3's with a named owner; until then the family enforces one granularity and cannot tell a reader from an administrator |
+| — | A BOM row for the family | No deployable carries it. The catalogue puts the reads on FN-API-01 `query-api` (NEW) and leaves the commands unhomed; allocating a platform tenant-administration deployable is the technology architect's |
+| — | The index the accounts listing reads | A platform-scope read across tenant-leading partitions is an index read in DynamoDB, not a scan. No DATA row allocates one; the memory store walks its keys and says so |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
+manifest was regenerated **last**.

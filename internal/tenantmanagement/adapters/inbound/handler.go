@@ -130,7 +130,20 @@ type selectionRequest struct {
 // decode reads a bounded body and rejects unknown fields and trailing
 // documents.
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
+	return decodeStrict(w, r, into, h.maxBodyBytes, h.refuse)
+}
+
+// refuseFunc is how a handler answers a refusal. Both handlers in this
+// package have one, and the decoder takes it rather than a handler, so the
+// bounded strict decode is written once and neither family can drift into a
+// laxer one.
+type refuseFunc func(w http.ResponseWriter, r *http.Request, status int, p problem, cause error)
+
+// decodeStrict reads a bounded body and rejects unknown fields and trailing
+// documents. A body over the bound is 413; everything else the decoder
+// refuses is 400, with the cause in the log and never in the answer.
+func decodeStrict(w http.ResponseWriter, r *http.Request, into any, maxBodyBytes int64, refuse refuseFunc) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 
@@ -140,12 +153,12 @@ func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool 
 		if errors.As(err, &tooLarge) {
 			status = http.StatusRequestEntityTooLarge
 		}
-		h.refuse(w, r, status, p, err)
+		refuse(w, r, status, p, err)
 		return false
 	}
 	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
 		status, p := refuseWith("invalid_request_body")
-		h.refuse(w, r, status, p, errors.New("the request body carries more than one document"))
+		refuse(w, r, status, p, errors.New("the request body carries more than one document"))
 		return false
 	}
 	return true
