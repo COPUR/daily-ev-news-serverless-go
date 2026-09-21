@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-19
+Last reviewed: 2026-09-21
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -2136,3 +2136,210 @@ The threshold entry is commit `90a5c78`, which contains the rule, the number and
 its argument and no check and no scan. The implementation and this entry come
 after it, so the ordering P-04 requires is in the history rather than claimed
 here.
+
+## 2026-09-21 — Every pipeline component gets a transport, a surface and a console stage
+
+The owner asked for the project to be finished across backend, data and
+frontend, with a UI and a UX for each pipeline component. Under the pre-G0
+boundary that request has one honest reading, and this entry records the
+reading it was built under: the code tier is open by the ADR-0021 exception,
+the cloud tier is not, and nothing built here is deployed or authoritative.
+"Backend" is an inbound HTTP adapter per bounded context against the BOM row
+already allocated for it. "Data" is Tenant Management's in-memory store, the
+one store the platform still lacked, behind the ports the admission use case
+declares; the DynamoDB tier stays locked. "Frontend" is a surface document
+derived from each context's code and a local operator console that serves
+stdlib HTML over the real routes, which ADR-0033 records as a developer
+harness and not as the dashboard of the development plan's section 8.3. The
+decisions are in ADR-0033 (Proposed); this entry is the evidence for them.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AL-1 | The transport's admission ports move to `internal/platform/httpauth` | `PrincipalSource`, `AdmissionSource`, the request-context key and `TenantContextFor` live once. Content keeps its names as aliases; its wire output is byte-identical. `TestTenantIsolationEveryAdmissionNegativeCollapsesToOneRefusal` ranges over every paired negative and requires the same 403 |
+| AL-2 | An inbound adapter per context: acquisition, dedup, newsletter, workflowops, catalog, cpointelligence and tenantmanagement | Each has `Routes()`, a closed refusal set in `problem.go`, wire types in `response.go`, strict bounded decoding and paired `TestTenantIsolation*` fixtures through the routes. Routes that no BOM row serves are marked harness-only in the adapter's package comment and in the surface document |
+| AL-3 | Tenant Management's adapters, the slice every other one depends on | `POST /v1/session/tenant-selections` (FN-API-10, session.tenant.select) and the FN-API-11 decision route answering `contracts/tenant-admission.v1.json` field for field. Both run the decision through the kernel at the transport's clock and re-assert the requested tenant before relaying it, so nothing the kernel would refuse leaves the context as a yes. Twelve codes, seven of them reserved for routes no use case serves yet, with a test that says which. `InProcessAdmission` is the use case as an `httpauth.AdmissionSource`; `MemoryStore` files every record under a `TENANT#` partition and refuses the platform and an unset scope as a defect, never as not-found |
+| AL-4 | The console admits through the real use case | `newAdmissions` seeds the store from the process configuration: an active account, a placement in the console's cell, an entitlement profile, an authority binding per bounded context and one membership per subject, read-only for a subject named reader. Each stage receives the in-process source for its own bounded context. The Session stage is the tenant switcher: its page posts the operator's choice to the real selection route and shows what came back, the grants and versions on a 200 or the one flat refusal. Picking an operator lands there |
+| AL-5 | Eight console stages in pipeline order: Session, Acquire, Deduplicate, Review, Assemble, Runs, Catalog, CPO stations | Every page acts only by issuing a request to a mounted `/v1` route with the operator's credential; no page reads a service, a repository or the domain for state. Verbs are derived from each domain's transition table at request time, and where an aggregate has only a guard, from that guard, with the derivation tested against the table in every stage. Refusal copy is keyed on the code and kept per stage, because a generic code such as `refused` means one thing at the Deduplicate route and another at the Catalog route. No script, and the page CSP allows none |
+| AL-6 | One shared test harness over the seeded store | No stage test stands in for admission. Every stage proves the no-tenant redirect, the reader refused on a mutation with the code the route returned, Tenant A's records invisible to Tenant B through the pages, and a stale page receiving `version_conflict` and then `illegal_transition` where the adapter has those codes. The CPO stage, which has no mutation, proves the refusal with a tenant nobody seeded instead and says so |
+| AL-7 | Surface documents under `docs/aws-serverless/operator-surfaces/` | One per context and an index, derived from the code on this branch: purpose, authoritative sources, actors, the transition table reproduced from the domain file it cites, routes with use case, grant, status and BOM row, the refusal set with the errors each code maps from, one screen per aggregate list and detail with verbs by state, what is harness-only and why, and what the document does not decide |
+| AL-8 | `make run-console` and the ADR index row | The one way the console is started; it names the seeded tenant and no cloud service. ADR-0033 is indexed and its enforcement section now names the seeded-store tests |
+
+### Deviations from the designs, recorded rather than resolved
+
+The stage builders worked from surface designs drafted before the adapters
+existed. Where a design and the code disagreed, the code won, and the
+disagreement is written at the top of the stage file. The ones that matter:
+
+- Acquisition's subscribe screen is not built: no route lists platform
+  definitions and the repository port is load-only. The subscriptions route
+  is mounted; no page posts to it, and the list page says so.
+- Acquisition and Catalog have no single-record read, so a detail page pages
+  the listing until it finds the id, bounded, and an id on no page renders the
+  adapter's not-found code with the console's own honest words.
+- Dedup's candidate pool starts empty in the console, so a pass compares
+  nothing; offering candidates is the projector's job over Content's facts,
+  and a page may not touch the store. The run page states this plainly.
+- Workflow operations offers `begin_stage` from ACCEPTED only, as the drive
+  loop in `test/pipeline` does, although the route would also accept it from
+  STALLED and AWAITING_REVIEW; retry and resume cover those two, and the
+  table test proves every legal pair is reachable through some offered verb.
+- Newsletter's page refuses a POST whose `expectedVersion` is missing or
+  zero, because in that application zero means "whatever is there now" and a
+  page must never act on a version it did not read. Whether the adapter
+  should refuse zero is the context owner's contract question.
+- CPO intelligence has no in-memory reader in its outbound package, only the
+  EPDK client, so the stage holds a seeded station reader and watch reader of
+  its own, both failing closed on a foreign scope. The platform family is
+  reached through a system context the stage builds in process; no human
+  principal can reach it, and the page says so.
+- No stage overrides the shared copy for `not_admitted`, `unauthenticated`,
+  `invalid_request`, `invalid_request_body`, `version_conflict` or
+  `illegal_transition`, although several designs asked for per-screen
+  wording. The flat refusal is the point (P-07), and the copy stays flat.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The section 8.3 Vite and TypeScript SPA | It is a separate repository by the domain and integration architecture's section 12, and ADR-0033 leaves open whether the console's page structure seeds its information architecture. Building it here would put a second front end in a repository whose gate has not opened |
+| — | Tenant Management's nine owed operations (lifecycle, membership, placement, offboarding) | Each lacks a use case and a save port; the codes are reserved in the adapter's register so that a later route cannot re-use one with another meaning. The surface document lists them |
+| — | Moving `LocalTokenVerifier` from Content to `httpauth` | ADR-0033 decision 5 leaves it open on purpose; the console reaches it through Content's package, which is a harness import and not a shipped one |
+| — | A DynamoDB store behind Tenant Management's ports | Cloud tier; closed until `docs/gates/G0.md` reads Approved. The partition key the memory store files under is the one that store would use |
+| — | The Content and editorial adapter's rework | It was already the shape the others copy; only its ports moved |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes; the manifest
+was regenerated **last**. `test-tenant-isolation` reports 465 runs across the
+module. Tenant Management's two adapter packages carry 34 tests and the
+console 49, all over the seeded store. The console binary was started on a
+loopback port, an operator picked, and every stage page answered 200 with no
+error logged; the build remains outside `make build-arm64`.
+
+## 2026-09-21 — The platform source catalogue and the subscribe page, held to DIA-041
+
+The owner asked where the scrapers and the hosts to be fetched are, and then
+for the catalogue and the subscribe page to be built so that the
+implementation fits `docs/architecture/C4_AND_SEQUENCE_VIEWS.md`. The
+answer to the first question is recorded in the operator-surface document:
+the connectors and the hosts live in the current Node.js platform, which
+stays the authority; this repository holds the policy model and now a
+catalogue. This entry records the second.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AM-1 | `PlatformSourceRepository` gains `List` | The platform scope is named explicitly on the port, as `Load` already required. The memory store lists under the platform partition in key order with the inventory's opaque cursor; a tenant scope is refused at the key and reads nothing |
+| AM-2 | Two use cases, one per plane of DIA-041 | `ListPlatformSources` is the tenant-side read on `source-api`: tenant admission, the read grant, and a read of the platform scope, the same read `Subscribe` performs for one definition. `ListPlatformSourcesForPlatform` is `platform.sources.list` on `platform-source-api`: it refuses anything but a system context in the platform scope before any port is read |
+| AM-3 | The routes | `GET /v1/tenants/{tenantId}/sources/definitions` on the tenant handler, Proposed name `sources.definitions.list` because the API catalogue names no discovery operation (F-1 reports the gap). `GET /v1/platform/sources` on a second handler in the same package, `PlatformHandler`, which answers only where a composition root wires a `PlatformContextSource`; every deployable's default is none, so it refuses everything until the platform operator's client and grant exist |
+| AM-4 | The wire shape carries the endpoint | A definition is the platform's published offer and a subscriber is entitled to know which host it would be reading. The user agent and the robots decision stay the platform's, and a test proves they never appear |
+| AM-5 | The console seeds an enablement record | `test/localconsole/testdata/platform-sources.json` follows the source enablement pattern: version, default off, enabled keys, aliases that resolve to a canonical key and are never a second key. The hosts are the ones the repository's own documents already name: the EPDK station register the current platform's facade reads, and the ZES tariff page from the pattern's example; a third is a fixture host so a feed subscription can be walked end to end. A loader refuses a record that enables by default |
+| AM-6 | The subscribe page | The Acquire inventory shows the catalogue with one Subscribe form per row; the definition id is a hidden field the route listed, never typed. The subscription's detail offers Enable and Disable, never Revise compliance. A subscription to a disabled definition can be enabled and its run is refused with `policy_disabled`; the panel says so before the operator learns it from the route |
+| AM-7 | The platform family in the console | `GET /acquire/platform` shows the catalogue as `platform-source-api` serves it, under a system context built in process for the scheduler, with the enablement record beside it, labelled harness-only in the same way as the CPO stage's platform family |
+| AM-8 | The C4 view and the implementation held together | A paragraph under DIA-041 states how the platform-reference plane is exercised in code: `source-api` reads the platform reference table for a subscription and the catalogue and never writes it; `platform-source-api` lists it and will be its only writer; the `platformOperator` client and grant drawn in the view do not exist in code |
+
+### Fixtures
+
+Through the adapter: an admitted tenant lists the catalogue with the endpoint
+and without the platform's promises; the catalogue is byte-identical for
+Tenant A and Tenant B while A's subscription is invisible to B; A's member
+under B's path is refused; a membership without the read grant is refused
+like a foreign tenant; the platform family refuses with no source wired, a
+refusing source, a tenant context and a zero context, answers under a system
+context, and verifies the operator's credential before asking the seam.
+Through the console: the seeded record's enablement and alias resolution;
+the full subscribe story including the stale-promise refusal and the
+disabled-definition run refusal; the reader seeing the catalogue and refused
+on subscribe; two tenants reading one catalogue and each subscribing to its
+own policy.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `platform.sources.change` (CMD-ACQ-003) | No use case, no save port for a definition, no platform-operator admission; a definition is still filed by platform administration outside any route, which in the harness is the composition root |
+| — | A single-definition read on the platform family | Not needed by any screen yet; the catalogue page is the read |
+| — | The real hosts of the current platform's `sources` collection | Not in this repository; their migration into `PlatformSourceDefinition` and `SourcePolicy` records is a WP-8 cohort with reconciliation and rollback, not a seed |
+| — | An operation identifier for the tenant-side catalogue read | Allocated in the API catalogue by its owner; the surface document carries the Proposed name |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
+manifest was regenerated **last**.
+
+## 2026-09-21 — The tenant administration page, and five reserved codes get producers
+
+The owner asked for the tenant administration page. Until this change Tenant
+Management could only answer questions about tenants; it could not change
+one. The account lifecycle, the membership that admits anyone, the placement
+and the entitlement profile were all read-only ports behind one use case
+whose whole job was admission. This entry records the second use case, the
+platform family that serves it, and the page.
+
+The scope is the account lifecycle and memberships. Provisioning, entitlement
+revision, placement change, exports and offboarding decisions are not in it,
+and the reason is the same for each: they need a security receipt that the
+recovery journal issues and the broker consumes, or a step-up authentication,
+and this slice has neither lane. Building them would have meant a page whose
+buttons the aggregates refuse.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AN-1 | A second use case, not a wider first one | `AdministrationService` (`application/administration.go`) is separate from `AdmissionService` because the two serve different principals and therefore owe different refusals. Admission collapses every failure onto one 403 so a caller cannot learn which tenants exist; administration answers a platform principal who can already list them, so an absent record is a 404 that saves them a typo and reveals nothing. One service doing both would have had to pick one vocabulary |
+| AN-2 | Two ports, both compare-and-set | `AccountAdministration` and `MembershipAdministration` add a listing and a write to the ports admission already declares. The account's `tenantEpoch` guards a lifecycle change and the membership's `version` guards a membership change, because those are the values an already-issued context is fenced against: a write that did not name the version it read would un-fence contexts an operator never saw. The comparison happens twice — in the use case before the aggregate is asked to transition, and in the port under its own lock — so a stale caller is told the record moved rather than being told the transition was illegal, which would be true and would send them to re-read the wrong thing |
+| AN-3 | The read-only ports stay read-only | Placement and entitlements are the ports admission declares, reused and not widened. This use case shows both and changes neither, so a save port for either would be authority it must not have |
+| AN-4 | A lifecycle step table, checked against the aggregate | Three of `TenantAccount`'s fifteen transitions are an operator's; the rest are the broker's, four of them receipt-gated. `lifecycleStepTable` names those three with the state each is legal from and the state it reaches, and `StepsFrom` filters it. `TestTheStepTableMatchesTheAggregate` walks every state and every row: a step the table offers must be one the aggregate performs to the state the table names, and a step it withholds must be one the aggregate refuses. The table cannot drift from `account.go` without that test failing |
+| AN-5 | The guard §7.2 recorded as owed is closed | `TenantMembership` permits `ChangeGrants` and a second `Revoke` on a revoked membership and advances the version each time. The operator-surface document recorded that a use case owes a guard, because an operator told their change succeeded on a membership that admits nobody has been told something untrue. Both are now refused as `illegal_transition`, and a test proves the version does not move |
+| AN-6 | Five reserved refusal codes get producers | `illegal_transition`, `version_conflict`, `tenant_not_found` and `membership_not_found` were allocated in this context's register with no producer, precisely so a later route could not re-use them with another meaning. This is that route, and each carries the meaning it was reserved with. `membership_exists` is newly allocated: a second grant for one subject would restart the version at 1 and un-fence every context issued against the first, which is not a version conflict and not a malformed request. `run_not_found` is the last code with no producer |
+| AN-7 | The platform family, gated on a seam that is nil everywhere | `AdministrationHandler` follows the precedent `platform-source-api` and the CPO platform view already set: it answers only where a composition root hands it an `AdministrationContextSource`, and every deployable's default is none, so mounting it by accident yields a family that refuses everything. The handler verifies the principal, asks the seam, and then checks that what came back is a system context in the platform scope — three steps, none trusting the one before it, and the use case checks again |
+| AN-8 | Two divergences from the catalogue, recorded rather than hidden | A membership change answers 200 whether it adds or reduces: ADR-0013 decision 2's 202-for-a-reduction is about a receipt this slice has no lane for, and a 202 would promise a fence that is never applied. A lifecycle change answers 202 with no command status URL: the 202 is honest, because the transition genuinely does not complete without the broker's receipt, but `commands.get` has no producer here |
+| AN-9 | The page derives its verbs and shares the store | `test/localconsole/stage_admin.go` renders exactly `steps[]`, which is the use case's table filtered by the current state, and each form carries the epoch the page was drawn with. It is built over the same `MemoryStore` the console admits through, so a suspension made on the page is a 403 at every other stage on the next request — which is the point of the page, and what a second store would have turned into a simulation |
+| AN-10 | The page says whose identity it is borrowing | No platform principal exists: `httpauth` derives tenant contexts only and the kernel's one platform-scoped constructor takes an allowlisted `SystemService`. The stage mints a context for `sk.ServiceReconciler` and carries a labelled panel saying so. Inventing a `SystemService` for tenant administration would have been a shared-kernel change made in passing |
+
+### Fixtures
+
+Through the use case: every read and every command refuses the zero context,
+a tenant context and a system context under a tenant scope; the step table
+against the aggregate; a suspension request reaching the waiting state and
+not `suspended`; a stale epoch and a stale version; a revoked membership
+refusing both commands without moving the version; an absent placement and
+profile reported as absent rather than failing the read; a port failure
+passed through and never reported as an absent record. Tenant A, Tenant B and
+the platform scope: each tenant lists only its own membership, A's subject is
+not a member of B, suspending A leaves B admitting, and an account filed
+under another tenant's scope is refused as a scope mismatch.
+
+Through the routes: the whole family refusing with no seam wired; an
+unverified principal refused before the seam is asked; a seam that yields a
+tenant context refused; the 202 carrying the state the aggregate reached;
+each refusal code at its status; an unknown field and a second document; a
+refusal body carrying no tenant and no subject.
+
+Through the store: the accounts listing refusing a tenant scope and an unset
+scope; paging without repeating or skipping; the epoch and version
+comparisons including a replayed write; a foreign record refused; and the
+administration and admission ports proven to read the same records.
+
+Through the console: the operator with no credential redirected; an active
+tenant offering one verb and a waiting tenant none; the suspension refused at
+the Review and Session stages afterwards; a stale epoch rendered as
+`version_conflict` with the code on the page; a form with no epoch refused
+before the route is called; the membership story from grant to revocation
+including the second-grant and second-revoke refusals; a membership granted
+in Tenant A invisible in Tenant B.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `tenants.provision` | `RequestProvisioning` is gated on a `TENANT_BOOTSTRAP` receipt and nothing issues one |
+| — | `tenants.entitlements.change`, `tenants.placement.change` | `Revise` has no use case; `BeginPlacementChange` is gated on a placement start fence receipt. Both are shown read-only, with the panel saying why there is no verb |
+| — | `tenants.exports.create`, `tenants.offboarding-decisions.create` | Both need SP-PD step-up authentication, which this harness cannot perform, and the offboarding run has no repository port |
+| — | An outbox for the four commands | Tenant Management declares no domain event type, so there is no fact to publish. P-15 stays owed, and this change does not pretend otherwise |
+| — | A declared grant | `platform:tenants:*` and `tenant:memberships:admin` are documented and undeclared. Declaring them is WP-0.3's with a named owner; until then the family enforces one granularity and cannot tell a reader from an administrator |
+| — | A BOM row for the family | No deployable carries it. The catalogue puts the reads on FN-API-01 `query-api` (NEW) and leaves the commands unhomed; allocating a platform tenant-administration deployable is the technology architect's |
+| — | The index the accounts listing reads | A platform-scope read across tenant-leading partitions is an index read in DynamoDB, not a scan. No DATA row allocates one; the memory store walks its keys and says so |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
+manifest was regenerated **last**.

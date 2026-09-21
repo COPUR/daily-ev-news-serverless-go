@@ -1,0 +1,45 @@
+{
+  "$comment": "Source enablement record for the local operator console (ADR-0033 harness). Enablement is data: defaultEnabled is false and nothing is collected because a definition exists. The hosts are the ones this repository's own documents already name; the robots decisions are fixture values recorded at seed time, not a read of any robots.txt, and the platform owner records the real check before a definition is enabled in any environment. Every entry is Proposed.",
+  "version": 1,
+  "updatedAt": "2026-09-21T00:00:00Z",
+  "defaultEnabled": false,
+  "enabledKeys": ["epdk-sarjtr", "ev-press-feed-example"],
+  "keyAliases": { "sarj-tr": "epdk-sarjtr", "şarjtr": "epdk-sarjtr", "eşarj": "esarj", "e-power": "epower" },
+  "userAgent": "daily-ev-news/0.1 (+https://example.org/bot)",
+  "definitions": [
+    {
+      "definitionId": "psd_0epdksarjtr00000000001",
+      "key": "epdk-sarjtr",
+      "displayName": "EPDK Şarj@TR station register",
+      "method": "api",
+      "endpoint": "https://sarjtr.epdk.gov.tr/sarjet/api/stations",
+      "sourceType": "official",
+      "fetchIntervalSeconds": 900,
+      "requestsPerHour": 4,
+      "note": "Read-only, no credential, allowlisted host; the upstream the current platform's station facade already reads (docs/current-platform/API_CATALOGUE_BY_BOUNDED_CONTEXT.md)."
+    },
+    {
+      "definitionId": "psd_0zesfyat00000000000001",
+      "key": "zes",
+      "displayName": "ZES tariff page",
+      "method": "scrape",
+      "endpoint": "https://zes.net/tr/fiyatlandirma",
+      "sourceType": "official",
+      "fetchIntervalSeconds": 3600,
+      "requestsPerHour": 1,
+      "robotsAllowed": true,
+      "note": "The target URL hint from the source enablement record pattern (.claude/skills/ev-source-policy-acquisition). Disabled: a scrape is enabled only after a real robots.txt decision within 24 hours."
+    },
+    {
+      "definitionId": "psd_0pressfeed000000000001",
+      "key": "ev-press-feed-example",
+      "displayName": "Example press feed (fixture host)",
+      "method": "feed",
+      "endpoint": "https://press.example.org/feed.xml",
+      "sourceType": "aggregator",
+      "fetchIntervalSeconds": 600,
+      "requestsPerHour": 6,
+      "note": "A fixture host so a feed subscription can be walked end to end in the harness; nothing is fetched."
+    }
+  ]
+}

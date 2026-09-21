@@ -77,3 +77,58 @@ var (
 	// allowlisted for this tenant and command family.
 	ErrServiceNotAllowlisted = &Error{Code: CodeServiceNotAllowlised}
 )
+
+// Codes the administration use case adds. They are separate from admission's
+// because they answer a different question: admission asks whether a caller
+// may act at all and collapses every refusal onto one answer, while
+// administration acts for a platform principal who already holds a
+// platform-scope system context and is entitled to be told which record was
+// missing or which version moved.
+const (
+	CodeNotPlatformScoped  Code = "tenantmanagement_not_platform_scoped"
+	CodeTenantNotFound     Code = "tenantmanagement_tenant_not_found"
+	CodeMembershipNotFound Code = "tenantmanagement_membership_not_found"
+	CodeMembershipExists   Code = "tenantmanagement_membership_exists"
+	CodeVersionConflict    Code = "tenantmanagement_version_conflict"
+	CodeIllegalTransition  Code = "tenantmanagement_illegal_transition"
+)
+
+// Sentinels the administration use case adds.
+var (
+	// ErrNotPlatformScoped rejects an administration call that does not
+	// carry a system context in the platform scope. Administration reads and
+	// writes across tenants, so the one context that may drive it is the one
+	// the kernel mints for an allowlisted service under PlatformScope; a
+	// tenant context, however well granted, is refused before any port is
+	// touched.
+	ErrNotPlatformScoped = &Error{Code: CodeNotPlatformScoped}
+	// ErrTenantNotFound reports that no account exists for the tenant named.
+	// It is distinct from ErrNotFound on purpose: on the admission routes an
+	// absent record must not tell an unauthorized caller which tenants
+	// exist, so it collapses to not_admitted; here the caller can already
+	// list every tenant, so withholding it would hide a typo and reveal
+	// nothing.
+	ErrTenantNotFound = &Error{Code: CodeTenantNotFound}
+	// ErrMembershipNotFound reports that the tenant has no membership for
+	// the subject named.
+	ErrMembershipNotFound = &Error{Code: CodeMembershipNotFound}
+	// ErrMembershipExists rejects granting a membership to a subject that
+	// already has one. The second grant would silently reset the version to
+	// 1, which would un-fence every context issued against the first.
+	ErrMembershipExists = &Error{Code: CodeMembershipExists}
+	// ErrVersionConflict rejects a command whose expected version or epoch
+	// is not the record's current one. It is raised before the aggregate is
+	// asked to transition, so staleness never reaches a screen dressed as a
+	// malformed request.
+	ErrVersionConflict = &Error{Code: CodeVersionConflict}
+	// ErrIllegalTransition rejects a command the record's current state does
+	// not allow. It has two producers, and both are guards the aggregates do
+	// not perform themselves. A lifecycle step is refused when the account
+	// has left the state the step is legal from. A membership command is
+	// refused when the membership is revoked: the aggregate allows both
+	// ChangeGrants and a second Revoke and would advance the version each
+	// time (membership.go), which the operator surface document recorded as
+	// a guard a use case owes, so that an operator is never told they
+	// changed something that was already gone.
+	ErrIllegalTransition = &Error{Code: CodeIllegalTransition}
+)

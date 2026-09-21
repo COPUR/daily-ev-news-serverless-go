@@ -182,6 +182,22 @@ context; workers, dispatchers and object APIs are each drawn once where the
 target instantiates them per context; the model gateway, event bus and queues
 are omitted for legibility and appear in the sequence views.
 
+How the platform-reference plane is exercised in code today, so the view and
+the implementation can be held together: `source-api` (FN-API-02) reads the
+platform reference table for exactly two purposes, loading one definition to
+create a subscription and listing the catalogue a tenant may subscribe from
+(`ListPlatformSources`, under tenant admission and the read grant, with the
+platform scope named explicitly on the port); it never writes it.
+`platform-source-api` (FN-API-12A) lists the same catalogue under a system
+context in the platform scope (`ListPlatformSourcesForPlatform`) and is the
+only deployable that will change it, once `platform.sources.change`
+(CMD-ACQ-003) has a use case. Neither path lets a tenant wildcard reach the
+platform table: the tenant-side read is a projection of platform facts, and
+the platform-side family refuses anything but a system context. The
+`platformOperator` client and grant drawn above do not exist in code; until
+they do, the platform family answers only where a composition root hands it a
+context, which today is the local console alone (ADR-0033).
+
 ## 4. DIA-042 — Publishing components (C4 L3)
 
 ```mermaid

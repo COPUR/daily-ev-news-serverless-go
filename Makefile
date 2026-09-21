@@ -78,6 +78,17 @@ build-arm64: ## Build every deployable for Lambda
 	done; \
 	if [ "$$found" = 0 ]; then echo "build-arm64: no deployables yet (cmd/ is created by its owning work package)"; fi
 
+# The local operator console is a developer harness (ADR-0033), not a
+# deployable: it lives under test/, has no BOM row, is never built by
+# build-arm64, and refuses to start where a deployed-runtime marker is set.
+# CONSOLE_TENANTS names the tenant ids the in-memory Tenant Management store
+# is seeded with; the signing key is generated per process unless
+# CONSOLE_LOCAL_KEY is set (ADR-0029). Nothing here reaches a cloud service.
+CONSOLE_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H
+.PHONY: run-console
+run-console: ## Serve the local operator console on 127.0.0.1:8090 (developer harness, ADR-0033)
+	CONSOLE_TENANTS=$(CONSOLE_TENANTS) $(GO) run ./test/localconsole
+
 .PHONY: docs-verify
 docs-verify: ## Verify the documentation artifacts and the manifest
 	python3 scripts/verify_artifacts.py
