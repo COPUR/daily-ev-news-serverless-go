@@ -213,7 +213,7 @@ func (s *reviewStage) detail(w http.ResponseWriter, r *http.Request, c *Console)
 		// page names the state that made the text read-only.
 		Revisable: article.State == string(domain.StateDraft),
 		Notice:    notice(r), ActorId: c.operators.view(r, c.clock()).Subject,
-		Now: c.clock().UTC().Format(time.RFC3339),
+		Now: c.clock().UTC().Format(time.RFC3339Nano),
 	}})
 }
 
