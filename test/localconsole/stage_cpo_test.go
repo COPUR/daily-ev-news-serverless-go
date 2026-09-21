@@ -201,7 +201,7 @@ func TestTheCpoStageWalksTheReadPilotThroughItsPages(t *testing.T) {
 	if rec.Code != http.StatusNotFound || !strings.Contains(body, `class="code">station_not_found<`) {
 		t.Fatalf("missing station: %d %s", rec.Code, head(rec, 600))
 	}
-	if !strings.Contains(body, html.EscapeString(h.console.copy["station_not_found"])) {
+	if !strings.Contains(body, html.EscapeString(h.console.copyFor("cpo", "station_not_found"))) {
 		t.Error("the refusal page did not use the stage's copy for station_not_found")
 	}
 	// A malformed station id is the route's invalid_request; the page never

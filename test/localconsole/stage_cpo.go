@@ -98,7 +98,6 @@ func (s *cpoStage) RefusalCopy() map[string]string {
 	return map[string]string{
 		"station_not_found": "No such station in the platform projection. The link may be stale; go back to the list.",
 		"read_failed":       "The station projection could not be read. Nothing you did caused this; retry, and if it persists the cause is in the console log.",
-		"internal_error":    "The request could not be completed. Retry; the cause is in the console log, not in this page.",
 	}
 }
 

@@ -82,7 +82,23 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Stage{session, acquire, dedup, review, assemble, runs, catalog}, nil
+	cpoAdmission, err := adm.For("cpointelligence")
+	if err != nil {
+		return nil, err
+	}
+	cpo, err := newCpoStage(cpoAdmission, clock, log)
+	if err != nil {
+		return nil, err
+	}
+	// The station facts are platform-owned and seeded by the stage; a watch
+	// is tenant-owned, so each configured tenant gets its own through the
+	// watch seed's Put, and only then does the overlay have anything to say.
+	for _, tenant := range cfg.tenants {
+		if err := cpo.seedTenantWatches(tenant); err != nil {
+			return nil, err
+		}
+	}
+	return []Stage{session, acquire, dedup, review, assemble, runs, catalog, cpo}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,

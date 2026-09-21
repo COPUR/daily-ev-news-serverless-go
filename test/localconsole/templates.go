@@ -44,6 +44,7 @@ textarea { min-height: 120px; }
 .verbs { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 .panel { border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
 .ok { background: var(--ok-bg); color: var(--ok-fg); padding: 8px 12px; border-radius: 8px; margin: 8px 0; }
+.harness-only { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
 </style>
 </head>
 <body>
