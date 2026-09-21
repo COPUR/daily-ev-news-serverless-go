@@ -92,6 +92,11 @@ func (h *Handler) Routes() *http.ServeMux {
 	// context offers no use case that returns a policy's configuration.
 	mux.HandleFunc("GET "+sources, h.list)
 	mux.HandleFunc("POST "+sources, h.register)
+	// The platform catalogue a tenant may subscribe from: a tenant-admitted
+	// read of the platform scope, the same read Subscribe performs for one
+	// definition. The catalogue names no operation for it (F-1 reports the
+	// gap); `sources.definitions.list` is its Proposed name, on FN-API-02.
+	mux.HandleFunc("GET "+sources+"/definitions", h.listDefinitions)
 	// sources.create for a subscription. The literal segment can never collide
 	// with a src_ identifier, so the pattern is unambiguous under the mux.
 	mux.HandleFunc("POST "+sources+"/subscriptions", h.subscribe)
@@ -251,6 +256,23 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respond(w, r, tctx, http.StatusOK, toListResponse(page), nil, policyResource)
+}
+
+// listDefinitions is the tenant-side catalogue read. The page bounds and the
+// opaque cursor follow the inventory listing.
+func (h *Handler) listDefinitions(w http.ResponseWriter, r *http.Request) {
+	tctx, asserted, ok := h.contextFor(w, r)
+	if !ok {
+		return
+	}
+	page, err := h.svc.ListPlatformSources(r.Context(), tctx, asserted, application.PageRequest{
+		Limit: atoiOrZero(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
+	})
+	if err != nil {
+		h.respond(w, r, tctx, http.StatusOK, nil, err, subscriptionResource)
+		return
+	}
+	h.respond(w, r, tctx, http.StatusOK, toDefinitionListResponse(page), nil, subscriptionResource)
 }
 
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {

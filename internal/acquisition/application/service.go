@@ -372,6 +372,56 @@ func (s *Service) ListPolicies(ctx context.Context, tctx sk.TenantContext, asser
 	return out, nil
 }
 
+// ListPlatformSources is the catalogue a tenant may subscribe from.
+//
+// The caller is admitted to a tenant and holds the read grant; the read is of
+// the platform scope, said explicitly, because a definition is platform-owned
+// and a tenant transaction never writes it. This is the same read Subscribe
+// performs for one definition, offered as a page, so a tenant can discover a
+// definition id rather than type one. In the target it is served by
+// FN-API-02 `source-api`, whose role already reads DATA-13 definitions for a
+// subscription (DIA-041: source-api reads the platform reference table and
+// writes only its own).
+func (s *Service) ListPlatformSources(ctx context.Context, tctx sk.TenantContext, asserted string, page PageRequest) (DefinitionPage, error) {
+	if _, err := s.scopeFor(tctx, asserted, GrantRead); err != nil {
+		return DefinitionPage{}, err
+	}
+	return s.listDefinitions(ctx, sk.PlatformScope(), page)
+}
+
+// ListPlatformSourcesForPlatform is `platform.sources.list` on FN-API-12A
+// `platform-source-api`: the catalogue read under the platform scope by a
+// platform principal. The shared kernel builds a platform-scoped context only
+// for an allowlisted system service, so this is what a platform deployable
+// or a harness acts under; a tenant context, or a context that is not a
+// system context, is refused before any port is read.
+func (s *Service) ListPlatformSourcesForPlatform(ctx context.Context, platform sk.TenantContext, page PageRequest) (DefinitionPage, error) {
+	if platform.IsZero() || !platform.IsSystem() || platform.Scope().Validate() != nil || !platform.Scope().IsPlatform() {
+		return DefinitionPage{}, newError(CodeNotAdmitted, "the platform catalogue is read under a system context in the platform scope")
+	}
+	return s.listDefinitions(ctx, platform.Scope(), page)
+}
+
+// listDefinitions reads the catalogue under the scope named. Only the
+// platform scope holds definitions; any other is refused here rather than
+// trusted to the port.
+func (s *Service) listDefinitions(ctx context.Context, scope sk.DataScope, page PageRequest) (DefinitionPage, error) {
+	if scope.Validate() != nil || !scope.IsPlatform() {
+		return DefinitionPage{}, newError(CodeNotAdmitted, "platform source definitions are read under the platform scope only")
+	}
+	if page.Limit <= 0 {
+		page.Limit = DefaultPageLimit
+	}
+	if page.Limit > MaxPageLimit {
+		page.Limit = MaxPageLimit
+	}
+	out, err := s.definitions.List(ctx, scope, page)
+	if err != nil {
+		return DefinitionPage{}, storeError(err, "listing the platform source definitions")
+	}
+	return out, nil
+}
+
 // --- translation ---------------------------------------------------------------
 
 func policyResult(p *domain.SourcePolicy) PolicyResult {

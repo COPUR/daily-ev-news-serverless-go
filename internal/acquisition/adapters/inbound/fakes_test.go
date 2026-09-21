@@ -225,6 +225,40 @@ func (d fakeDefinitions) Load(_ context.Context, scope sk.DataScope, id domain.P
 	return cloneDefinition(stored)
 }
 
+// List answers the catalogue under the platform scope only, in key order,
+// with the same opaque cursor the inventory uses.
+func (d fakeDefinitions) List(_ context.Context, scope sk.DataScope, page application.PageRequest) (application.DefinitionPage, error) {
+	s := d.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return application.DefinitionPage{}, s.fail
+	}
+	if !scope.IsPlatform() {
+		return application.DefinitionPage{}, notFound("platform source definition")
+	}
+	ids := make([]string, 0, len(s.defs))
+	for id := range s.defs {
+		if id > page.Cursor {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	out := application.DefinitionPage{}
+	for _, id := range ids {
+		if len(out.Items) == page.Limit {
+			out.NextCursor = ids[len(out.Items)-1]
+			break
+		}
+		d := s.defs[id]
+		out.Items = append(out.Items, application.DefinitionSummary{
+			Id: d.Id().String(), Key: d.Key().String(), Method: d.Method().String(), Endpoint: d.Endpoint().String(),
+			SourceType: d.SourceType().String(), Enabled: d.Enabled(), Version: d.Version(),
+		})
+	}
+	return out, nil
+}
+
 // putDefinition is the test's seam for platform administration, which this
 // context exposes no route for.
 func (s *fakeStore) putDefinition(d *domain.PlatformSourceDefinition) error {

@@ -45,8 +45,13 @@ import (
 
 type acquireStage struct {
 	handler *inbound.Handler
-	log     *slog.Logger
-	clock   sk.Clock
+	// platform is FN-API-12A's family, mounted under /v1/platform/sources and
+	// answered through the in-process system context; record is the
+	// enablement record it was seeded from, shown on the harness page.
+	platform *inbound.PlatformHandler
+	record   platformSourceCatalogue
+	log      *slog.Logger
+	clock    sk.Clock
 	// ids mints raw item identifiers the way FN-WRK-03 would: a raw item id
 	// is never typed by an operator (recordItemRequest's comment).
 	ids sk.IdGenerator
@@ -69,6 +74,16 @@ type acquireStage struct {
 // the admission source, the clock and the logger.
 func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger) (*acquireStage, error) {
 	store := outbound.NewStore()
+	// The platform catalogue is seeded from the enablement record the way
+	// platform administration would file it (platform_sources.go): DATA-13
+	// in the target, written only by platform-source-api.
+	record, err := loadPlatformSourceCatalogue()
+	if err != nil {
+		return nil, err
+	}
+	if err := seedPlatformSources(store, record, clock); err != nil {
+		return nil, err
+	}
 	svc, err := application.NewService(store.Policies(), store.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{})
 	if err != nil {
 		return nil, err
@@ -79,7 +94,22 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err != nil {
 		return nil, err
 	}
-	return &acquireStage{handler: handler, log: log, clock: clock, ids: sk.RandomIdGenerator{}, runs: map[string]map[string]acquisitionRunWire{}}, nil
+	// The platform family (FN-API-12A platform-source-api) answers only
+	// under the system context the harness builds in process.
+	contexts, err := newAcquirePlatformContexts()
+	if err != nil {
+		return nil, err
+	}
+	platform, err := inbound.NewPlatformHandler(svc, httpauth.RequestContextPrincipals{}, clock, inbound.PlatformOptions{
+		Contexts: contexts, Logger: log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &acquireStage{
+		handler: handler, platform: platform, record: record, log: log, clock: clock,
+		ids: sk.RandomIdGenerator{}, runs: map[string]map[string]acquisitionRunWire{},
+	}, nil
 }
 
 func (s *acquireStage) Slug() string      { return "acquire" }
@@ -98,11 +128,14 @@ func (s *acquireStage) Mount(mux *http.ServeMux) {
 	mux.Handle("/v1/tenants/{tenantId}/sources/", routes)
 	mux.Handle("/v1/tenants/{tenantId}/acquisition-runs", routes)
 	mux.Handle("/v1/tenants/{tenantId}/acquisition-runs/", routes)
+	mux.Handle(inbound.PlatformSourcesPath, s.platform.Routes())
 }
 
 func (s *acquireStage) Pages(mux *http.ServeMux, c *Console) {
 	mux.HandleFunc("GET /acquire", func(w http.ResponseWriter, r *http.Request) { s.list(w, r, c) })
 	mux.HandleFunc("POST /acquire/register", func(w http.ResponseWriter, r *http.Request) { s.register(w, r, c) })
+	mux.HandleFunc("POST /acquire/subscribe", func(w http.ResponseWriter, r *http.Request) { s.subscribe(w, r, c) })
+	mux.HandleFunc("GET /acquire/platform", func(w http.ResponseWriter, r *http.Request) { s.platformCatalogue(w, r, c) })
 	mux.HandleFunc("GET /acquire/{sourcePolicyId}", func(w http.ResponseWriter, r *http.Request) { s.detail(w, r, c) })
 	mux.HandleFunc("POST /acquire/{sourcePolicyId}/{action}", func(w http.ResponseWriter, r *http.Request) { s.act(w, r, c) })
 	mux.HandleFunc("GET /acquire/runs/{runId}", func(w http.ResponseWriter, r *http.Request) { s.run(w, r, c) })
@@ -152,6 +185,24 @@ type policySummaryWire struct {
 	Enabled        bool   `json:"enabled"`
 	IsSubscription bool   `json:"isSubscription"`
 	Version        uint64 `json:"version"`
+}
+
+// definitionWire is a platform definition as the catalogue route answers it.
+// It carries the endpoint: a subscriber is entitled to know which host it
+// would be reading.
+type definitionWire struct {
+	DefinitionId string `json:"definitionId"`
+	Key          string `json:"key"`
+	Method       string `json:"method"`
+	Endpoint     string `json:"endpoint"`
+	SourceType   string `json:"sourceType"`
+	Enabled      bool   `json:"enabled"`
+	Version      uint64 `json:"version"`
+}
+
+type definitionListWire struct {
+	Items      []definitionWire `json:"items"`
+	NextCursor string           `json:"nextCursor,omitempty"`
 }
 
 type policyListWire struct {
@@ -297,6 +348,8 @@ func (s *acquireStage) complianceForm() complianceForm {
 type acquireListData struct {
 	Items       []policySummaryWire
 	More        bool
+	Catalogue   []definitionWire
+	MoreDefs    bool
 	Methods     []string
 	SourceTypes []string
 	Compliance  complianceForm
@@ -397,10 +450,76 @@ func (s *acquireStage) list(w http.ResponseWriter, r *http.Request, c *Console) 
 		c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "unexpected_response", Message: err.Error()}, "/acquire")
 		return
 	}
+	// The catalogue is a second read of the platform scope under the same
+	// admission; the route decides whether this tenant may see it.
+	catalogue := c.call(r, http.MethodGet, sources+"/definitions?limit="+listPageLimit, nil)
+	if !catalogue.OK() {
+		c.refused(w, r, s, catalogue, "/acquire")
+		return
+	}
+	var defs definitionListWire
+	if err := catalogue.Decode(&defs); err != nil {
+		c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "unexpected_response", Message: err.Error()}, "/acquire")
+		return
+	}
 	c.render(w, r, http.StatusOK, "acquire_list", page{Title: "Acquire", Stage: s.view(), Data: acquireListData{
-		Items: pageWire.Items, More: pageWire.NextCursor != "", Methods: methods, SourceTypes: sourceTypes,
+		Items: pageWire.Items, More: pageWire.NextCursor != "", Catalogue: defs.Items, MoreDefs: defs.NextCursor != "",
+		Methods: methods, SourceTypes: sourceTypes,
 		Compliance: s.complianceForm(), Runs: s.rememberedRuns(tenant, ""), Notice: acquireNotice(r),
 	}})
+}
+
+// subscribe binds the tenant to the definition the catalogue row named. The
+// id comes from the row the route listed, never typed; the route re-reads
+// the definition under the platform scope and refuses one that is gone.
+func (s *acquireStage) subscribe(w http.ResponseWriter, r *http.Request, c *Console) {
+	_, sources, _, ok := s.paths(c, r)
+	if !ok {
+		http.Redirect(w, r, "/console/operator", http.StatusSeeOther)
+		return
+	}
+	values, err := form(r)
+	if err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	rep := c.call(r, http.MethodPost, sources+"/subscriptions", map[string]any{"definitionId": values.Get("definitionId")})
+	if !rep.OK() {
+		c.refused(w, r, s, rep, "/acquire")
+		return
+	}
+	var created policySummaryWire
+	_ = rep.Decode(&created)
+	http.Redirect(w, r, "/acquire/"+url.PathEscape(created.SourcePolicyId)+"?ok=subscribed", http.StatusSeeOther)
+}
+
+// platformCatalogue is the harness-only view of platform-source-api: the
+// same catalogue read under the system context the console builds, with the
+// enablement record it was seeded from beside it. It needs a verified
+// operator, not a tenant: the family is platform-scoped by construction.
+func (s *acquireStage) platformCatalogue(w http.ResponseWriter, r *http.Request, c *Console) {
+	if !c.operators.view(r, c.clock()).Selected {
+		http.Redirect(w, r, "/console/operator", http.StatusSeeOther)
+		return
+	}
+	rep := c.call(r, http.MethodGet, inbound.PlatformSourcesPath+"?limit="+listPageLimit, nil)
+	if !rep.OK() {
+		c.refused(w, r, s, rep, "/acquire")
+		return
+	}
+	var defs definitionListWire
+	if err := rep.Decode(&defs); err != nil {
+		c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "unexpected_response", Message: err.Error()}, "/acquire")
+		return
+	}
+	c.render(w, r, http.StatusOK, "acquire_platform", page{Title: "Acquire · platform catalogue", Stage: s.view(), Data: acquirePlatformData{
+		Items: defs.Items, Record: s.record,
+	}})
+}
+
+type acquirePlatformData struct {
+	Items  []definitionWire
+	Record platformSourceCatalogue
 }
 
 func (s *acquireStage) detail(w http.ResponseWriter, r *http.Request, c *Console) {
@@ -648,6 +767,7 @@ func (s *acquireStage) rememberedRuns(tenant, policyId string) []acquisitionRunW
 // the flag the redirect carried.
 var acquireNotices = map[string]string{
 	"registered": "Source policy registered. It starts disabled: a policy existing is not a decision to collect.",
+	"subscribed": "Subscribed. The policy follows the definition's current version and inherits its promises; it starts disabled, and enabling it re-checks those promises at that moment.",
 	"enable":     "Enabled. The promises were re-checked at that moment and held.",
 	"disable":    "Disabled. A disabled policy collects nothing and receives no fan-out.",
 	"revise":     "Compliance revised: the new promises are recorded against this policy.",
@@ -704,7 +824,20 @@ const acquireTemplates = `
 </fieldset>
 <button class="primary">Register</button>
 </form>
-<p class="muted">Subscribing to a platform definition has a route (<code>POST …/sources/subscriptions</code>) but no page: nothing lists platform definitions, and a definition id is platform-owned and never typed.</p>
+<h2>Platform source catalogue</h2>
+<p class="muted">Sources the platform operates on every tenant's behalf: a licensed feed, a public register, a shared API. A definition is platform-owned and tenant-immutable; subscribing binds this tenant to its current version, and the subscription starts disabled. The endpoint is shown because a subscriber is entitled to know which host it would be reading; the platform's own promises to the source are not shown.</p>
+{{if .Data.Catalogue}}
+<table>
+<tr><th>Key</th><th>Method</th><th>Endpoint</th><th>Type</th><th>Definition</th><th>Version</th><th></th></tr>
+{{range .Data.Catalogue}}<tr>
+<td>{{.Key}}</td><td class="muted">{{.Method}}</td><td><code>{{.Endpoint}}</code></td><td class="muted">{{.SourceType}}</td>
+<td><span class="state">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></td><td>{{.Version}}</td>
+<td><form class="inline" method="post" action="/acquire/subscribe"><input type="hidden" name="definitionId" value="{{.DefinitionId}}"><button>Subscribe</button></form></td>
+</tr>{{end}}
+</table>
+{{if .Data.MoreDefs}}<p class="muted">The first 100 of more.</p>{{end}}
+<p class="muted">A disabled definition can be subscribed to, and the subscription can be enabled; a run under it is refused with <code>policy_disabled</code> until the platform enables the definition. <a href="/acquire/platform">See the catalogue as platform-source-api serves it</a> (harness only).</p>
+{{else}}<div class="empty">No platform definitions were seeded into this harness, so there is nothing to subscribe to. The catalogue is data: a source enablement record, default off, filed by platform administration.</div>{{end}}
 
 <h2>Runs this session <span class="state">harness only</span></h2>
 <p class="muted">The context lists no runs (<code>sources.runs.list</code>, gap G-02, has no use case). What is shown is what this console started for this tenant and what the routes last answered; it is gone when the console restarts.</p>
@@ -718,6 +851,28 @@ const acquireTemplates = `
 </tr>{{end}}
 </table>
 {{else}}<div class="empty">No runs were started from this console in this session. A run is started from an enabled policy.</div>{{end}}
+{{template "layout_foot" .}}{{end}}
+
+{{define "acquire_platform"}}{{template "layout_head" .}}
+<h1>Platform source catalogue <span class="state">harness only</span></h1>
+<p class="muted">{{.Stage.Summary}}</p>
+<div class="harness-only">This is <code>GET /v1/platform/sources</code>, the <code>platform.sources.list</code> operation of FN-API-12A <code>platform-source-api</code>: the platform reference plane of DIA-041, a separate deployable and role that reads the platform reference table (DATA-13) and cannot reach a tenant table. No operator can reach it on the platform: the console builds a system context in process for the scheduler so the family can be read at all. <code>platform.sources.change</code> has no use case yet; the definitions below were filed by the composition root from the enablement record.</div>
+{{if .Data.Items}}
+<table>
+<tr><th>Definition</th><th>Key</th><th>Method</th><th>Endpoint</th><th>Type</th><th>Enabled</th><th>Version</th></tr>
+{{range .Data.Items}}<tr>
+<td class="id">{{.DefinitionId}}</td><td>{{.Key}}</td><td class="muted">{{.Method}}</td><td><code>{{.Endpoint}}</code></td><td class="muted">{{.SourceType}}</td>
+<td><span class="state">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></td><td>{{.Version}}</td>
+</tr>{{end}}
+</table>
+{{else}}<div class="empty">The platform catalogue is empty.</div>{{end}}
+<h2>The enablement record it was seeded from</h2>
+<p class="muted">Enablement is data, versioned and reviewed, never a code constant: version {{.Data.Record.Version}}, updated {{.Data.Record.UpdatedAt}}, default enabled <strong>{{.Data.Record.DefaultEnabled}}</strong>. Enabled keys: {{range $i, $k := .Data.Record.EnabledKeys}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}}. Aliases resolve to a canonical key and are never a second key: {{range $alias, $key := .Data.Record.KeyAliases}}<code>{{$alias}}</code> → <code>{{$key}}</code> {{end}}.</p>
+<table>
+<tr><th>Key</th><th>Display name</th><th>Pace</th><th>Note</th></tr>
+{{range .Data.Record.Definitions}}<tr><td>{{.Key}}</td><td>{{.DisplayName}}</td><td class="muted">every {{.FetchIntervalSeconds}} s, at most {{.RequestsPerHour}}/h</td><td class="muted">{{.Note}}</td></tr>{{end}}
+</table>
+<p><a href="/acquire">Back to the inventory</a></p>
 {{template "layout_foot" .}}{{end}}
 
 {{define "acquire_detail"}}{{template "layout_head" .}}

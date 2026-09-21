@@ -2215,3 +2215,53 @@ module. Tenant Management's two adapter packages carry 34 tests and the
 console 49, all over the seeded store. The console binary was started on a
 loopback port, an operator picked, and every stage page answered 200 with no
 error logged; the build remains outside `make build-arm64`.
+
+## 2026-09-21 — The platform source catalogue and the subscribe page, held to DIA-041
+
+The owner asked where the scrapers and the hosts to be fetched are, and then
+for the catalogue and the subscribe page to be built so that the
+implementation fits `docs/architecture/C4_AND_SEQUENCE_VIEWS.md`. The
+answer to the first question is recorded in the operator-surface document:
+the connectors and the hosts live in the current Node.js platform, which
+stays the authority; this repository holds the policy model and now a
+catalogue. This entry records the second.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AM-1 | `PlatformSourceRepository` gains `List` | The platform scope is named explicitly on the port, as `Load` already required. The memory store lists under the platform partition in key order with the inventory's opaque cursor; a tenant scope is refused at the key and reads nothing |
+| AM-2 | Two use cases, one per plane of DIA-041 | `ListPlatformSources` is the tenant-side read on `source-api`: tenant admission, the read grant, and a read of the platform scope, the same read `Subscribe` performs for one definition. `ListPlatformSourcesForPlatform` is `platform.sources.list` on `platform-source-api`: it refuses anything but a system context in the platform scope before any port is read |
+| AM-3 | The routes | `GET /v1/tenants/{tenantId}/sources/definitions` on the tenant handler, Proposed name `sources.definitions.list` because the API catalogue names no discovery operation (F-1 reports the gap). `GET /v1/platform/sources` on a second handler in the same package, `PlatformHandler`, which answers only where a composition root wires a `PlatformContextSource`; every deployable's default is none, so it refuses everything until the platform operator's client and grant exist |
+| AM-4 | The wire shape carries the endpoint | A definition is the platform's published offer and a subscriber is entitled to know which host it would be reading. The user agent and the robots decision stay the platform's, and a test proves they never appear |
+| AM-5 | The console seeds an enablement record | `test/localconsole/testdata/platform-sources.json` follows the source enablement pattern: version, default off, enabled keys, aliases that resolve to a canonical key and are never a second key. The hosts are the ones the repository's own documents already name: the EPDK station register the current platform's facade reads, and the ZES tariff page from the pattern's example; a third is a fixture host so a feed subscription can be walked end to end. A loader refuses a record that enables by default |
+| AM-6 | The subscribe page | The Acquire inventory shows the catalogue with one Subscribe form per row; the definition id is a hidden field the route listed, never typed. The subscription's detail offers Enable and Disable, never Revise compliance. A subscription to a disabled definition can be enabled and its run is refused with `policy_disabled`; the panel says so before the operator learns it from the route |
+| AM-7 | The platform family in the console | `GET /acquire/platform` shows the catalogue as `platform-source-api` serves it, under a system context built in process for the scheduler, with the enablement record beside it, labelled harness-only in the same way as the CPO stage's platform family |
+| AM-8 | The C4 view and the implementation held together | A paragraph under DIA-041 states how the platform-reference plane is exercised in code: `source-api` reads the platform reference table for a subscription and the catalogue and never writes it; `platform-source-api` lists it and will be its only writer; the `platformOperator` client and grant drawn in the view do not exist in code |
+
+### Fixtures
+
+Through the adapter: an admitted tenant lists the catalogue with the endpoint
+and without the platform's promises; the catalogue is byte-identical for
+Tenant A and Tenant B while A's subscription is invisible to B; A's member
+under B's path is refused; a membership without the read grant is refused
+like a foreign tenant; the platform family refuses with no source wired, a
+refusing source, a tenant context and a zero context, answers under a system
+context, and verifies the operator's credential before asking the seam.
+Through the console: the seeded record's enablement and alias resolution;
+the full subscribe story including the stale-promise refusal and the
+disabled-definition run refusal; the reader seeing the catalogue and refused
+on subscribe; two tenants reading one catalogue and each subscribing to its
+own policy.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `platform.sources.change` (CMD-ACQ-003) | No use case, no save port for a definition, no platform-operator admission; a definition is still filed by platform administration outside any route, which in the harness is the composition root |
+| — | A single-definition read on the platform family | Not needed by any screen yet; the catalogue page is the read |
+| — | The real hosts of the current platform's `sources` collection | Not in this repository; their migration into `PlatformSourceDefinition` and `SourcePolicy` records is a WP-8 cohort with reconciliation and rollback, not a seed |
+| — | An operation identifier for the tenant-side catalogue read | Allocated in the API catalogue by its owner; the surface document carries the Proposed name |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
+manifest was regenerated **last**.

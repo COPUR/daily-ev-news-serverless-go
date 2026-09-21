@@ -79,7 +79,14 @@ existed. Re-derived against this branch, the following changed:
   source. `test/localconsole/admission.go` seeds Tenant Management's
   in-memory store and answers admission through its real use case, one
   source per bounded context, and `acquisition` is among the contexts it
-  seeds authority for. The Acquisition stage itself is not mounted yet.
+  seeds authority for, and the Acquisition stage is mounted.
+- The catalogue exists. The earlier design and the first console stage
+  built no subscribe screen because no route listed platform definitions.
+  `PlatformSourceRepository` gained `List`, the tenant-admitted read
+  `sources.definitions.list` and the platform family `platform.sources.list`
+  were added (section 5), the console seeds an enablement record and offers
+  a Subscribe form per definition (section 7.4), and the Acquisition stage is
+  mounted in the console.
 - The adapter logs the admitted tenant as an attribute on a refusal and
   renders a cause chain from typed codes only (`causeFor`), so a decoder's
   mention of an unknown field name never reaches the log.
@@ -207,6 +214,8 @@ not complete, `200` otherwise.
 | `sources.list` (G-01) | `GET .../sources` | `ListPolicies` (`service.go`) | `sources:read` | 200 | `limit` (clamped 25/100), `cursor` | `items[{sourcePolicyId, key, method, sourceType, enabled, isSubscription, version}]`, `nextCursor` | unauthenticated, not_admitted, internal_error | FN-API-01 `query-api` in the target (`API_CATALOGUE.md` 4.6; TAIP 3.1); the context's own read serves the harness |
 | `sources.create` | `POST .../sources` | `RegisterPrivateSource` | `sources:admin` | 201 | `sourcePolicyId?`, `key`, `method`, `endpoint`, `sourceType`, `compliance{fetchIntervalSeconds, requestsPerHour, userAgent, robotsAllowed, robotsCheckedAt, requiresCredential, hasIssuedCredential}` | `sourcePolicyId, key, enabled=false, version=1` | unauthenticated, not_admitted, invalid_request_body, invalid_request, invalid_id, invalid_source_key, invalid_method, invalid_endpoint, invalid_source_type, invalid_rate_limit, invalid_user_agent, robots_stale, robots_disallowed, access_wall_bypass, source_policy_already_exists, internal_error | FN-API-02 |
 | `sources.create.subscription` | `POST .../sources/subscriptions` | `Subscribe` | `sources:admin` | 201 | `sourcePolicyId?`, `definitionId` | as above; `key` inherited | unauthenticated, not_admitted, invalid_request_body, invalid_request, invalid_id, platform_source_not_found, subscription_stale, source_policy_already_exists, internal_error | FN-API-02 |
+| `sources.definitions.list` (Proposed name; no catalogue operation) | `GET .../sources/definitions` | `ListPlatformSources` (`service.go`) | `sources:read` | 200 | `limit` (clamped 25/100), `cursor` | `items[{definitionId, key, method, endpoint, sourceType, enabled, version}]`, `nextCursor` | unauthenticated, not_admitted, internal_error | FN-API-02; the same platform-scope read `Subscribe` performs for one definition, offered as a page so a tenant discovers a definition id rather than typing one |
+| `platform.sources.list` | `GET /v1/platform/sources` | `ListPlatformSourcesForPlatform` (`service.go`), `PlatformHandler` (`platform.go`) | `platform:sources:read` in the catalogue; in code, a system context in the platform scope, which the kernel builds only for an allowlisted service | 200 | `limit`, `cursor` | `PlatformSourcePage`: the same shape as the row above | unauthenticated, not_admitted, internal_error | FN-API-12A `platform-source-api` (DIA-041 platform reference plane). Answers only where a composition root wires a `PlatformContextSource`; every deployable's default is none, so the family refuses everything until the platform operator's client and grant exist. The console wires one in process (harness-only) |
 | `sources.change.enable` | `POST .../sources/{sourcePolicyId}/enablement` | `Enable` | `sources:admin` | 200 | `expectedVersion` | `PolicyResult` | unauthenticated, not_admitted, invalid_request_body, invalid_request, invalid_id, source_policy_not_found, version_conflict, illegal_transition, robots_stale, robots_disallowed, internal_error | FN-API-02 |
 | `sources.change.disable` | `DELETE .../sources/{sourcePolicyId}/enablement` | `Disable` | `sources:admin` | 200 | `expectedVersion` (bodied DELETE, after Content's `DELETE .../approval`) | `PolicyResult` | unauthenticated, not_admitted, invalid_request_body, invalid_request, invalid_id, source_policy_not_found, version_conflict, illegal_transition, internal_error | FN-API-02 |
 | `sources.change.compliance` | `POST .../sources/{sourcePolicyId}/compliance-revisions` | `ReviseCompliance` | `sources:admin` | 200 | `expectedVersion`, `compliance{...}` | `PolicyResult` | unauthenticated, not_admitted, invalid_request_body, invalid_request, invalid_id, source_policy_not_found, invalid_rate_limit, invalid_user_agent, robots_stale, robots_disallowed, access_wall_bypass, version_conflict, subscription_stale, internal_error | FN-API-02 |
@@ -388,17 +397,31 @@ A code with no copy shows the generic line, so a new code is never hidden.
   `robots_disallowed`, `access_wall_bypass`. `source_policy_already_exists`
   says the earlier request succeeded.
 
-### 7.4 `acquire.sources.subscribe`: subscribe to a platform definition
+### 7.4 `acquire.sources.subscribe`: the platform source catalogue
 
-- Reads: no route lists definitions. In the harness the picker is fed by the
-  definitions the console's composition root seeded through
-  `outbound.Store.PutDefinition`, labelled as a fixture. A definition id is
-  never typed.
-- Verb: Subscribe -> `POST .../sources/subscriptions` -> 201.
+- Reads: `GET .../sources/definitions` (section 5), one page of the platform
+  catalogue under this tenant's admission. Each row shows the key, the
+  method, the endpoint, the source type, whether the platform has enabled
+  the definition, and its version; the platform's promises to the source
+  (user agent, robots decision) are not shown. The definition id is a hidden
+  field of the row's Subscribe form and is never typed.
+- Verb: Subscribe -> `POST .../sources/subscriptions` -> 201 -> the new
+  policy's detail with the notice "Subscribed. The policy follows the
+  definition's current version and inherits its promises; it starts
+  disabled". A subscription's detail offers Enable and Disable, never Revise
+  compliance: it has no promises of its own.
+- A disabled definition may be subscribed to and the subscription enabled;
+  a run under it is refused with `policy_disabled` until the platform
+  enables the definition. The panel says so.
 - Empty: "No platform definitions were seeded into this harness, so there
-  is nothing to subscribe to."
-- Refusals: `platform_source_not_found`, `subscription_stale` (defensive),
-  `source_policy_already_exists`.
+  is nothing to subscribe to. The catalogue is data: a source enablement
+  record, default off, filed by platform administration."
+- Refusals: `platform_source_not_found`, `subscription_stale`,
+  `source_policy_already_exists`, and the flat `not_admitted` for a reader.
+- Harness-only companion `GET /acquire/platform`: the same catalogue as
+  `platform-source-api` serves it (`GET /v1/platform/sources`) under the
+  system context the console builds, with the enablement record it was
+  seeded from beside it (version, default off, enabled keys, aliases).
 
 ### 7.5 `acquire.runs.list`: runs this session
 
@@ -464,7 +487,8 @@ A code with no copy shows the generic line, so a new code is never hidden.
 | `POST .../acquisition-runs/{runId}/items` (RecordItem) | FN-WRK-03 records a receipt after it read the bytes. A human-recorded receipt is not evidence; the page mints the id and hashes a fixture body, standing in for the worker |
 | `POST .../acquisition-runs/{runId}/completion`, `/failure` | FN-WRK-03 ends a run. There is no `sources.runs.cancel` operation |
 | The runs list screen's read | Session-held results; `AcquisitionRunRepository` has no `List` and no run read use case exists (G-02) |
-| The subscribe screen's definition picker | Fed by fixtures seeded through `PutDefinition`, which is not a port; `platform.sources.list` has no use case |
+| The catalogue's contents | Seeded by the console's composition root from `test/localconsole/testdata/platform-sources.json`, a source enablement record (default off, canonical keys, aliases), through `outbound.Store.PutDefinition`; `platform.sources.change` (CMD-ACQ-003) has no use case, so nothing defines a source over a route |
+| `GET /v1/platform/sources` in the console | The route is FN-API-12A's and is a target route; what is harness-only is the context it answers under. No human principal can reach the platform scope, so the console hands the adapter a system context built in process (`acquirePlatformContexts`), exactly as the CPO stage does for its platform family |
 
 None of these is presented as a target route. Each carries the label
 "harness-only" on its page and in this document.
@@ -496,8 +520,9 @@ None of these is presented as a target route. Each carries the label
   family; `scopeFor` implements none. Reported as wider than intent.
 - **Any implication between `sources:read` and `sources:admin`.** The
   register is Tenant Management's and WP-0.3's.
-- **Platform source administration.** `platform.sources.list` and
-  `platform.sources.change` (FN-API-12A) have no use case; no platform screen
+- **Platform source administration.** `platform.sources.list` (FN-API-12A)
+  now has a use case and a handler, answered only under a system context;
+  `platform.sources.change` has none, and no platform screen
   is drawn.
 - **Wiring an acquisition stage into `test/localconsole`.** The admission
   source it will receive already exists (`admissions.For("acquisition")` in
