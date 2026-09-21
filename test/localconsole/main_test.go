@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
-	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
@@ -87,44 +86,114 @@ func TestTheReviewStageOffersExactlyTheTransitionTablesVerbs(t *testing.T) {
 	}
 }
 
-// admitA admits any verified principal to Tenant A with the editorial grants.
-// It stands in for Tenant Management's in-process adapter in this test only.
-type admitA struct {
-	decision sk.AdmissionDecision
-}
-
-func (a admitA) Admit(_ *http.Request, p sk.Principal, _ string) (sk.AdmissionDecision, error) {
-	d := a.decision
-	d.Subject = p.Subject
-	return d, nil
-}
-
+// harness builds the console the way run does, over Tenant Management's real
+// use case and in-memory store, seeded with the paired fixtures' Tenant A and
+// its subject. Nothing stands in for admission: every page's refusal below is
+// the use case's.
 func harness(t *testing.T) (*Console, *operators, tenanttest.Pair) {
 	t.Helper()
 	pair := tenanttest.Paired(t)
 	key := []byte("0123456789abcdef0123456789abcdef")
-	decision := pair.A.Admission
-	grants, err := sk.NewGrantSet(application.GrantEditorial, application.GrantRead)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision.TenantGrants = grants
-
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ops := newOperators(key, []string{pair.A.Principal.Subject}, []string{tenanttest.TenantARaw}, pair.Clock.Now)
-	verifier, err := inbound.NewLocalTokenVerifier(key, pair.Clock, inbound.LocalTokenOptions{Placement: pair.A.Admission.Placement, Logger: log})
+	subjects := []string{pair.A.Principal.Subject, "op-reader"}
+
+	adm, err := newAdmissions([]string{tenanttest.TenantARaw}, subjects, tenanttest.CellPrimary, stageContexts, pair.Clock, sk.NewCountingIdGenerator("req_0000000000000001"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := newReviewStage(admitA{decision: decision}, pair.Clock, log, nil)
+	ops := newOperators(key, subjects, []string{tenanttest.TenantARaw, tenanttest.TenantBRaw}, pair.Clock.Now)
+	verifier, err := inbound.NewLocalTokenVerifier(key, pair.Clock, inbound.LocalTokenOptions{Placement: tenanttest.CellPrimary, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
-	console, err := New([]Stage{review}, ops, func(next http.Handler) http.Handler { return ops.asHeaderMiddleware(verifier.Middleware(next)) }, log, pair.Clock.Now)
+	session, err := newSessionStage(adm, pair.Clock, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentAdmission, err := adm.For("content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := newReviewStage(contentAdmission, pair.Clock, log, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	console, err := New([]Stage{session, review}, ops, func(next http.Handler) http.Handler { return ops.asHeaderMiddleware(verifier.Middleware(next)) }, log, pair.Clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return console, ops, pair
+}
+
+// pickOperator selects a subject and a tenant through the operator page and
+// returns a function that carries the resulting cookies on a request.
+func pickOperator(t *testing.T, h http.Handler, subject, tenant string) func(*http.Request) *http.Request {
+	t.Helper()
+	pick := httptest.NewRequest(http.MethodPost, "/console/operator", strings.NewReader(url.Values{
+		"subject": {subject}, "tenant": {tenant},
+	}.Encode()))
+	pick.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, pick)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("pick operator: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	return func(r *http.Request) *http.Request {
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		return r
+	}
+}
+
+// TestTheSessionStageShowsTenantManagementsAnswer drives the tenant switcher:
+// the page asks the real selection route and shows exactly what came back.
+// An admitted selection lists the membership's grants; a context the tenant
+// holds no authority binding for, a tenant the store never seeded, and a
+// reader's narrower membership each show what Tenant Management said.
+func TestTheSessionStageShowsTenantManagementsAnswer(t *testing.T) {
+	console, _, pair := harness(t)
+	h := console.Handler()
+
+	get := func(with func(*http.Request) *http.Request, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, with(httptest.NewRequest(http.MethodGet, path, nil)))
+		return rec
+	}
+
+	asA := pickOperator(t, h, pair.A.Principal.Subject, tenanttest.TenantARaw)
+	rec := get(asA, "/session")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Admitted to") || !strings.Contains(body, "<code>editorial:review</code>") {
+		t.Fatalf("admitted selection: %d %s", rec.Code, body[:min(800, len(body))])
+	}
+	if !strings.Contains(body, `<span class="state">active</span>`) {
+		t.Error("the page does not show the lifecycle the decision carries")
+	}
+
+	rec = get(asA, "/session?context=not-a-context")
+	body = rec.Body.String()
+	if !strings.Contains(body, `class="code">not_admitted<`) || strings.Contains(body, "Admitted to") {
+		t.Fatalf("a context with no binding must be refused: %s", body[:min(800, len(body))])
+	}
+
+	asAInB := pickOperator(t, h, pair.A.Principal.Subject, tenanttest.TenantBRaw)
+	if body := get(asAInB, "/session").Body.String(); !strings.Contains(body, `class="code">not_admitted<`) {
+		t.Fatalf("a tenant the store never seeded must be refused: %s", body[:min(800, len(body))])
+	}
+
+	asReader := pickOperator(t, h, "op-reader", tenanttest.TenantARaw)
+	body = get(asReader, "/session").Body.String()
+	if !strings.Contains(body, "<code>news:read</code>") || strings.Contains(body, "<code>editorial:review</code>") {
+		t.Fatalf("the reader's membership is the narrower one: %s", body[:min(800, len(body))])
+	}
+
+	// Without an operator the page cannot ask, so it sends the operator to
+	// the switcher rather than asking with nobody's credential.
+	if rec := get(func(r *http.Request) *http.Request { return r }, "/session"); rec.Code != http.StatusSeeOther {
+		t.Fatalf("no operator: %d", rec.Code)
+	}
 }
 
 func TestTheHomePageNamesItselfAHarnessAndNeedsAnOperator(t *testing.T) {
@@ -161,22 +230,7 @@ func TestAPageActsOnlyThroughTheRoute(t *testing.T) {
 	}
 
 	// Pick the operator: the console mints ADR-0029's credential.
-	pick := httptest.NewRequest(http.MethodPost, "/console/operator", strings.NewReader(url.Values{
-		"subject": {pair.A.Principal.Subject}, "tenant": {tenanttest.TenantARaw},
-	}.Encode()))
-	pick.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, pick)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("pick operator: %d %s", rec.Code, rec.Body.String())
-	}
-	cookies := rec.Result().Cookies()
-	withCookies := func(r *http.Request) *http.Request {
-		for _, c := range cookies {
-			r.AddCookie(c)
-		}
-		return r
-	}
+	withCookies := pickOperator(t, h, pair.A.Principal.Subject, tenanttest.TenantARaw)
 
 	// The list is empty and says so.
 	rec = httptest.NewRecorder()

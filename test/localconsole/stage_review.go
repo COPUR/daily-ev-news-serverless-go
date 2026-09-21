@@ -32,8 +32,9 @@ func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slo
 	return &reviewStage{handler: handler, log: log}, nil
 }
 
-func (s *reviewStage) Slug() string { return "review" }
-func (s *reviewStage) Name() string { return "Review" }
+func (s *reviewStage) Slug() string      { return "review" }
+func (s *reviewStage) Name() string      { return "Review" }
+func (s *reviewStage) Templates() string { return "" }
 func (s *reviewStage) Summary() string {
 	return "Content and editorial: a draft is reviewed, approved, published and archived by a person. DRAFT → UNDER_REVIEW → APPROVED → PUBLISHED → ARCHIVED, with rejection and withdrawal returning to DRAFT."
 }

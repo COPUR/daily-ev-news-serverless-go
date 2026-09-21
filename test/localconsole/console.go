@@ -37,6 +37,10 @@ type Stage interface {
 	Slug() string
 	Name() string
 	Summary() string
+	// Templates returns the stage's own page templates, parsed after the
+	// layout so that a stage can use the layout's blocks. Empty when the
+	// stage's pages are in the shared set.
+	Templates() string
 	Mount(mux *http.ServeMux)
 	Pages(mux *http.ServeMux, c *Console)
 }
@@ -49,8 +53,17 @@ type Console struct {
 	mux       *http.ServeMux
 	routes    http.Handler
 	operators *operators
+	copy      map[string]string
 	log       *slog.Logger
 	clock     func() time.Time
+}
+
+// refusalCopier is the optional half of a Stage: the operator's words for the
+// refusal codes its context's register adds to the shared set. A stage that
+// answers with a code nobody has copy for shows the generic line, so a new
+// code is never hidden — it is just not yet explained.
+type refusalCopier interface {
+	RefusalCopy() map[string]string
 }
 
 // New builds the console. authenticate wraps the /v1 routes with the verifier
@@ -69,8 +82,26 @@ func New(stages []Stage, ops *operators, authenticate func(http.Handler) http.Ha
 	if err != nil {
 		return nil, fmt.Errorf("localconsole: templates: %w", err)
 	}
+	for _, s := range stages {
+		if s.Templates() == "" {
+			continue
+		}
+		if _, err := tmpl.Parse(s.Templates()); err != nil {
+			return nil, fmt.Errorf("localconsole: %s templates: %w", s.Slug(), err)
+		}
+	}
 
-	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, log: log, clock: clock}
+	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, log: log, clock: clock, copy: map[string]string{}}
+	for code, text := range refusalCopy {
+		c.copy[code] = text
+	}
+	for _, s := range stages {
+		if copier, ok := s.(refusalCopier); ok {
+			for code, text := range copier.RefusalCopy() {
+				c.copy[code] = text
+			}
+		}
+	}
 
 	// The real routes, behind the real verifier. Mounted first so that a page
 	// path can never shadow a route path: the routes are the contract.
@@ -208,7 +239,7 @@ func (c *Console) render(w http.ResponseWriter, r *http.Request, status int, nam
 		p.Stages = append(p.Stages, v)
 	}
 	if p.Refusal != nil {
-		if copyText, ok := refusalCopy[p.Refusal.Code]; ok {
+		if copyText, ok := c.copy[p.Refusal.Code]; ok {
 			p.Refusal.Copy = copyText
 		} else {
 			p.Refusal.Copy = "The route refused this action."

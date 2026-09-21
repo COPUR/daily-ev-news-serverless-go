@@ -115,7 +115,8 @@ func (c *Console) selectOperator(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionLifetime.Seconds())})
 	http.SetCookie(w, &http.Cookie{Name: cookieName + "_subject", Value: subject, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionLifetime.Seconds())})
 	http.SetCookie(w, &http.Cookie{Name: tenantCookie, Value: tenant, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionLifetime.Seconds())})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	// The switcher shows Tenant Management's answer for the choice just made.
+	http.Redirect(w, r, "/session", http.StatusSeeOther)
 }
 
 func (c *Console) clearOperator(w http.ResponseWriter, r *http.Request) {

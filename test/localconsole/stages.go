@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
@@ -17,30 +15,34 @@ import (
 // never a session: a stale decision is a revoked membership still acting.
 const admissionStaleness = 2 * time.Minute
 
-// pendingAdmission is the seam Tenant Management's in-process adapter fills.
-// Until it does, every route refuses with the one answer admission gives when
-// it cannot decide. The console says so on its operator page rather than
-// admitting anyone by default.
-type pendingAdmission struct{}
-
-var errAdmissionPending = errors.New("localconsole: admission is Tenant Management's answer, and its in-process adapter is not wired yet")
-
-func (pendingAdmission) Admit(*http.Request, sk.Principal, string) (sk.AdmissionDecision, error) {
-	return sk.AdmissionDecision{}, errAdmissionPending
-}
+// stageContexts are the bounded contexts the console seeds authority for, in
+// pipeline order. Each is the Go package name of the context, which is the
+// slug its authority binding is keyed on.
+var stageContexts = []string{"tenantmanagement", "acquisition", "dedup", "content", "newsletter", "workflowops", "catalog", "cpointelligence"}
 
 // wireStages composes every stage over its in-memory adapters, in pipeline
 // order. Each stage's constructor owns its own wiring; this only orders them
-// and hands each the same admission source, so that the tenant an operator is
-// admitted to is the same tenant at every stage.
+// and hands each the admission source for its own bounded context, so that
+// the tenant an operator is admitted to is the same tenant at every stage and
+// the authority binding read is the stage's own.
 func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
-	var admission httpauth.AdmissionSource = pendingAdmission{}
-
-	review, err := newReviewStage(admission, clock, log, splitList(cfg.coverAssets))
+	adm, err := newAdmissions(cfg.tenants, cfg.subjects, cfg.placement, stageContexts, clock, nil)
 	if err != nil {
 		return nil, err
 	}
-	return []Stage{review}, nil
+	session, err := newSessionStage(adm, clock, log)
+	if err != nil {
+		return nil, err
+	}
+	contentAdmission, err := adm.For("content")
+	if err != nil {
+		return nil, err
+	}
+	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets))
+	if err != nil {
+		return nil, err
+	}
+	return []Stage{session, review}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,
