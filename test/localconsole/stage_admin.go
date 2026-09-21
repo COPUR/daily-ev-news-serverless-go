@@ -596,7 +596,7 @@ const adminTemplates = `
 <input type="hidden" name="subject" value="{{.Subject}}">
 <input type="hidden" name="expectedVersion" value="{{.Version}}">
 {{$held := .Held}}
-{{range $.Data.KnownGrants}}<label><input type="checkbox" name="grants" value="{{.}}"{{if index $held .}} checked{{end}}> <span class="id">{{.}}</span></label>{{end}}
+{{range $.Data.KnownGrants}}<label class="check"><input type="checkbox" name="grants" value="{{.}}"{{if index $held .}} checked{{end}}> <span class="id">{{.}}</span></label>{{end}}
 <div class="verbs"><button>Change grants</button></div>
 </form>
 <form method="post" action="/admin/tenants/{{$t.Account.TenantId}}/memberships">
@@ -618,7 +618,7 @@ const adminTemplates = `
 <form method="post" action="/admin/tenants/{{$t.Account.TenantId}}/memberships" class="panel">
 <input type="hidden" name="change" value="grant">
 <label>Subject <input name="subject" required maxlength="200"></label>
-{{range .Data.KnownGrants}}<label><input type="checkbox" name="grants" value="{{.}}"> <span class="id">{{.}}</span></label>{{end}}
+{{range .Data.KnownGrants}}<label class="check"><input type="checkbox" name="grants" value="{{.}}"> <span class="id">{{.}}</span></label>{{end}}
 <p class="muted">The grants offered are the paired fixtures' register. A grant this console does not know cannot be granted from here, which is the register doing its job.</p>
 <div class="verbs"><button class="primary">Grant membership</button></div>
 </form>

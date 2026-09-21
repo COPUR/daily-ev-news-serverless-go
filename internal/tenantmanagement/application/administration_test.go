@@ -151,10 +151,18 @@ func platformContext(t *testing.T) sk.TenantContext {
 func TestNewAdministrationServiceRefusesAMissingPort(t *testing.T) {
 	reg := newRegistry()
 	for name, build := range map[string]func() (*AdministrationService, error){
-		"no accounts":     func() (*AdministrationService, error) { return NewAdministrationService(nil, adminMemberships{reg}, placements{reg}, entitlements{reg}) },
-		"no memberships":  func() (*AdministrationService, error) { return NewAdministrationService(adminAccounts{reg}, nil, placements{reg}, entitlements{reg}) },
-		"no placements":   func() (*AdministrationService, error) { return NewAdministrationService(adminAccounts{reg}, adminMemberships{reg}, nil, entitlements{reg}) },
-		"no entitlements": func() (*AdministrationService, error) { return NewAdministrationService(adminAccounts{reg}, adminMemberships{reg}, placements{reg}, nil) },
+		"no accounts": func() (*AdministrationService, error) {
+			return NewAdministrationService(nil, adminMemberships{reg}, placements{reg}, entitlements{reg})
+		},
+		"no memberships": func() (*AdministrationService, error) {
+			return NewAdministrationService(adminAccounts{reg}, nil, placements{reg}, entitlements{reg})
+		},
+		"no placements": func() (*AdministrationService, error) {
+			return NewAdministrationService(adminAccounts{reg}, adminMemberships{reg}, nil, entitlements{reg})
+		},
+		"no entitlements": func() (*AdministrationService, error) {
+			return NewAdministrationService(adminAccounts{reg}, adminMemberships{reg}, placements{reg}, nil)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := build(); !errors.Is(err, ErrMissingPort) {
@@ -655,9 +663,12 @@ func TestAdministrationPassesAPortFailureThroughUntouched(t *testing.T) {
 	ctx, platform := context.Background(), platformContext(t)
 
 	for name, err := range map[string]error{
-		"list":   firstErr(func() error { _, e := svc.ListTenants(ctx, platform, PageRequest{}); return e }),
-		"get":    firstErr(func() error { _, e := svc.GetTenant(ctx, platform, tt.TenantARaw); return e }),
-		"change": firstErr(func() error { _, e := svc.ChangeLifecycle(ctx, platform, tt.TenantARaw, StepRequestSuspension, 2); return e }),
+		"list": firstErr(func() error { _, e := svc.ListTenants(ctx, platform, PageRequest{}); return e }),
+		"get":  firstErr(func() error { _, e := svc.GetTenant(ctx, platform, tt.TenantARaw); return e }),
+		"change": firstErr(func() error {
+			_, e := svc.ChangeLifecycle(ctx, platform, tt.TenantARaw, StepRequestSuspension, 2)
+			return e
+		}),
 	} {
 		if !errors.Is(err, boom) {
 			t.Errorf("%s: err = %v, want the port's own error", name, err)

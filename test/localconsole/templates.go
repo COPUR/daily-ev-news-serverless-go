@@ -37,6 +37,8 @@ button.primary { border-color: var(--accent); color: var(--accent); }
 fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
 legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
 label { display: block; margin: 6px 0; } input, textarea, select { font: inherit; width: 100%; max-width: 640px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
+input[type=checkbox] { width: auto; margin: 0; }
+label.check { display: inline-flex; align-items: center; gap: 6px; margin: 2px 14px 2px 0; padding: 2px 0; }
 textarea { min-height: 120px; }
 .refusal { background: var(--bad-bg); color: var(--bad-fg); border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
 .refusal .code { font-family: ui-monospace, monospace; }
