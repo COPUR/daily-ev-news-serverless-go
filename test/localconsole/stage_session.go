@@ -12,7 +12,7 @@ import (
 
 // The Session stage is Tenant Management as the operator sees it: the tenant
 // switcher. Its one page asks the real selection route (session.tenant.select,
-// BOM FN-API-03) whether the operator may act in the tenant they chose, for
+// BOM FN-API-10) whether the operator may act in the tenant they chose, for
 // the bounded context they name, and shows exactly what came back — the
 // lifecycle, the versions and the grants on a 200, or the one flat refusal.
 //

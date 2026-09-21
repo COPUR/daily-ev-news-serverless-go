@@ -12,7 +12,7 @@ import (
 // only deliberately.
 
 // selectionResponse is what a browser receives from a tenant selection
-// (BOM FN-API-03, session.tenant.select). It withholds what a browser has no
+// (BOM FN-API-10, session.tenant.select). It withholds what a browser has no
 // use for and must not learn to rely on: the epochs and the placement are
 // routing and fencing metadata for the contexts that act on the decision,
 // and the nonce is the request's. Whether the selection was admitted is the

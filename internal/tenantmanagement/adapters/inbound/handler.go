@@ -3,7 +3,7 @@
 //
 // It serves two route families that a composition root mounts separately. The
 // bootstrap family (Routes) is the one route a browser reaches before it
-// holds a tenant: session.tenant.select, BOM FN-API-03. The internal family
+// holds a tenant: session.tenant.select, BOM FN-API-10. The internal family
 // (InternalRoutes) is the decision route another context's adapter calls,
 // BOM FN-API-11, answering contracts/tenant-admission.v1.json; a root binds it
 // to loopback or a private listener only, never behind the public edge.

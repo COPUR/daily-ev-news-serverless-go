@@ -89,10 +89,10 @@ This document was first derived at an earlier commit, when the context had no
   refused everything is gone. The Session stage (`stage_session.go`) mounts
   `Routes()` and its one page asks the selection route for a chosen bounded
   context, showing exactly what came back.
-- The adapter's package comment and `response.go` name BOM FN-API-03 for the
-  selection route. The BOM gives FN-API-03 to `content-api`; the catalogue
-  places `session.tenant.select` on FN-API-10 `session-api` with FN-API-11.
-  This document cites the BOM and reports the comment as a divergence.
+- The adapter's package comment and `response.go` first named BOM FN-API-03
+  for the selection route. The BOM gives FN-API-03 to `content-api`; the
+  catalogue places `session.tenant.select` on FN-API-10 `session-api` with
+  FN-API-11, and the comments now say FN-API-10.
 - Isolation fixtures through both routes exist
   (`tenant_isolation_test.go`): a membership in Tenant A admits nothing in
   Tenant B; the same subject in two tenants is two memberships; every
@@ -282,7 +282,7 @@ root mounts on a private listener.
 
 | Operation | Method and path | Use case | Grant | Success | Request | Response | BOM |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `session.tenant.select` | `POST /v1/session/tenant-selections` | `AdmitActor` — the verification half of DIA; the token-issuing half (ADR-0006) does not exist here | none: bootstrap class B (`TENANT_ACCESS_IMPLEMENTATION_PLAN.md`); the caller is a verified `sk.Principal` with a non-blank subject and nothing more (`verifiedPrincipal`) | `200` | body `tenantId` (candidate; `ParseRequestedTenant`), `nonce` (non-blank, at most `MaxNonceLength` = 64), `context` (bounded context slug, `ParseBoundedContext`); strict, bounded to 16 KiB by default; principal never in the body; `AssertedCell` from `Principal.Placement` as observed by the runtime. The decision is run through `sk.NewTenantContext` at this transport's clock and asserted against the tenant asked for (`relayable`) before it is answered | `tenantId, subject, lifecycle, membershipVersion, entitlementVersion, decidedAt, grants[]` (`selectionResponse`; grants sorted). Epochs and placement are withheld from a browser | FN-API-10 `session-api` (+ FN-API-11 verification, in-process in the harness). The adapter's comment says FN-API-03; see §2.1 |
+| `session.tenant.select` | `POST /v1/session/tenant-selections` | `AdmitActor` — the verification half of DIA; the token-issuing half (ADR-0006) does not exist here | none: bootstrap class B (`TENANT_ACCESS_IMPLEMENTATION_PLAN.md`); the caller is a verified `sk.Principal` with a non-blank subject and nothing more (`verifiedPrincipal`) | `200` | body `tenantId` (candidate; `ParseRequestedTenant`), `nonce` (non-blank, at most `MaxNonceLength` = 64), `context` (bounded context slug, `ParseBoundedContext`); strict, bounded to 16 KiB by default; principal never in the body; `AssertedCell` from `Principal.Placement` as observed by the runtime. The decision is run through `sk.NewTenantContext` at this transport's clock and asserted against the tenant asked for (`relayable`) before it is answered | `tenantId, subject, lifecycle, membershipVersion, entitlementVersion, decidedAt, grants[]` (`selectionResponse`; grants sorted). Epochs and placement are withheld from a browser | FN-API-10 `session-api` (+ FN-API-11 verification, in-process in the harness) |
 | admission decision (no DIA §6 operation id; the port of `ROUTE_TO_OPERATION_DISPOSITION.md`) | `GET /v1/internal/tenant-admissions?subject=&tenant=` (`InternalTenantAdmissionsPath`), which the consumer reaches at the URL its configuration names (`cmd/content-editorial-api/main.go` `TENANT_ADMISSION_ENDPOINT`) | the `AdmissionSource` the handler was built with — `InProcessAdmission` over `AdmitActor` in the harness | none: SP-INT, IAM SigV4 between deployables (`API_CATALOGUE.md`); the route trusts its private listener for the principal | `200` | query `subject` (non-blank, at most 200 characters, the contract's bound), `tenant` (`ParseRequestedTenant`), both parsed before any port is consulted. The context and the nonce `resolve` requires come from the source, not the wire | the closed v1 contract, ten fields, `additionalProperties: false` (`decisionResponse`); a decision the kernel would refuse is answered as one 403, never relayed (`relayable`) | FN-API-11 `tenant-admission-api` |
 
 The `TenantSelection` and `TenantSelectionResult` schemas the catalogue names

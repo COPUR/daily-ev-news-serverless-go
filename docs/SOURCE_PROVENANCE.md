@@ -97,6 +97,17 @@ PlantUML/SVG pairs and both current-platform snapshots remain byte-unchanged.
 This proposal lane does not fill the missing font/JRE/Graphviz container digest,
 accept WP-0.4, or make DIA-011 through DIA-038 G0 evidence.
 
+## Operator surfaces
+
+On 2026-09-21 the nine operator-surface documents under
+`docs/aws-serverless/operator-surfaces/` were added under ADR-0033 (Proposed),
+bringing the current `docs/aws-serverless/` package to 76 files. Each is
+derived from one bounded context's code on this repository's branch — its
+transition table, routes, refusal set and grants — and from nothing in the
+origin application. They are target analysis, not source-application
+evidence, and not gate evidence. The ten PlantUML/SVG pairs, the proposal
+lane and both current-platform snapshots remain byte-unchanged.
+
 ## Deliberately excluded
 
 Application source, Git history from the source repository, runtime databases,
