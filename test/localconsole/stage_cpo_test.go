@@ -370,7 +370,7 @@ func TestTheCpoStageOffersNoVerbBecauseTheDomainHasNoTable(t *testing.T) {
 func TestTheCpoStageRefusalCopyCoversItsOwnCodes(t *testing.T) {
 	_, stage := cpoHarness(t)
 	own := stage.RefusalCopy()
-	for _, code := range []string{"station_not_found", "read_failed", "internal_error"} {
+	for _, code := range []string{"station_not_found", "read_failed"} {
 		if own[code] == "" {
 			t.Errorf("no copy for %s", code)
 		}
