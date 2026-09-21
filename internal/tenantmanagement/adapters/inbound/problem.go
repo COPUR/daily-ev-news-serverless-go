@@ -1,0 +1,166 @@
+package inbound
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
+)
+
+// problem is the error contract: a stable code and a fixed message. The
+// message is chosen from the closed register below and never carries the
+// cause's text, the tenant asked for, the subject, the nonce or a key. The
+// cause goes to the log; the client gets the code.
+type problem struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// refusal is one entry of the closed refusal set: the status it is answered
+// at, the one message it carries, and whether it is reserved — named by the
+// surface design for a route this adapter does not serve yet, so that a code
+// is allocated once and never re-used with another meaning.
+type refusal struct {
+	Status   int
+	Message  string
+	Reserved bool
+}
+
+// refusals is the closed set. Every code this adapter can ever answer with is
+// here, and TestRefusalSetIsClosed holds the adapter to it.
+//
+// The two admission codes carry the same messages as httpauth, so a caller
+// that reaches this context through another context's adapter or directly
+// sees the same refusal. Every admission failure is one 403: a caller learns
+// that it was refused, never which check refused it (P-07).
+var refusals = map[string]refusal{
+	"unauthenticated":      {http.StatusUnauthorized, "the request carries no verified principal", false},
+	"not_admitted":         {http.StatusForbidden, "the principal is not admitted to this tenant", false},
+	"invalid_request":      {http.StatusBadRequest, "the request is not a valid tenant management command", false},
+	"invalid_request_body": {http.StatusBadRequest, "the request body could not be read as this operation's contract", false},
+	"internal_error":       {http.StatusInternalServerError, "the request could not be completed", false},
+
+	// Reserved for the lifecycle, placement and offboarding routes the surface
+	// design names and no use case serves yet.
+	"illegal_transition":         {http.StatusConflict, "the tenant's current state does not allow this operation", true},
+	"version_conflict":           {http.StatusConflict, "the record has changed since the version this request names", true},
+	"legal_hold_already_decided": {http.StatusConflict, "the legal hold on this offboarding run has already been decided", true},
+	"legal_hold_undecided":       {http.StatusUnprocessableEntity, "the legal hold on this offboarding run has not been decided", true},
+	"tenant_not_found":           {http.StatusNotFound, "no such tenant", true},
+	"membership_not_found":       {http.StatusNotFound, "no such membership", true},
+	"run_not_found":              {http.StatusNotFound, "no such run", true},
+}
+
+// refuseWith looks a code up in the register. A code outside it is a defect
+// in this package, so it answers as an internal error rather than inventing
+// a message.
+func refuseWith(code string) (int, problem) {
+	r, ok := refusals[code]
+	if !ok {
+		r, code = refusals["internal_error"], "internal_error"
+	}
+	return r.Status, problem{Code: code, Message: r.Message}
+}
+
+// statusFor maps a use-case, domain or kernel error to a status and a stable
+// code. A refusal from admission, whichever check it came from, is one code.
+func statusFor(err error) (int, problem) {
+	switch {
+	case err == nil:
+		return http.StatusOK, problem{}
+
+	case errors.Is(err, httpauth.ErrNoVerifiedPrincipal),
+		errors.Is(err, application.ErrUnverifiedPrincipal),
+		errors.Is(err, sk.ErrPrincipalUnverified):
+		return refuseWith("unauthenticated")
+
+	case errors.Is(err, application.ErrNotAMember),
+		errors.Is(err, application.ErrTenantNotAdmissible),
+		errors.Is(err, application.ErrWrongCell),
+		errors.Is(err, application.ErrResidencyViolation),
+		errors.Is(err, application.ErrScopeMismatch),
+		errors.Is(err, application.ErrNotFound),
+		errors.Is(err, application.ErrServiceNotAllowlisted),
+		errors.Is(err, sk.ErrAdmissionDenied),
+		errors.Is(err, sk.ErrTenantSuspended),
+		errors.Is(err, sk.ErrMembershipStale),
+		errors.Is(err, sk.ErrPlacementMismatch),
+		errors.Is(err, sk.ErrAdmissionStale),
+		errors.Is(err, sk.ErrScopeMismatch),
+		errors.Is(err, sk.ErrSystemActorForbidden):
+		return refuseWith("not_admitted")
+
+	case errors.Is(err, application.ErrMalformedRequest),
+		errors.Is(err, domain.ErrInvalidRequestedTenant),
+		errors.Is(err, domain.ErrInvalidMembership),
+		errors.Is(err, domain.ErrInvalidEntitlement),
+		errors.Is(err, domain.ErrInvalidPlacement),
+		errors.Is(err, domain.ErrInvalidRegion),
+		errors.Is(err, domain.ErrInvalidResidency),
+		errors.Is(err, domain.ErrInvalidBoundedContext),
+		errors.Is(err, domain.ErrInvalidWriterId),
+		errors.Is(err, domain.ErrInvalidProvisioningRequest),
+		errors.Is(err, domain.ErrInvalidExportRun),
+		errors.Is(err, domain.ErrInvalidOffboardingRun):
+		return refuseWith("invalid_request")
+
+	case errors.Is(err, domain.ErrInvalidLifecycleTransition),
+		errors.Is(err, domain.ErrInvalidPlacementTransition),
+		errors.Is(err, domain.ErrOffboardingRunNotOpen):
+		return refuseWith("illegal_transition")
+
+	case errors.Is(err, domain.ErrLegalHoldAlreadyDecided):
+		return refuseWith("legal_hold_already_decided")
+
+	case errors.Is(err, domain.ErrLegalHoldUndecided):
+		return refuseWith("legal_hold_undecided")
+	}
+	// A missing port, a repository that cannot answer, or anything nobody
+	// mapped: the caller's request was fine, and the detail stays in the log.
+	return refuseWith("internal_error")
+}
+
+// respond writes the success payload, or maps the error.
+func (h *Handler) respond(w http.ResponseWriter, r *http.Request, status int, payload any, err error) {
+	if err != nil {
+		code, p := statusFor(err)
+		h.refuse(w, r, code, p, err)
+		return
+	}
+	h.write(w, r, status, payload)
+}
+
+func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	if payload == nil {
+		return
+	}
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		h.log.ErrorContext(r.Context(), "tenantmanagement: writing the response failed", slog.String("error", err.Error()))
+	}
+}
+
+// refuse writes the problem to the client and the cause to the log. Neither
+// the tenant asked for nor the subject is in the body; the cause carries what
+// the operator needs and the client does not.
+func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, status int, p problem, cause error) {
+	attrs := []any{
+		slog.Int("status", status),
+		slog.String("errorCode", p.Code),
+		slog.String("method", r.Method),
+		slog.String("route", r.Pattern),
+	}
+	if cause != nil {
+		attrs = append(attrs, slog.String("cause", cause.Error()))
+	}
+	h.log.WarnContext(r.Context(), "tenantmanagement: request refused", attrs...)
+	h.write(w, r, status, p)
+}
