@@ -5,9 +5,12 @@
 // Only an in-memory store exists here. It is the developer-harness store the
 // local console admits through (ADR-0033 decision 4) and the substitute a
 // composition root binds until Gate G0 opens the cloud tier; a DynamoDB store
-// against DATA-01's tenant-leading keys is Proposed and not written. The
-// partition key it files under is the one that store would use, so the seam
-// between the two is the key and nothing else.
+// against DATA-11 (tenant control) and DATA-12 (tenant usage) is Proposed and
+// not written. The partition key it files under is the one that store would
+// use. The seam is wider than the key: DATA-11 keeps the orchestration and
+// the protected authority namespaces physically apart, with one designated
+// raw writer for the protected one (ADR-0010), and this store has one writer
+// and one namespace. That split is the real store's, not the harness's.
 package outbound
 
 import (
