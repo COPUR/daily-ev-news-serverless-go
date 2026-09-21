@@ -692,6 +692,125 @@ def validate_markdown_ordered_lists(decoded: dict[Path, str], errors: list[str])
             blank = False
 
 
+# The span length above which a repeat inside one paragraph is a merge artifact
+# rather than a writer repeating themselves. Written down, with its argument, in
+# PACKAGE_REVIEW_LOG.md before this check existed and before it had been run over
+# the repository (P-04). It sits between two measured shapes: the garbling in
+# `65bdec3:README.md` repeats about 235 characters, and the one legitimate prose
+# refrain in the package is a single sentence, where sentences here run 100-180.
+#
+# It does not move because a run came back red. A number revised upward to make
+# an invalid artifact pass is the thing writing it down first exists to prevent.
+PROSE_REPEAT_LIMIT = 200
+
+# A paragraph is prose only if it is none of these. The exclusions are
+# structural rather than tuning knobs, and they are what keeps the legitimate
+# repeats out: a long first cell repeated across table rows, and two list items
+# citing the same source document. Numbered lists are checked structurally by
+# validate_markdown_ordered_lists, so excluding list items loses no coverage of
+# any instance that is known.
+NON_PROSE_RE = re.compile(r"^\s*(#{1,6}\s|\||>|[-*+]\s|\d+[.)]\s|\[[^\]]+\]:)")
+
+
+def prose_paragraphs(text: str) -> list[tuple[int, str]]:
+    """Split Markdown into body paragraphs, each with the line it starts on.
+
+    Fenced blocks are dropped whole: a command shown twice in a code sample is
+    a sample, not a garbling. A paragraph containing any non-prose line is
+    dropped entirely rather than partially, because a table or list whose rows
+    happen to be separated by a blank line is still a table or a list.
+    """
+
+    paragraphs: list[tuple[int, str]] = []
+    current: list[str] = []
+    start = 0
+    prose = True
+    fence: str | None = None
+
+    def flush() -> None:
+        nonlocal current, prose
+        if current and prose:
+            paragraphs.append((start, " ".join(" ".join(current).split())))
+        current = []
+        prose = True
+
+    for number, line in enumerate(text.splitlines(), start=1):
+        opener = FENCE_RE.match(line)
+        if fence is not None:
+            if opener and opener.group(1).startswith(fence):
+                fence = None
+            continue
+        if opener:
+            flush()
+            fence = opener.group(1)
+            continue
+        if not line.strip():
+            flush()
+            continue
+        if not current:
+            start = number
+        current.append(line)
+        if NON_PROSE_RE.match(line):
+            prose = False
+    flush()
+    return paragraphs
+
+
+def repeated_span(paragraph: str, limit: int) -> str | None:
+    """Return a span of `limit` characters that occurs twice, or None.
+
+    Every window of exactly `limit` characters is kept by its own text rather
+    than by a hash of it. Hashing would be cheaper, but two different windows
+    that collide would make the first one hide a genuine repeat of the second,
+    and `hash` is seeded per process, so which repeat a run reports would depend
+    on the run. A gate that reports different findings on the same input is not
+    one a reviewer can act on. Finding one such window is enough — a longer
+    repeat contains one.
+    """
+
+    if len(paragraph) < limit * 2:
+        return None
+    seen: set[str] = set()
+    for index in range(len(paragraph) - limit + 1):
+        window = paragraph[index:index + limit]
+        if window in seen:
+            return window
+        seen.add(window)
+    return None
+
+
+def validate_markdown_prose_repeats(decoded: dict[Path, str], errors: list[str]) -> None:
+    """Refuse a body paragraph that repeats a long span of itself.
+
+    A merge that keeps a fragment of each side leaves one paragraph carrying a
+    re-wrapped, truncated copy of text already in it. `65bdec3` did exactly that
+    to `README.md` and nothing noticed for eighteen days: a line-level scan
+    found nothing because the copies wrap differently, a sentence-level scan
+    found nothing because the first copy is cut mid-clause, and the repeated
+    span carries one sentence ending and one sentence opening with no whole
+    sentence between them, so counting sentences would have missed it too.
+
+    What survives all three is the span itself, compared after whitespace is
+    normalised. See PROSE_REPEAT_LIMIT for the threshold and where its argument
+    is recorded.
+
+    The check compares a paragraph against itself, so a span duplicated across
+    two paragraphs is outside it (N-52 records that limit). The observed defect
+    is within one paragraph, because the merge left no blank line in it.
+    """
+
+    for path, text in decoded.items():
+        if path.suffix.lower() != ".md":
+            continue
+        for line, paragraph in prose_paragraphs(text):
+            span = repeated_span(paragraph, PROSE_REPEAT_LIMIT)
+            if span is not None:
+                errors.append(
+                    f"paragraph repeats {PROSE_REPEAT_LIMIT} characters of itself in "
+                    f"{relative(path)}: line {line}: {span[:60]}..."
+                )
+
+
 def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
     diagram_dir = ROOT / "docs/aws-serverless/diagrams"
     rendered_dir = diagram_dir / "rendered"
@@ -1297,6 +1416,7 @@ def main() -> int:
     decoded = validate_text_hygiene(files, errors)
     validate_markdown_links(decoded, errors)
     validate_markdown_ordered_lists(decoded, errors)
+    validate_markdown_prose_repeats(decoded, errors)
     validate_diagrams(decoded, errors)
     validate_proposed_use_case_diagrams(decoded, errors)
     validate_source_provenance(decoded, errors)

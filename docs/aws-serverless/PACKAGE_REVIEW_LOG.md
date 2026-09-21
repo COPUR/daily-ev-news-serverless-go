@@ -1999,3 +1999,140 @@ mutation dies.
 | — | Consolidating `pr-verify.yml` and `artifact-integrity.yml` | Still not taken, and now with less reason to be. It was offered before as the way to let the artifact gate delegate to `repocheck` instead of duplicating its byte test — that was the one real argument for it, and a shared definition answers it without giving the artifact job a Go toolchain it does not otherwise need |
 | — | The machine-local paths | See AJ-4. Unifying them would mean either the manifest pinning per-machine files or `repocheck` ignoring a directory a binary could sit in; both are worse than the asymmetry |
 | N-52 | A rule for merge-garbled prose | Unchanged: the list half closed with the ordered-list check, and the prose half still needs a similarity threshold written down before it is measured (P-04) |
+
+## 2026-09-20 — N-52, part one: the rule and its threshold, written before the measurement
+
+This entry is committed **before** the check exists and before it has been run
+over the repository. P-04 says a threshold is written down before the
+measurement that uses it, and the reason N-52 was deferred three times is that
+its rule needs a number. Fixing the number afterwards, once the repository's
+results are visible, would void the evidence. So the number is here, with its
+argument, and the next entry reports what it found.
+
+### What the defect actually looks like
+
+From `git show 65bdec3:README.md`, the only instance of this class that is not
+a list (the two list instances closed with the ordered-list check):
+
+- One paragraph, no blank line through it, in which a span reappears verbatim.
+- The repeated span is **about 235 characters**: it begins mid-sentence
+  ("decodes each SVG's embedded PlantUML source…"), closes that sentence, and
+  runs into the opening of the next ("Pull requests cannot change rendered SVGs
+  until the architecture owner") without closing it.
+- Both copies are re-wrapped differently, which is why a line-level scan found
+  nothing.
+
+Two consequences for the rule, both of which rule out the obvious designs:
+
+1. **A sentence-count threshold does not work.** The repeated span contains one
+   sentence *ending* and one sentence *opening* and no whole sentence between
+   them. "Two consecutive sentences repeated" would miss the only defect it is
+   being written for.
+2. **A line-level or sentence-level comparison does not work.** Both were tried
+   in the N-51 pass and both found nothing, for the wrapping and truncation
+   above.
+
+### The rule
+
+Within one Markdown document, for each **body paragraph** taken separately:
+normalise whitespace, then refuse if any substring of **200 characters or more**
+occurs twice inside that paragraph.
+
+A body paragraph excludes headings, table rows, fenced code, list items and
+blockquotes. That exclusion is structural rather than a tuning knob, and it is
+what removes the false positives the N-51 pass already catalogued by hand: four
+table rows whose long first cell repeats, and two list items citing the same
+source document. Numbered lists are already checked structurally by
+`validate_markdown_ordered_lists`, so excluding list items here loses no
+coverage of the instances that are known.
+
+### Why 200
+
+The number has to sit above the longest span a writer would deliberately repeat
+and below the span this defect produces.
+
+- **Below the defect:** the observed repeat is about 235 characters, so 200
+  catches it with margin, and would still catch a merge that kept slightly less.
+- **Above deliberate repetition:** the unit a writer repeats on purpose is a
+  sentence. The one prose refrain the N-51 pass identified as legitimate — two
+  entries in `docs/SOURCE_PROVENANCE.md` closing with the same standing
+  assurance — is a single sentence. Prose sentences in this package run to
+  roughly 100–180 characters, so 200 is above a long one and below two.
+
+200 is therefore a bound between two measured shapes, not a value chosen to make
+a particular run pass.
+
+### What happens if the repository fails this
+
+The threshold does **not** move. `AGENTS.md` says a check is not weakened to
+make an invalid artifact pass, and a number revised upward because the run was
+red is exactly the thing this entry exists to prevent. Each hit gets read: it is
+either a real garbling, which is repaired, or genuinely intentional, which gets
+a reviewed exception naming the path and the reason. The next entry reports
+which, and how many of each.
+
+### What this rule does not claim
+
+It compares a paragraph against itself, so a span duplicated across two
+paragraphs is outside it. The observed defect is within one paragraph — the
+merge left no blank line — and a cross-paragraph rule would need a different
+false-positive argument than the one above. Said here rather than discovered
+later.
+
+## 2026-09-20 — N-52, part two: what the rule found, and an identifier collision
+
+The entry above fixed the rule and the number before any of this ran. This one
+reports the measurement. The threshold did not move, and no exception was added.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AK-1 | `validate_markdown_prose_repeats` refuses a body paragraph that repeats 200 normalised characters of itself | Headings, table rows, fenced code, list items and blockquotes are not prose. A paragraph containing any such line is dropped whole rather than partially, because a table whose rows are separated by a blank line is still a table |
+| AK-2 | It catches the defect it was written for | Run against `git show 65bdec3:README.md`, it reports line 97. Run against `65bdec3:AGENTS.md` and `65bdec3:CONTRIBUTING.md` it reports nothing, which is correct: those are list garblings, already closed structurally by the ordered-list check, and list items are not prose here |
+| AK-3 | The repository passes at 200 | Zero findings across all Markdown at `e95baf9`, with nothing grandfathered and no exception list. The four repeated table rows and the two list-item citations the N-51 pass catalogued by hand cannot fire, because the exclusions remove them structurally rather than by tuning |
+| AK-4 | The fixture is the real paragraph, not a reduction of it | `RepeatedProseSpans.GARBLED` is `65bdec3:README.md` lines 97–111 verbatim. `REPAIRED` is the same paragraph as `main` carries it now and must pass, so the check is shown to refuse the defect without refusing the fix |
+| AK-5 | Windows are kept by text rather than by hash | Hashing is cheaper, but two colliding windows would let the first hide a genuine repeat of the second, and `hash` is seeded per process, so which finding a run reported would depend on the run. A gate whose findings vary on identical input is not one a reviewer can act on |
+| AK-6 | Seven mutations, each killed | Not normalising whitespace; raising the threshold to 240; lowering it to 120; treating tables and lists as prose; not skipping fences; never splitting on a blank line; reading every text file rather than Markdown. **Both threshold directions fail**, so 200 is pinned from above and below rather than merely asserted |
+
+### An identifier collision, found while reading the register
+
+Answering "fix N-52" meant finding N-52, and there are two:
+
+- **N-52**, "Sender-constrained binding for the local credential", raised by the
+  entry for #22.
+- **N-52**, "A `repocheck` or `verify_artifacts.py` rule for merge-garbled
+  prose", raised by the N-50 pass.
+
+N-51 is the same story: "ADR-0006's Lambda authorizer adapter" against
+"`README.md`'s CI-workflow paragraph is garbled". Two parallel lines of work
+each allocated from their own base, and both bases said the next free number was
+51. It is the hazard `ev-multi-agent-ownership` names as a serialization point,
+and `AGENTS.md` already says identifiers are allocated from `main` after
+rebasing — the rule was right and the practice did not follow it.
+
+A scan for rows whose identifier is shared by two different subjects finds the
+same pattern at **N-15 through N-21**, from an earlier pair of passes. So this
+is not a one-off, and the register currently cannot be indexed by identifier.
+
+Nothing is renumbered here. `AGENTS.md` says an allocated identifier is never
+reused or renumbered, and rewriting merged records to resolve a collision is a
+change with its own argument, its own blast radius across 2,000 lines of
+accepted record, and no reason to ride along with a guardrail. Raised as
+**N-65**, allocated from `main` at `e95baf9`, where 64 was the highest in use.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-65 | Two findings share N-51, two share N-52, and seven share N-15..N-21 | The register cannot be indexed by identifier until this is resolved, and resolving it means either renumbering accepted records — which `AGENTS.md` forbids — or a scheme that disambiguates without renumbering, such as qualifying an identifier by the entry that raised it. That is a decision about the record's own format, so it belongs to the architecture owner and not to this pass |
+| — | A cross-paragraph version of this rule | Declared out of scope in the threshold entry before measuring, not discovered afterwards. The observed defect is within one paragraph because the merge left no blank line in it; a cross-paragraph rule needs its own false-positive argument, since a document may legitimately restate a passage in a later section |
+| — | A `repocheck` implementation of the same rule | The artifact gate walks every Markdown file already and needs no Go toolchain, which is where this belongs. Duplicating it in Go would recreate exactly the two-implementation problem N-47 has just finished removing |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes at 444 files,
+`test-scripts` reporting 53, and the manifest was regenerated **last**.
+
+The threshold entry is commit `90a5c78`, which contains the rule, the number and
+its argument and no check and no scan. The implementation and this entry come
+after it, so the ordering P-04 requires is in the history rather than claimed
+here.

@@ -511,6 +511,127 @@ class OrderedLists(TreeTestCase):
         self.assertEqual(len(self.complaints("notes.md", body)), 1)
 
 
+class RepeatedProseSpans(TreeTestCase):
+    """N-52: a merge that keeps a fragment of each side repeats itself."""
+
+    # `git show 65bdec3:README.md`, lines 97-111, verbatim: the paragraph the
+    # consolidation garbled and nothing noticed for eighteen days. Kept exactly
+    # rather than paraphrased, so this is a regression test for the real defect
+    # and not for a fixture built to be caught.
+    GARBLED = (
+        "The CI workflow uses read-only GitHub permissions, an exact commit pin for every\n"
+        "action, and no AWS credentials or deployment permissions. The proposal gate\n"
+        "downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects\n"
+        "non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR\n"
+        "main class and embedded version before Java loads it. Separately, its portable\n"
+        "diagram gate decodes each SVG's embedded PlantUML source and requires an exact\n"
+        "match with the authoritative `.puml` file, XML-parses it, and rejects active or\n"
+        "external SVG content. Pull requests cannot change rendered SVGs until the\n"
+        "architecture owner\n"
+        "action, and no AWS credentials or deployment permissions. Its portable diagram\n"
+        "gate decodes each SVG's embedded PlantUML source and requires an exact match with\n"
+        "the authoritative `.puml` file, XML-parses it, and rejects active or external SVG\n"
+        "content. Pull requests cannot change rendered SVGs until the architecture owner\n"
+        "accepts WP-0.4's full renderer container; the resulting current views are G0\n"
+        "input and G0 ratifies, rather than first authorizes, that ADR.\n"
+    )
+
+    # The same paragraph as `main` carries it today, repaired. It must pass, or
+    # the check would be refusing the fix as well as the defect.
+    REPAIRED = (
+        "The CI workflow uses read-only GitHub permissions, an exact commit pin for every\n"
+        "action, and no AWS credentials or deployment permissions. The proposal gate\n"
+        "downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects\n"
+        "non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR\n"
+        "main class and embedded version before Java loads it. Separately, its portable\n"
+        "diagram gate decodes each SVG's embedded PlantUML source and requires an exact\n"
+        "match with the authoritative `.puml` file, XML-parses it, and rejects active or\n"
+        "external SVG content. Pull requests cannot change rendered SVGs until the\n"
+        "architecture owner accepts WP-0.4's full renderer container; the resulting\n"
+        "current views are G0 input and G0 ratifies, rather than first authorizes, that\n"
+        "ADR.\n"
+    )
+
+    def complaints(self, name: str, body: str) -> list[str]:
+        errors: list[str] = []
+        va.validate_markdown_prose_repeats({self.tree / name: body}, errors)
+        return errors
+
+    def test_the_garbling_the_consolidation_left_is_caught(self) -> None:
+        found = self.complaints("README.md", self.GARBLED)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("README.md", found[0])
+        self.assertIn("repeats", found[0])
+
+    def test_re_wrapping_does_not_hide_it(self) -> None:
+        # The same paragraph on one line must be caught identically: the check
+        # normalises whitespace, so how a merge re-flowed the text is irrelevant.
+        found = self.complaints("README.md", " ".join(self.GARBLED.split()) + "\n")
+        self.assertEqual(len(found), 1, found)
+
+    def test_the_repaired_paragraph_passes(self) -> None:
+        self.assertEqual(self.complaints("README.md", self.REPAIRED), [])
+
+    def test_ordinary_prose_is_left_alone(self) -> None:
+        body = (
+            "The package is an architecture baseline. Nothing in it is deployed,\n"
+            "and nothing in it authorizes deployment. Gate G0 decides that, and\n"
+            "the record lives in docs/gates/G0.md rather than in this paragraph.\n"
+        )
+        self.assertEqual(self.complaints("README.md", body), [])
+
+    def test_a_repeated_sentence_is_a_refrain_rather_than_a_defect(self) -> None:
+        # Two provenance entries closing with the same standing assurance is the
+        # legitimate case the threshold was set above, not a garbling.
+        sentence = (
+            "The frozen current-platform snapshots are unchanged by this entry "
+            "and remain byte-identical to the versions recorded at intake."
+        )
+        self.assertLess(len(sentence), 200, "the fixture must sit below the threshold")
+        self.assertEqual(self.complaints("notes.md", f"{sentence} {sentence}\n"), [])
+
+    def test_a_table_row_that_repeats_its_long_first_cell_is_not_prose(self) -> None:
+        # Four of these exist in the package and every one is legitimate.
+        cell = "A" * 260
+        body = f"| # | Item |\n| --- | --- |\n| {cell} | one |\n| {cell} | two |\n"
+        self.assertEqual(self.complaints("BILL_OF_MATERIALS.md", body), [])
+
+    def test_two_list_items_citing_the_same_source_are_not_prose(self) -> None:
+        citation = "B" * 260
+        body = f"- {citation} first\n- {citation} second\n"
+        self.assertEqual(self.complaints("API_CATALOGUE.md", body), [])
+
+    def test_a_fenced_block_is_not_prose(self) -> None:
+        sample = "C" * 260
+        body = f"Run it twice:\n\n```\n{sample}\n{sample}\n```\n"
+        self.assertEqual(self.complaints("README.md", body), [])
+
+    def test_headings_and_quotes_are_not_prose(self) -> None:
+        span = "D" * 260
+        self.assertEqual(self.complaints("a.md", f"## {span}\n\n## {span}\n"), [])
+        self.assertEqual(self.complaints("b.md", f"> {span}\n> {span}\n"), [])
+
+    def test_the_boundary_is_the_number_that_was_written_down(self) -> None:
+        # 200 characters, declared before this check existed. A repeat one byte
+        # short passes and one byte over is refused, so the entry's number and
+        # the code's number are the same number.
+        under = "E" * 199
+        self.assertEqual(self.complaints("a.md", f"{under}x{under}\n"), [])
+        over = "F" * 200
+        self.assertEqual(len(self.complaints("b.md", f"{over}x{over}\n")), 1)
+
+    def test_a_span_split_across_two_paragraphs_is_out_of_scope(self) -> None:
+        # Stated in the threshold entry rather than discovered later: the check
+        # compares a paragraph against itself.
+        span = "G" * 260
+        self.assertEqual(self.complaints("a.md", f"{span}\n\n{span}\n"), [])
+
+    def test_only_markdown_is_read_this_way(self) -> None:
+        span = "H" * 260
+        self.assertEqual(self.complaints("notes.txt", f"{span} {span}\n"), [])
+        self.assertEqual(len(self.complaints("notes.md", f"{span} {span}\n")), 1)
+
+
 class WriteGate(unittest.TestCase):
     """`--write-manifest` writes only when there are no errors.
 
