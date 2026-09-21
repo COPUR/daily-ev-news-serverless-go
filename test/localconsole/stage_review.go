@@ -276,7 +276,7 @@ func (s *reviewStage) act(w http.ResponseWriter, r *http.Request, c *Console) {
 		if err != nil {
 			at = c.clock()
 		}
-		body["publishAt"] = at.UTC().Format(time.RFC3339)
+		body["publishAt"] = at.UTC().Format(time.RFC3339Nano)
 	case "revise":
 		body["headline"], body["body"], body["locale"] = values.Get("headline"), values.Get("body"), values.Get("locale")
 	}

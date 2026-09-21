@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -32,7 +33,19 @@ type stageHarness struct {
 
 func newStageHarness(t *testing.T, build func(adm *admissions, clock sk.Clock, log *slog.Logger) []Stage) *stageHarness {
 	t.Helper()
+	return newStageHarnessAt(t, 0, build)
+}
+
+// newStageHarnessAt builds the harness on a clock offset from the fixtures'
+// instant by skew. A skew with a sub-second part is how a test proves that a
+// time the page renders and posts back survives the round trip at the full
+// precision the routes stamp with; the fixtures' own instant is whole seconds.
+func newStageHarnessAt(t *testing.T, skew time.Duration, build func(adm *admissions, clock sk.Clock, log *slog.Logger) []Stage) *stageHarness {
+	t.Helper()
 	pair := tenanttest.Paired(t)
+	if skew != 0 {
+		pair.Clock = sk.NewFixedClock(pair.Now.Add(skew))
+	}
 	key := []byte("0123456789abcdef0123456789abcdef")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	subjects := []string{pair.A.Principal.Subject, pair.B.Principal.Subject, "op-reader"}

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
@@ -19,7 +20,9 @@ import (
 // browser; kept as a test so the default and the route cannot drift apart.
 func TestThePublishFormsDefaultTimeIsAcceptedByTheRoute(t *testing.T) {
 	const cover = "mca_2m9q4x7k3b8vn5htgpr61z"
-	h := newStageHarness(t, func(adm *admissions, clock sk.Clock, log *slog.Logger) []Stage {
+	// A clock with a sub-second part: the approval is stamped with it, and
+	// the page's default must carry it back or land before the approval.
+	h := newStageHarnessAt(t, 1234567*time.Nanosecond, func(adm *admissions, clock sk.Clock, log *slog.Logger) []Stage {
 		admission, err := adm.For("content")
 		if err != nil {
 			t.Fatal(err)
