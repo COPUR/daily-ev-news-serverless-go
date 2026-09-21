@@ -225,6 +225,7 @@ var refusalCopy = map[string]string{
 	"illegal_transition":   "The record's state does not allow this action any more. The page you acted from was stale.",
 	"invalid_request":      "The route refused the request as not a valid command.",
 	"invalid_request_body": "The request body did not match the route's contract.",
+	"internal_error":       "The route could not complete the request. Nothing was decided; the cause is in the console's log.",
 }
 
 func (c *Console) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {

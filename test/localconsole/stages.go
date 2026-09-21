@@ -50,7 +50,15 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Stage{session, dedup, review}, nil
+	runsAdmission, err := adm.For("workflowops")
+	if err != nil {
+		return nil, err
+	}
+	runs, err := newRunsStage(runsAdmission, clock, log)
+	if err != nil {
+		return nil, err
+	}
+	return []Stage{session, dedup, review, runs}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,

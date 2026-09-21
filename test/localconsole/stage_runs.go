@@ -91,7 +91,7 @@ func (s *runsStage) RefusalCopy() map[string]string {
 
 // --- the wire contract, as this client reads it -------------------------------
 
-type runWire struct {
+type pipelineRunWire struct {
 	RunId          string `json:"runId"`
 	IdempotencyKey string `json:"idempotencyKey"`
 	State          string `json:"state"`
@@ -105,8 +105,8 @@ type runWire struct {
 }
 
 type runListWire struct {
-	Items      []runWire `json:"items"`
-	NextCursor string    `json:"nextCursor,omitempty"`
+	Items      []pipelineRunWire `json:"items"`
+	NextCursor string            `json:"nextCursor,omitempty"`
 }
 
 // --- verbs from the table -------------------------------------------------------
@@ -138,7 +138,7 @@ type runVerb struct {
 }
 
 // runVerbs is the command set, one per sub-resource route in Routes(). This is
-// not the verb set a page offers — that is decided per run by runVerbsFor against
+// not the verb set a page offers — that is decided per run by pipelineRunVerbsFor against
 // the table — it is what each command asks the table for and where it is sent.
 var runVerbs = []runVerb{
 	// Recovery: an operator's decisions (pipeline:recover). Retry and resume
@@ -207,7 +207,7 @@ type offeredVerb struct {
 // whose guard or table pair the aggregate would refuse is absent from the
 // page. Recovery verbs and harness verbs come back separately, because they
 // go on different panels.
-func runVerbsFor(rawState, rawStage string, attempts uint32) (recovery, harness []offeredVerb) {
+func pipelineRunVerbsFor(rawState, rawStage string, attempts uint32) (recovery, harness []offeredVerb) {
 	state, err := domain.ParseRunState(rawState)
 	if err != nil {
 		return nil, nil
@@ -268,7 +268,7 @@ var runVerbRoutes = map[string]struct {
 // --- pages ----------------------------------------------------------------------
 
 type runsListData struct {
-	Items       []runWire
+	Items       []pipelineRunWire
 	NextCursor  string
 	Notice      string
 	MintedKey   string
@@ -282,7 +282,7 @@ type pipelineStageView struct {
 }
 
 type runsDetailData struct {
-	Run         runWire
+	Run         pipelineRunWire
 	Recovery    []offeredVerb
 	Harness     []offeredVerb
 	Stages      []pipelineStageView
@@ -350,12 +350,12 @@ func (s *runsStage) detail(w http.ResponseWriter, r *http.Request, c *Console) {
 		c.refused(w, r, s, rep, "/runs")
 		return
 	}
-	var run runWire
+	var run pipelineRunWire
 	if err := rep.Decode(&run); err != nil {
 		c.refused(w, r, s, reply{Status: 500, Code: "unexpected_response", Message: err.Error()}, "/runs")
 		return
 	}
-	recovery, harness := runVerbsFor(run.State, run.Stage, run.Attempts)
+	recovery, harness := pipelineRunVerbsFor(run.State, run.Stage, run.Attempts)
 	c.render(w, r, http.StatusOK, "runs_detail", page{Title: "Run · " + run.RunId, Stage: s.view(), Data: runsDetailData{
 		Run: run, Recovery: recovery, Harness: harness, Stages: stagesOf(run.Stage),
 		MaxAttempts: domain.MaxAttemptsPerStage, Terminal: domain.RunState(run.State).IsTerminal(),
@@ -400,7 +400,7 @@ func (s *runsStage) start(w http.ResponseWriter, r *http.Request, c *Console) {
 		c.refused(w, r, s, rep, "/runs")
 		return
 	}
-	var accepted runWire
+	var accepted pipelineRunWire
 	if err := rep.Decode(&accepted); err != nil {
 		c.refused(w, r, s, reply{Status: 500, Code: "unexpected_response", Message: err.Error()}, "/runs")
 		return

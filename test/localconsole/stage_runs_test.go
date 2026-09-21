@@ -77,7 +77,7 @@ func TestTheRunsStageOffersExactlyTheTransitionTablesVerbs(t *testing.T) {
 		got := map[domain.RunState]bool{}
 		for _, stage := range domain.AllStages() {
 			for _, attempts := range []uint32{0, 1, domain.MaxAttemptsPerStage} {
-				recovery, harness := runVerbsFor(string(from), string(stage), attempts)
+				recovery, harness := pipelineRunVerbsFor(string(from), string(stage), attempts)
 				for _, v := range append(recovery, harness...) {
 					to := domain.RunState(v.To)
 					if to == from {
@@ -105,20 +105,20 @@ func TestTheRunsStageOffersExactlyTheTransitionTablesVerbs(t *testing.T) {
 			}
 		}
 		if from.IsTerminal() {
-			recovery, harness := runVerbsFor(string(from), string(domain.StageAssemble), 1)
+			recovery, harness := pipelineRunVerbsFor(string(from), string(domain.StageAssemble), 1)
 			if len(recovery)+len(harness) != 0 {
 				t.Errorf("%s offers %v %v; it is terminal and gets no verbs at all", from, recovery, harness)
 			}
 		}
 	}
-	if recovery, harness := runVerbsFor("NOT_A_STATE", string(domain.StageAcquire), 0); recovery != nil || harness != nil {
+	if recovery, harness := pipelineRunVerbsFor("NOT_A_STATE", string(domain.StageAcquire), 0); recovery != nil || harness != nil {
 		t.Fatal("an unknown state produced verbs")
 	}
-	if recovery, harness := runVerbsFor(string(domain.StateAccepted), "NOT_A_STAGE", 0); recovery != nil || harness != nil {
+	if recovery, harness := pipelineRunVerbsFor(string(domain.StateAccepted), "NOT_A_STAGE", 0); recovery != nil || harness != nil {
 		t.Fatal("an unknown stage produced verbs")
 	}
 	// A spent budget hides the verbs that go through Begin and nothing else.
-	recovery, _ := runVerbsFor(string(domain.StateStalled), string(domain.StageNormalize), domain.MaxAttemptsPerStage)
+	recovery, _ := pipelineRunVerbsFor(string(domain.StateStalled), string(domain.StageNormalize), domain.MaxAttemptsPerStage)
 	for _, v := range recovery {
 		if v.Action == "retry_stage" {
 			t.Error("a stalled run with its attempts spent still offers a retry the route would refuse")
