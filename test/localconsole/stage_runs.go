@@ -85,7 +85,6 @@ func (s *runsStage) RefusalCopy() map[string]string {
 		"run_not_found":   "No run with that id exists for this tenant. A run another tenant owns looks exactly the same.",
 		"retry_exhausted": "This stage has used all of its attempts. Retrying is not a plan: end the run, and start another if the work still matters.",
 		"reason_required": "Failing a stage or a run records why. Give a reason, so a retry is a decision rather than a reflex.",
-		"internal_error":  "The route could not complete the request. Nothing was recorded; reload and try again.",
 	}
 }
 

@@ -100,9 +100,9 @@ func TestTheAcquireStageOffersExactlyTheRunTablesVerbs(t *testing.T) {
 			want[string(to)] = true
 		}
 		got := map[string]bool{}
-		for _, v := range runVerbsFor(string(from)) {
+		for _, v := range acquisitionRunVerbsFor(string(from)) {
 			got[v.To] = true
-			if _, routed := runVerbRoutes[domain.RunState(v.To)]; !routed {
+			if _, routed := acquisitionRunVerbRoutes[domain.RunState(v.To)]; !routed {
 				t.Errorf("%s: verb to %s has no route", from, v.To)
 			}
 		}
@@ -121,7 +121,7 @@ func TestTheAcquireStageOffersExactlyTheRunTablesVerbs(t *testing.T) {
 	if !runRecordable(string(domain.StateFetching)) || runRecordable(string(domain.StateAccepted)) {
 		t.Fatal("recording is offered exactly while FETCHING, AcceptItem's own guard")
 	}
-	if runVerbsFor("NOT_A_STATE") != nil {
+	if acquisitionRunVerbsFor("NOT_A_STATE") != nil {
 		t.Fatal("an unknown state produced verbs")
 	}
 }

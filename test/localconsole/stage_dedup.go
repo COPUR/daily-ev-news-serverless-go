@@ -103,7 +103,6 @@ func (s *dedupStage) RefusalCopy() map[string]string {
 		"invalid_member":          "A proposal names two different articles, each by its opaque id and a revision above zero.",
 		"model_may_not_decide":    "A proposal names the model that made it; without a model name it cannot be recorded. Only a named person can answer one; a service principal cannot.",
 		"refused":                 "The route could not complete this and nothing was decided. A pass that stopped is recorded FAILED with its reason and can be read by its id; it cannot be resumed.",
-		"internal_error":          "The route could not complete the request. Nothing was decided.",
 	}
 }
 

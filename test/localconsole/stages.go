@@ -34,6 +34,14 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
+	acquisitionAdmission, err := adm.For("acquisition")
+	if err != nil {
+		return nil, err
+	}
+	acquire, err := newAcquireStage(acquisitionAdmission, clock, log)
+	if err != nil {
+		return nil, err
+	}
 	dedupAdmission, err := adm.For("dedup")
 	if err != nil {
 		return nil, err
@@ -50,6 +58,14 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
+	newsletterAdmission, err := adm.For("newsletter")
+	if err != nil {
+		return nil, err
+	}
+	assemble, err := newAssembleStage(newsletterAdmission, clock, log)
+	if err != nil {
+		return nil, err
+	}
 	runsAdmission, err := adm.For("workflowops")
 	if err != nil {
 		return nil, err
@@ -58,7 +74,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Stage{session, dedup, review, runs}, nil
+	return []Stage{session, acquire, dedup, review, assemble, runs}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,

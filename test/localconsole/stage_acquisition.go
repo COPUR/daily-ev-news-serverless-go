@@ -27,7 +27,7 @@ import (
 //     AuthoriseRun (refused while disabled). policyVerbsFor says so.
 //   - internal/acquisition/domain/state.go for an acquisition run, whose
 //     runTransitions table is read through CheckRunTransition at request
-//     time. runVerbsFor offers exactly the pairs the table allows that a route
+//     time. acquisitionRunVerbsFor offers exactly the pairs the table allows that a route
 //     can reach.
 //
 // The wire contract is internal/acquisition/adapters/inbound. The routes under
@@ -61,7 +61,7 @@ type acquireStage struct {
 	// and it is shown only after the source list route admitted the operator
 	// to that tenant on this request. It is gone when the process ends.
 	mu   sync.Mutex
-	runs map[string]map[string]runWire
+	runs map[string]map[string]acquisitionRunWire
 }
 
 // newAcquireStage builds Acquisition's real adapter over its in-memory store,
@@ -79,7 +79,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err != nil {
 		return nil, err
 	}
-	return &acquireStage{handler: handler, log: log, clock: clock, ids: sk.RandomIdGenerator{}, runs: map[string]map[string]runWire{}}, nil
+	return &acquireStage{handler: handler, log: log, clock: clock, ids: sk.RandomIdGenerator{}, runs: map[string]map[string]acquisitionRunWire{}}, nil
 }
 
 func (s *acquireStage) Slug() string      { return "acquire" }
@@ -137,7 +137,6 @@ var acquireRefusalCopy = map[string]string{
 	"duplicate_item":               "This run already holds that source item. Nothing was recorded twice.",
 	"batch_limit_exceeded":         "The run has reached the batch limit fixed when it started. Complete it; another attempt is another run.",
 	"invalid_reason":               "A failed run records why. Give the reason, or complete the run instead.",
-	"internal_error":               "The route could not complete the request. Nothing was recorded; the cause is in the console log.",
 }
 
 // --- the wire contract, as this client reads it -------------------------------
@@ -169,8 +168,8 @@ type policyWire struct {
 	Version        uint64 `json:"version"`
 }
 
-// runWire is the state of one run as the last command answered it.
-type runWire struct {
+// acquisitionRunWire is the state of one run as the last command answered it.
+type acquisitionRunWire struct {
 	RunId          string `json:"runId"`
 	SourcePolicyId string `json:"sourcePolicyId"`
 	State          string `json:"state"`
@@ -228,41 +227,41 @@ var policyVerbRoutes = map[string]struct{ method, suffix string }{
 	"revise":  {http.MethodPost, "/compliance-revisions"},
 }
 
-// runVerb is one transition legal from a run's state, with the state it leads
+// acquisitionRunVerb is one transition legal from a run's state, with the state it leads
 // to and the page action that sends it.
-type runVerb struct {
+type acquisitionRunVerb struct {
 	Action string
 	To     string
 	Label  string
 }
 
-// runVerbRoutes maps a target state to the route that reaches it. A target
+// acquisitionRunVerbRoutes maps a target state to the route that reaches it. A target
 // state absent here is one no route reaches: FETCHING is entered only by the
 // start route, which commits ACCEPTED → FETCHING in one write, so a page never
 // sees ACCEPTED and never offers that pair.
-var runVerbRoutes = map[domain.RunState]struct{ action, label, suffix string }{
+var acquisitionRunVerbRoutes = map[domain.RunState]struct{ action, label, suffix string }{
 	domain.StateCompleted: {"complete", "Complete run", "/completion"},
 	domain.StateFailed:    {"fail", "Fail run", "/failure"},
 }
 
-// runVerbsFor reads the run transition table through CheckRunTransition. It
+// acquisitionRunVerbsFor reads the run transition table through CheckRunTransition. It
 // is the only place the console decides what a run page offers, and it
 // decides nothing itself: a pair the table refuses is absent from the page.
-func runVerbsFor(state string) []runVerb {
+func acquisitionRunVerbsFor(state string) []acquisitionRunVerb {
 	from, err := domain.ParseRunState(state)
 	if err != nil {
 		return nil
 	}
-	var out []runVerb
+	var out []acquisitionRunVerb
 	for _, to := range domain.AllRunStates() {
 		if domain.CheckRunTransition(from, to) != nil {
 			continue
 		}
-		route, reachable := runVerbRoutes[to]
+		route, reachable := acquisitionRunVerbRoutes[to]
 		if !reachable {
 			continue
 		}
-		out = append(out, runVerb{Action: route.action, To: string(to), Label: route.label})
+		out = append(out, acquisitionRunVerb{Action: route.action, To: string(to), Label: route.label})
 	}
 	return out
 }
@@ -301,7 +300,7 @@ type acquireListData struct {
 	Methods     []string
 	SourceTypes []string
 	Compliance  complianceForm
-	Runs        []runWire
+	Runs        []acquisitionRunWire
 	Notice      string
 }
 
@@ -312,16 +311,16 @@ type acquireDetailData struct {
 	Verbs      []policyVerb
 	Compliance complianceForm
 	MaxBatch   int
-	Runs       []runWire
+	Runs       []acquisitionRunWire
 	Notice     string
 }
 
 type acquireRunData struct {
 	Found      bool
 	Id         string
-	Run        runWire
+	Run        acquisitionRunWire
 	Policy     *policySummaryWire
-	Verbs      []runVerb
+	Verbs      []acquisitionRunVerb
 	Recordable bool
 	Notice     string
 }
@@ -551,7 +550,7 @@ func (s *acquireStage) run(w http.ResponseWriter, r *http.Request, c *Console) {
 		c.refused(w, r, s, rep, "/acquire")
 		return
 	}
-	data.Found, data.Run, data.Verbs, data.Recordable = true, run, runVerbsFor(run.State), runRecordable(run.State)
+	data.Found, data.Run, data.Verbs, data.Recordable = true, run, acquisitionRunVerbsFor(run.State), runRecordable(run.State)
 	if found {
 		data.Policy = &row
 	}
@@ -609,21 +608,21 @@ func (s *acquireStage) actOnRun(w http.ResponseWriter, r *http.Request, c *Conso
 // Only a 2xx is remembered: a refusal tells the page nothing new about the
 // run, and remembering a stale version would make the next command refuse
 // exactly as it would have anyway.
-func (s *acquireStage) rememberRun(tenant string, rep reply) (runWire, bool) {
-	var run runWire
+func (s *acquireStage) rememberRun(tenant string, rep reply) (acquisitionRunWire, bool) {
+	var run acquisitionRunWire
 	if err := rep.Decode(&run); err != nil || run.RunId == "" {
-		return runWire{}, false
+		return acquisitionRunWire{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runs[tenant] == nil {
-		s.runs[tenant] = map[string]runWire{}
+		s.runs[tenant] = map[string]acquisitionRunWire{}
 	}
 	s.runs[tenant][run.RunId] = run
 	return run, true
 }
 
-func (s *acquireStage) rememberedRun(tenant, id string) (runWire, bool) {
+func (s *acquireStage) rememberedRun(tenant, id string) (acquisitionRunWire, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	run, ok := s.runs[tenant][id]
@@ -632,10 +631,10 @@ func (s *acquireStage) rememberedRun(tenant, id string) (runWire, bool) {
 
 // rememberedRuns lists the runs remembered for a tenant, optionally for one
 // policy, in run id order so a page renders the same way twice.
-func (s *acquireStage) rememberedRuns(tenant, policyId string) []runWire {
+func (s *acquireStage) rememberedRuns(tenant, policyId string) []acquisitionRunWire {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []runWire
+	var out []acquisitionRunWire
 	for _, id := range sortedKeys(s.runs[tenant]) {
 		run := s.runs[tenant][id]
 		if policyId == "" || run.SourcePolicyId == policyId {

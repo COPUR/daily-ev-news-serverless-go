@@ -78,7 +78,6 @@ func (s *assembleStage) RefusalCopy() map[string]string {
 		"not_approved":              "This newsletter carries no approval, so it cannot be recorded as sent.",
 		"invalid_version":           "The version named does not exist, is already the latest (a rollback to it would change nothing), or the newsletter has reached its limit of " + strconv.Itoa(domain.MaxVersionsPerDocument) + " versions and needs to become a new issue.",
 		"model_may_not_approve":     "Deciding what readers receive is a person's decision. The route refused because the acting principal is not a person; no grant lets a machine decide.",
-		"internal_error":            "The route could not complete the request. Nothing was recorded. Try again; if it repeats, the console log has the cause.",
 	}
 }
 
