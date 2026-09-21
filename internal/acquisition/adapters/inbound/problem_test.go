@@ -48,6 +48,17 @@ func TestStatusForMapsTheClosedRefusalSet(t *testing.T) {
 		{"domain version conflict", wrapped(domain.ErrVersionConflict), runResource, http.StatusConflict, "version_conflict"},
 		{"illegal transition", wrapped(domain.ErrIllegalTransition), runResource, http.StatusConflict, "illegal_transition"},
 		{"policy disabled", wrapped(domain.ErrPolicyDisabled), runStartResource, http.StatusConflict, "policy_disabled"},
+
+		// Connector outcomes. A read this platform attempted and could not use
+		// is answered as what it was, never as an internal error.
+		{"the source refused us", application.NewFetchError(application.FetchRefused, false, nil), policyResource, http.StatusBadGateway, "source_refused"},
+		{"the source could not be reached", application.NewFetchError(application.FetchUnreachable, true, nil), policyResource, http.StatusBadGateway, "source_unreachable"},
+		{"the source asked for a slower pace", application.NewFetchError(application.FetchRateLimited, true, nil), policyResource, http.StatusServiceUnavailable, "source_rate_limited"},
+		{"the source is not readable as this method", application.NewFetchError(application.FetchUnreadable, false, nil), policyResource, http.StatusUnprocessableEntity, "source_unreadable"},
+		{"the source answered with too much", application.NewFetchError(application.FetchTooLarge, false, nil), policyResource, http.StatusRequestEntityTooLarge, "source_too_large"},
+		{"the source did not answer in time", application.NewFetchError(application.FetchTimedOut, true, nil), runResource, http.StatusGatewayTimeout, "source_timed_out"},
+		{"this platform declined to make the request", application.NewFetchError(application.FetchRefusedLocally, false, nil), policyResource, http.StatusBadRequest, "invalid_request"},
+		{"a connector refusal wrapped by a use case", wrapped(application.NewFetchError(application.FetchRefused, false, nil)), policyResource, http.StatusBadGateway, "source_refused"},
 		{"subscription stale", wrapped(domain.ErrSubscriptionStale), policyResource, http.StatusConflict, "subscription_stale"},
 		{"duplicate item", wrapped(domain.ErrDuplicateItem), runResource, http.StatusConflict, "duplicate_item"},
 		{"batch limit exceeded", wrapped(domain.ErrBatchLimitExceeded), runResource, http.StatusConflict, "batch_limit_exceeded"},
@@ -108,6 +119,8 @@ func TestStatusForMapsTheClosedRefusalSet(t *testing.T) {
 		"invalid_source_key", "invalid_source_type", "invalid_user_agent", "not_admitted",
 		"platform_source_not_found", "policy_disabled", "robots_disallowed", "robots_stale",
 		"run_already_exists", "run_not_found", "source_policy_already_exists", "source_policy_not_found",
+		"source_rate_limited", "source_refused", "source_timed_out", "source_too_large",
+		"source_unreachable", "source_unreadable",
 		"subscription_stale", "unauthenticated", "version_conflict",
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {

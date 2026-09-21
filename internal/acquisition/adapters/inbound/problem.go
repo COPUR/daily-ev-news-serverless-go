@@ -28,25 +28,37 @@ type problem struct {
 // The closed refusal set. A code is added here and in the design in the same
 // change; nothing else in this package invents one.
 var (
-	problemNotAdmitted        = problem{"not_admitted", "the principal is not admitted to act on this resource"}
-	problemInvalidBody        = problem{"invalid_request_body", "the request body could not be read as this operation's contract"}
-	problemInvalidRequest     = problem{"invalid_request", "the request is not a valid acquisition command"}
-	problemInvalidId          = problem{"invalid_id", "an identifier is not in the opaque grammar"}
-	problemInvalidSourceKey   = problem{"invalid_source_key", "the source key is not in canonical form"}
-	problemInvalidMethod      = problem{"invalid_method", "the method is not one of feed, api or scrape"}
-	problemInvalidEndpoint    = problem{"invalid_endpoint", "the endpoint is not a usable HTTPS host"}
-	problemInvalidSourceType  = problem{"invalid_source_type", "the source type is not one of official, aggregator or community"}
-	problemInvalidRateLimit   = problem{"invalid_rate_limit", "the stated pace is not one this platform will promise"}
-	problemInvalidUserAgent   = problem{"invalid_user_agent", "the stated identification is not honest or not contactable"}
-	problemRobotsStale        = problem{"robots_stale", "a scrape policy needs a robots.txt decision no older than 24 hours"}
-	problemRobotsDisallowed   = problem{"robots_disallowed", "robots.txt refuses this path; a source that says no is not read"}
-	problemAccessWallBypass   = problem{"access_wall_bypass", "the source is behind a paywall or login and has issued no credential for this use"}
-	problemInvalidBatchLimit  = problem{"invalid_batch_limit", "a batch limit is between 1 and 500 items"}
-	problemInvalidReceipt     = problem{"invalid_receipt", "a receipt needs an item id, a source item id, an object class, the hash of the bytes read and the time they were read"}
-	problemInvalidReason      = problem{"invalid_reason", "a failed run records why"}
-	problemVersionConflict    = problem{"version_conflict", "the source policy or run has changed since the version this request names"}
-	problemIllegalTransition  = problem{"illegal_transition", "the current state does not allow this operation"}
-	problemPolicyDisabled     = problem{"policy_disabled", "the policy, or the platform definition it follows, is disabled; a disabled policy collects nothing"}
+	problemNotAdmitted       = problem{"not_admitted", "the principal is not admitted to act on this resource"}
+	problemInvalidBody       = problem{"invalid_request_body", "the request body could not be read as this operation's contract"}
+	problemInvalidRequest    = problem{"invalid_request", "the request is not a valid acquisition command"}
+	problemInvalidId         = problem{"invalid_id", "an identifier is not in the opaque grammar"}
+	problemInvalidSourceKey  = problem{"invalid_source_key", "the source key is not in canonical form"}
+	problemInvalidMethod     = problem{"invalid_method", "the method is not one of feed, api or scrape"}
+	problemInvalidEndpoint   = problem{"invalid_endpoint", "the endpoint is not a usable HTTPS host"}
+	problemInvalidSourceType = problem{"invalid_source_type", "the source type is not one of official, aggregator or community"}
+	problemInvalidRateLimit  = problem{"invalid_rate_limit", "the stated pace is not one this platform will promise"}
+	problemInvalidUserAgent  = problem{"invalid_user_agent", "the stated identification is not honest or not contactable"}
+	problemRobotsStale       = problem{"robots_stale", "a scrape policy needs a robots.txt decision no older than 24 hours"}
+	problemRobotsDisallowed  = problem{"robots_disallowed", "robots.txt refuses this path; a source that says no is not read"}
+	problemAccessWallBypass  = problem{"access_wall_bypass", "the source is behind a paywall or login and has issued no credential for this use"}
+	problemInvalidBatchLimit = problem{"invalid_batch_limit", "a batch limit is between 1 and 500 items"}
+	problemInvalidReceipt    = problem{"invalid_receipt", "a receipt needs an item id, a source item id, an object class, the hash of the bytes read and the time they were read"}
+	problemInvalidReason     = problem{"invalid_reason", "a failed run records why"}
+	problemVersionConflict   = problem{"version_conflict", "the source policy or run has changed since the version this request names"}
+	problemIllegalTransition = problem{"illegal_transition", "the current state does not allow this operation"}
+	problemPolicyDisabled    = problem{"policy_disabled", "the policy, or the platform definition it follows, is disabled; a disabled policy collects nothing"}
+
+	// Connector outcomes. A source this platform tried and could not use is
+	// never an internal error: the request was understood, the read was
+	// attempted, and the outcome is the answer. One code per reason the
+	// connector reports, because each one is a different thing for an
+	// operator to do about it.
+	problemSourceRefused      = problem{"source_refused", "the source answered and refused this platform; that refusal is recorded and never worked around"}
+	problemSourceUnreachable  = problem{"source_unreachable", "the source could not be reached: it did not resolve, did not answer, or could not be trusted"}
+	problemSourceRateLimited  = problem{"source_rate_limited", "the source asked for a slower pace; read it again later rather than harder"}
+	problemSourceUnreadable   = problem{"source_unreadable", "the source answered with something this method cannot read; check the endpoint and the method"}
+	problemSourceTooLarge     = problem{"source_too_large", "the source answered with more than this connector reads in one pass"}
+	problemSourceTimedOut     = problem{"source_timed_out", "the source did not answer within the time this connector waits"}
 	problemSubscriptionStale  = problem{"subscription_stale", "the policy follows a platform definition; re-subscribe to take its current promises rather than editing or running against a stale set"}
 	problemDuplicateItem      = problem{"duplicate_item", "this run already accepted that source item"}
 	problemBatchLimitExceeded = problem{"batch_limit_exceeded", "the run reached the batch limit fixed when it was accepted"}
@@ -107,6 +119,12 @@ func statusFor(err error, which resource) (int, problem) {
 
 	case errors.Is(err, application.ErrNotAdmitted), errors.Is(err, sk.ErrScopeMismatch), errors.Is(err, domain.ErrInvalidScope):
 		return http.StatusForbidden, problemNotAdmitted
+
+	// A connector refusal carries the reason the port reported. It is checked
+	// before the generic codes so that a read this platform attempted is never
+	// reported as an internal error.
+	case application.ReasonOf(err) != "":
+		return sourceProblem(application.ReasonOf(err))
 
 	case errors.Is(err, application.ErrNotFound):
 		return http.StatusNotFound, which.notFound
@@ -277,4 +295,29 @@ func tenantAttrs(tctx sk.TenantContext) []slog.Attr {
 		return []slog.Attr{slog.String("tenantId", id.String())}
 	}
 	return nil
+}
+
+// sourceProblem maps a connector reason onto the status and code a caller
+// sees. The statuses say whose problem it is: 502 and 504 for an upstream that
+// did not answer usefully, 503 when it asked for a slower pace, and 422 when
+// what came back cannot be read as the method promised, which is the caller's
+// endpoint or method to fix.
+func sourceProblem(reason application.FetchReason) (int, problem) {
+	switch reason {
+	case application.FetchRefused:
+		return http.StatusBadGateway, problemSourceRefused
+	case application.FetchRateLimited:
+		return http.StatusServiceUnavailable, problemSourceRateLimited
+	case application.FetchUnreadable:
+		return http.StatusUnprocessableEntity, problemSourceUnreadable
+	case application.FetchTooLarge:
+		return http.StatusRequestEntityTooLarge, problemSourceTooLarge
+	case application.FetchTimedOut:
+		return http.StatusGatewayTimeout, problemSourceTimedOut
+	case application.FetchRefusedLocally:
+		// This platform declined to make the request: the caller's to fix.
+		return http.StatusBadRequest, problemInvalidRequest
+	default:
+		return http.StatusBadGateway, problemSourceUnreachable
+	}
 }

@@ -107,6 +107,9 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST "+sources+"/{sourcePolicyId}/enablement", h.enable)
 	mux.HandleFunc("DELETE "+sources+"/{sourcePolicyId}/enablement", h.disable)
 	mux.HandleFunc("POST "+sources+"/{sourcePolicyId}/compliance-revisions", h.reviseCompliance)
+	// Validation before registration (NEWS-002). It creates nothing, so it is
+	// a POST that answers 200 and not 201; see collect.go.
+	mux.HandleFunc("POST "+sources+"/validations", h.validateSource)
 
 	// Harness-only (no BOM row): in the target FN-WRK-03 starts, feeds and
 	// ends a run. The family is `acquisition-runs` so it never shadows
@@ -116,6 +119,10 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST "+runs+"/{runId}/items", h.recordItem)
 	mux.HandleFunc("POST "+runs+"/{runId}/completion", h.completeRun)
 	mux.HandleFunc("POST "+runs+"/{runId}/failure", h.failRun)
+	// One collection: start, read, record, end. The literal segment cannot
+	// collide with a run_ identifier, and it is one segment where the item
+	// routes are two, so the pattern is unambiguous.
+	mux.HandleFunc("POST "+runs+"/collections", h.collect)
 	return mux
 }
 

@@ -2414,3 +2414,41 @@ Coverage for `internal/acquisition/application` moved from 65% to 86.4%.
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**.
+
+## 2026-09-21 — The connector reaches the console, and a 500 that was a lie
+
+The connector's use cases existed and no page called them. This wires them,
+and running the result found a defect the tests had not.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AP-1 | Two routes on Acquisition's inbound adapter | `POST .../sources/validations` answers 200 because it creates nothing, and `POST .../acquisition-runs/collections` runs one collection. Neither has a BOM row; both are Proposed and both refuse unless a composition root wired a connector |
+| AP-2 | A validation screen that reads before anything is registered | The current platform's guide makes this step 2 of a first run, and the order is the point. The page renders the outcome on itself rather than on the refusal page: an operator came to find out whether a source can be read, so that answer is the content and not an interruption of it |
+| AP-3 | The preview shows sizes, never bodies | An item's title, link, date and body size. Rendering the bytes would make the preview the first thing in this platform to interpret input it does not trust (P-13), and a test asserts the body text is absent from the page |
+| AP-4 | Reading a source needs the administration grant | Not the read grant. A validation stores nothing and still makes this platform issue a request to a host an operator chose, which is an effect outside the platform. `op-reader` is refused, and a test proves the connector is never reached |
+| AP-5 | **A 500 that was a lie, found by running it** | Pointed at a real EV news feed, the page answered `500 internal_error` — "The route could not complete the request. Nothing was decided." Every word of that was wrong: the request was understood, the read was attempted, and the source refused us. `statusFor` simply had no case for a connector refusal and fell through to the internal-error default |
+| AP-6 | Six codes, one per reason | `source_refused` (502), `source_unreachable` (502), `source_rate_limited` (503), `source_unreadable` (422), `source_too_large` (413), `source_timed_out` (504). One per reason rather than one for all six, because each is a different thing for an operator to do: chase a credential, fix a URL, wait, or accept that the endpoint is a bulk export. A request this platform declined to make stays `invalid_request` at 400 — the caller's to fix, never the source's fault |
+| AP-7 | The closed-set test was closed over them | The existing test builds its set from the cases it exercises, so six new codes passed it without being covered. The cases are added and the designed list extended; without that the register was closed in name only |
+
+### What the tests can and cannot reach, written down
+
+The console tests deliberately do not reach a served feed, and the reason is in
+a comment at the head of the file because it looks like a gap. Two guards make
+it impossible and both are right: `domain.ParseEndpoint` refuses an endpoint
+naming an IP address or localhost, so a policy can never point at an httptest
+server, and `httpclient.WithLoopbackForTests` accepts its relaxation only for a
+loopback host, so a test server can never wear a public name. Reaching a served
+feed through the console would mean relaxing one of them, which is weakening a
+control to make a test pass.
+
+The real fetch is therefore proven where it belongs: the connector's own tests
+serve RSS and Atom over a real TLS server and read them through the real
+client. The console's tests prove the wiring, using a host that cannot resolve
+— which exercises the page, the route, the use case, the connector and the
+failure path end to end without asking anything to pretend.
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**. The console was also run and driven in a browser; the
+502 above is that run's finding.
