@@ -1,0 +1,689 @@
+// Command pipeline-worker drives one tenant's editorial pipeline run from the
+// first stage to a terminal state.
+//
+// This is a composition root and nothing else. It reads configuration, builds
+// the stores, use cases and handlers once, and hands the orchestrator the work
+// each stage names. It holds no business rule, and it imports no context's
+// domain: if a decision has to be made here, it belongs in an aggregate
+// instead (P-13).
+//
+// What a stage *means* is the one thing it does know, and that is deliberate.
+// Workflow Operations is a process manager: it records where a run is and
+// which transitions are legal, and it never learns what ACQUIRE or ASSEMBLE
+// stand for, because a process manager that imported the contexts it
+// coordinates would make their models part of its own (ADR-0027, DDD-004).
+//
+// TODO(Technology seat): this deployable has no bill-of-materials component.
+// Every directory under cmd/ must be named by a function row in the bill of
+// materials, and the traceability gate reports it until one exists. That
+// identifier is allocated from main by the seat that owns the register; it is
+// not invented here, and this deployable does not merge without it. The gate
+// record's pre-G0 exception admits a cmd/ deployable only once its component
+// id, infrastructure unit, execution role and requirement ids are recorded
+// with it, so the same row is what makes this directory admissible at all.
+//
+// Nothing here reaches a cloud service: the stores are in memory, the relay
+// between contexts is a loop rather than a bus, and no AWS SDK is linked.
+// Everything it composes is Proposed code under the pre-G0 implementation
+// exception in docs/gates/G0.md and has no authority.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"sync"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
+
+	acqout "github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/adapters/outbound"
+	acqapp "github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
+
+	cntin "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
+	cntout "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
+	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+
+	dedin "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/inbound"
+	dedout "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
+
+	nwsout "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/adapters/outbound"
+	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
+
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+
+	wflout "github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/outbound"
+	wflapp "github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/application"
+)
+
+const (
+	// defaultStepBudget bounds one drive. Five stages, one review pause and a
+	// full retry budget at any one of them fit inside it with room to spare;
+	// anything past it is a run that is not progressing.
+	defaultStepBudget = 40
+
+	// normalizerActorId is the identity normalization is recorded under. It is
+	// a service identity, not a person: a person did not write the article,
+	// and recording one would be a lie in the provenance field.
+	normalizerActorId = "svc_content_normalizer"
+)
+
+// The issue this worker assembles. A tenant's real title and standing copy
+// come from an editorial profile that does not exist yet, so these are
+// placeholders and are named here rather than buried in the stage, so that a
+// reader can see exactly how much of the issue is still a stand-in.
+const (
+	issueTitle = "EV Weekly"
+	issueBody  = "one story this week"
+)
+
+// The source the development collection registers and reads.
+//
+// Acquisition reads a real source through its connector seam
+// (acqapp.WithConnector), and no connector is wired here: the fetcher and the
+// raw-item store arrive with the connector work package. Until then the
+// ACQUIRE stage registers one source and records one item against it, which is
+// what test/pipeline did and is the honest extent of what this worker can
+// collect. It is a development stand-in, not collection.
+const (
+	seededSourceKey       = "ev-freight-wire"
+	seededSourceEndpoint  = "https://feeds.example.com/ev-freight.xml"
+	seededSourceType      = "official"
+	seededSourceMethod    = "feed"
+	seededUserAgent       = "daily-ev-news/1.0 (+https://example.com/bot; bot@example.com)"
+	seededRawItemId       = "raw_2m9q4x7k3b8vn5htgpr61z"
+	seededSourceItemId    = "item-1"
+	seededHeadline        = "Corridor opens"
+	seededBody            = "The corridor opens in March."
+	seededLocale          = "en"
+	seededObjectClass     = "raw-item"
+	seededBatchLimit      = 10
+	seededFetchInterval   = 300
+	seededRequestsPerHour = 12
+)
+
+// deployedRuntimeMarkers are set by the Lambda runtime. Every development-only
+// source this worker composes is refused where one is set: that is a cheap
+// tripwire rather than the fence, and the fence is that neither source starts
+// unless it is explicitly named.
+var deployedRuntimeMarkers = []string{"AWS_LAMBDA_FUNCTION_NAME", "AWS_EXECUTION_ENV", "AWS_LAMBDA_RUNTIME_API"}
+
+// ErrNoAdmittedPrincipalSource is why this worker composes but does not drive.
+//
+// Every stage acts under an admitted tenant context, and two of them — the
+// resume of a run that waited for a person, and the approval of what readers
+// receive — refuse a service principal outright. Nothing here may build that
+// context: it comes from Tenant Management's admission decision over a
+// verified principal, and the authorizer that produces one is ADR-0006 and
+// does not exist. A composition root that assembled one itself would be the
+// back door the whole scope discipline exists to prevent, so this refuses to
+// start rather than starting open.
+var ErrNoAdmittedPrincipalSource = errors.New(
+	"pipeline-worker: no admitted tenant context source is wired; a run is driven under an admitted principal, never one this process invented")
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	if err := run(log); err != nil {
+		log.Error("pipeline-worker: exiting", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+}
+
+type config struct {
+	// placement is the cell this process runs in. A published fact names the
+	// cell that produced it, so the relay cannot map one without it.
+	placement string
+	// coverAssets is the development cover-asset allowlist.
+	coverAssets []string
+	stepBudget  int
+}
+
+// loadConfig reads the environment. Every value is named, and a missing one is
+// a startup failure rather than a permissive default.
+func loadConfig() (config, error) {
+	cfg := config{
+		placement:  os.Getenv("PIPELINE_WORKER_PLACEMENT"),
+		stepBudget: envInt("PIPELINE_WORKER_STEP_BUDGET", defaultStepBudget),
+	}
+	if cfg.placement == "" {
+		return config{}, errors.New(
+			"PIPELINE_WORKER_PLACEMENT is required: a published fact names the cell that produced it, and this process cannot infer one")
+	}
+
+	// The development cover-asset allowlist. Media and Documents is WP-7A.4,
+	// so without it nothing validates a cover, approval is unreachable and the
+	// review stage can never complete.
+	raw := os.Getenv("PIPELINE_WORKER_LOCAL_COVER_ASSETS")
+	if raw == "" {
+		return config{}, errors.New(
+			"PIPELINE_WORKER_LOCAL_COVER_ASSETS is required until Media and Documents exists: without a validated cover no article is approved and the review stage cannot complete")
+	}
+
+	// One guard for every development-only mechanism: the cover-asset
+	// allowlist and the seeded source alike. Asking for one in a deployed
+	// runtime is a startup failure rather than a warning somebody scrolls past.
+	for _, marker := range deployedRuntimeMarkers {
+		if os.Getenv(marker) != "" {
+			return config{}, errors.New(
+				"a development-only source is enabled in a deployed runtime: Media and the connector seam are the only sources there")
+		}
+	}
+
+	cfg.coverAssets = cntout.ParseDevelopmentCoverAssets(raw)
+	if len(cfg.coverAssets) == 0 {
+		return config{}, errors.New("PIPELINE_WORKER_LOCAL_COVER_ASSETS is set but names no cover asset")
+	}
+	return cfg, nil
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	plat, err := newPlatform(cfg, sk.SystemClock{}, sk.RandomIdGenerator{})
+	if err != nil {
+		return err
+	}
+	orchestration, err := newOrchestrator(plat.workflow, plat.stages(), cfg.stepBudget)
+	if err != nil {
+		return err
+	}
+
+	log.Warn("pipeline-worker: the cover-asset allowlist and the seeded source stand in for Media and the connector seam; neither is a production source",
+		slog.Any("coverAssets", cfg.coverAssets))
+	log.Info("pipeline-worker: composed",
+		slog.Int("stages", len(orchestration.stages)),
+		slog.Int("stepBudget", orchestration.budget),
+		slog.String("placement", cfg.placement))
+	return ErrNoAdmittedPrincipalSource
+}
+
+// platform is every context wired together, as a composition root wires them.
+//
+// One platform serves every tenant. Nothing request-, user- or tenant-specific
+// is held here: the scope arrives with each call, from the admitted context.
+type platform struct {
+	acquisition *acqapp.Service
+	acqStore    *acqout.Store
+
+	content     *cntapp.Service
+	contentRepo *cntout.MemoryArticleRepository
+	normalizer  *cntin.RawItemNormalizer
+
+	dedStore  *dedout.Store
+	projector *dedin.ArticleProjector
+
+	newsletter *nwsapp.Service
+
+	workflow *wflapp.Service
+	wflStore *wflout.Store
+
+	bodies *rawItemBodies
+
+	clock     sk.Clock
+	ids       sk.IdGenerator
+	placement string
+	// coverAsset is the cover an approval binds. The gateway validates the
+	// whole allowlist; an approval names exactly one, and the first named is
+	// the one this worker uses until an editorial profile chooses per issue.
+	coverAsset string
+}
+
+// newPlatform composes the five contexts this pipeline crosses.
+func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, error) {
+	switch {
+	case clock == nil:
+		return nil, errors.New("pipeline-worker: no clock was injected")
+	case ids == nil:
+		return nil, errors.New("pipeline-worker: no id generator was injected")
+	case cfg.placement == "":
+		return nil, errors.New("pipeline-worker: a published fact names the cell that produced it")
+	case len(cfg.coverAssets) == 0:
+		return nil, errors.New("pipeline-worker: no cover asset is validated, so no article can be approved")
+	}
+
+	acqStore := acqout.NewStore()
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqStore.Definitions(), acqStore.Runs(), clock, ids)
+	if err != nil {
+		return nil, fmt.Errorf("composing acquisition: %w", err)
+	}
+
+	contentRepo := cntout.NewMemoryArticleRepository()
+	media, err := cntout.NewDevelopmentMediaGateway(cfg.coverAssets...)
+	if err != nil {
+		return nil, fmt.Errorf("composing the cover-asset gateway: %w", err)
+	}
+	content, err := cntapp.NewService(contentRepo, media, clock, ids)
+	if err != nil {
+		return nil, fmt.Errorf("composing content: %w", err)
+	}
+	bodies := newRawItemBodies()
+	normalizer, err := cntin.NewRawItemNormalizer(content, bodies, normalizerActorId)
+	if err != nil {
+		return nil, fmt.Errorf("composing the raw item normalizer: %w", err)
+	}
+
+	dedStore := dedout.NewStore()
+	projector, err := dedin.NewArticleProjector(dedStore.Candidates(), &articleTexts{content: content}, clock)
+	if err != nil {
+		return nil, fmt.Errorf("composing the article projector: %w", err)
+	}
+
+	nwsStore := nwsout.NewStore()
+	newsletter, err := nwsapp.NewService(nwsStore.Documents(), nwsStore.Bodies(), clock, ids)
+	if err != nil {
+		return nil, fmt.Errorf("composing the newsletter: %w", err)
+	}
+
+	wflStore := wflout.NewStore()
+	workflow, err := wflapp.NewService(wflStore, clock, ids)
+	if err != nil {
+		return nil, fmt.Errorf("composing workflow operations: %w", err)
+	}
+
+	return &platform{
+		acquisition: acquisition, acqStore: acqStore,
+		content: content, contentRepo: contentRepo, normalizer: normalizer,
+		dedStore: dedStore, projector: projector,
+		newsletter: newsletter,
+		workflow:   workflow, wflStore: wflStore,
+		bodies: bodies,
+		clock:  clock, ids: ids,
+		placement: cfg.placement, coverAsset: cfg.coverAssets[0],
+	}, nil
+}
+
+// stages is the composition root's answer to what each stage name means.
+//
+// The map is rebuilt per call so a caller that substitutes one stage does not
+// mutate the platform's own wiring.
+func (p *platform) stages() map[string]stageWork {
+	return map[string]stageWork{
+		wflapp.StageAcquire:     p.acquire,
+		wflapp.StageNormalize:   p.normalize,
+		wflapp.StageDeduplicate: p.deduplicate,
+		wflapp.StageReview:      p.review,
+		wflapp.StageAssemble:    p.assemble,
+	}
+}
+
+// --- the stages ----------------------------------------------------------------
+
+// acquire collects from the tenant's sources and keeps the fact that says so.
+func (p *platform) acquire(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	envelope, payload, err := p.collectOne(ctx, tctx)
+	if err != nil {
+		return err
+	}
+	state.envelope, state.payload = envelope, payload
+	return nil
+}
+
+// normalize turns the collected item into an article, through Content's own
+// handler. Normalization stays Content's: this only delivers the fact.
+func (p *platform) normalize(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	article, err := p.normalizer.Handle(ctx, tctx, state.envelope, state.payload)
+	if err != nil {
+		return err
+	}
+	state.articleId = article.ArticleId
+	return nil
+}
+
+// deduplicate delivers Content's normalization facts to Duplicate resolution
+// and checks that the article this run produced is comparable.
+//
+// It names the article this run normalized rather than counting the pool: a
+// tenant's pool holds every article it has been told about, so a count would
+// pass for the wrong reason on the second run of the day.
+func (p *platform) deduplicate(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	if err := p.relayContent(ctx, tctx); err != nil {
+		return err
+	}
+	candidates, err := p.dedStore.Candidates().Candidates(ctx, tctx.Scope(), 0)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		if candidate.Ref().Id() == state.articleId {
+			return nil
+		}
+	}
+	return errors.New("the article did not reach duplicate resolution")
+}
+
+// review records the decision a person came back to make.
+//
+// The run rested at this stage for a person. By the time this runs, that
+// person has already resumed it, which is what the state machine enforced, and
+// the actor recorded is the admitted subject rather than a name this wiring
+// chose.
+func (p *platform) review(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	approved, err := p.approve(ctx, tctx, state.articleId)
+	if err != nil {
+		return err
+	}
+	state.revision = approved.CurrentRevision
+	return nil
+}
+
+// assemble puts the approved article into an issue a person approves.
+func (p *platform) assemble(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	items := []nwsapp.ItemInput{{ArticleId: state.articleId, Revision: state.revision}}
+	issue, err := p.newsletter.CreateNewsletter(ctx, tctx, nwsapp.CreateNewsletterCommand{
+		Title: issueTitle, Body: []byte(issueBody), Items: items,
+	})
+	if err != nil {
+		return fmt.Errorf("creating the issue: %w", err)
+	}
+	// The approval names exactly the version that was created, by number and
+	// by hash, so it cannot land on whatever is there by the time it arrives.
+	approved, err := p.newsletter.Approve(ctx, tctx, nwsapp.ApproveCommand{
+		NewsletterId: issue.Id, ExpectedVersion: issue.Version,
+		VersionNumber: issue.LatestVersion, ContentHash: issue.LatestHash,
+		Items: items,
+	})
+	if err != nil {
+		return fmt.Errorf("approving the issue: %w", err)
+	}
+	state.issueId = approved.Id
+	return nil
+}
+
+// --- what the stages are built from ---------------------------------------------
+
+// collectOne records one collected item and returns the fact it published.
+//
+// The tenant is the admitted one, asserted back to Acquisition so a mismatch is
+// a refusal rather than a write into somebody else's sources.
+func (p *platform) collectOne(
+	ctx context.Context, tctx sk.TenantContext,
+) (events.Envelope, events.RawItemAcceptedV1, error) {
+	var noEnvelope events.Envelope
+	var noPayload events.RawItemAcceptedV1
+
+	tenant, ok := tctx.TenantId()
+	if !ok {
+		return noEnvelope, noPayload, errors.New("a pipeline run is tenant-owned; this context names no tenant")
+	}
+	policy, err := p.acquisition.RegisterPrivateSource(ctx, tctx, acqapp.RegisterPrivateSourceCommand{
+		AssertedTenant: tenant.String(),
+		Key:            seededSourceKey,
+		Method:         seededSourceMethod,
+		Endpoint:       seededSourceEndpoint,
+		SourceType:     seededSourceType,
+		Compliance: acqapp.ComplianceInput{
+			FetchIntervalSeconds: seededFetchInterval,
+			RequestsPerHour:      seededRequestsPerHour,
+			UserAgent:            seededUserAgent,
+		},
+	})
+	if err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("registering the source: %w", err)
+	}
+	if _, err := p.acquisition.Enable(ctx, tctx, acqapp.PolicyStateCommand{
+		SourcePolicyId: policy.SourcePolicyId, ExpectedVersion: policy.Version,
+	}); err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("enabling the source: %w", err)
+	}
+	collection, err := p.acquisition.StartRun(ctx, tctx, acqapp.StartRunCommand{
+		SourcePolicyId: policy.SourcePolicyId, BatchLimit: seededBatchLimit,
+	})
+	if err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("starting the collection run: %w", err)
+	}
+
+	// The bytes are kept where the normalizer will look for them, and the hash
+	// is taken here, at the moment of reading. That is what makes the receipt
+	// evidence rather than a claim nobody checked.
+	raw, err := json.Marshal(cntin.RawItem{Headline: seededHeadline, Body: seededBody, Locale: seededLocale})
+	if err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("rendering the collected item: %w", err)
+	}
+	if err := p.bodies.Put(tctx.Scope(), seededRawItemId, raw); err != nil {
+		return noEnvelope, noPayload, err
+	}
+	item, err := p.acquisition.RecordItem(ctx, tctx, acqapp.RecordItemCommand{
+		RunId: collection.RunId, ExpectedVersion: collection.Version,
+		RawItemId: seededRawItemId, SourceItemId: seededSourceItemId,
+		ContentHash: sk.ContentHashOf(raw).String(), ObjectClass: seededObjectClass,
+		FetchedAt: p.clock.Now(),
+	})
+	if err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("recording the collected item: %w", err)
+	}
+	if _, err := p.acquisition.CompleteRun(ctx, tctx, acqapp.FinishRunCommand{
+		RunId: collection.RunId, ExpectedVersion: item.Version,
+	}); err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("completing the collection run: %w", err)
+	}
+	return p.collectionFact(tctx)
+}
+
+// collectionFact reads the collection fact out of Acquisition's outbox.
+//
+// It is the outbox relay's job, done inline because the relay deployable does
+// not exist yet (ADR-0026). The scope the row was stored under is the scope it
+// is mapped under, and the mapper refuses a fact belonging to another.
+func (p *platform) collectionFact(tctx sk.TenantContext) (events.Envelope, events.RawItemAcceptedV1, error) {
+	var noEnvelope events.Envelope
+	var noPayload events.RawItemAcceptedV1
+
+	scope := tctx.Scope()
+	pending, err := p.acqStore.PendingOutbox(scope)
+	if err != nil {
+		return noEnvelope, noPayload, fmt.Errorf("reading the acquisition outbox: %w", err)
+	}
+	for _, record := range pending {
+		publication, ok, err := acqout.ToIntegrationEvent(scope, acqout.Origin{
+			Placement:      p.placement,
+			AuthorityEpoch: authorityEpochOf(tctx),
+			TenantEpoch:    tenantEpochOf(tctx),
+		}, p.eventId(), record.Event)
+		if err != nil {
+			return noEnvelope, noPayload, fmt.Errorf("mapping %s: %w", record.EventName, err)
+		}
+		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
+			continue
+		}
+		payload, isCollection := publication.Payload.(events.RawItemAcceptedV1)
+		if !isCollection {
+			return noEnvelope, noPayload, errors.New("a collection fact carried a payload of another shape")
+		}
+		return publication.Envelope, payload, nil
+	}
+	return noEnvelope, noPayload, errors.New("acquisition published no collection fact")
+}
+
+// relayContent delivers Content's normalization facts to Duplicate resolution.
+//
+// This too is the outbox relay's job. Delivery is at least once and the
+// projection is idempotent, so a stage that retried and delivered the same
+// fact again is not a defect.
+func (p *platform) relayContent(ctx context.Context, tctx sk.TenantContext) error {
+	scope := tctx.Scope()
+	pending, err := p.contentRepo.PendingOutbox(scope)
+	if err != nil {
+		return fmt.Errorf("reading the content outbox: %w", err)
+	}
+	for _, record := range pending {
+		publication, ok, err := cntout.ToIntegrationEvent(scope, cntout.Origin{
+			Placement:      p.placement,
+			AuthorityEpoch: authorityEpochOf(tctx),
+			TenantEpoch:    tenantEpochOf(tctx),
+		}, p.eventId(), record.Event)
+		if err != nil {
+			return fmt.Errorf("mapping %s: %w", record.EventName, err)
+		}
+		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
+			continue
+		}
+		payload, isNormalization := publication.Payload.(events.ArticleNormalizedV1)
+		if !isNormalization {
+			return errors.New("a normalization fact carried a payload of another shape")
+		}
+		if err := p.projector.Handle(ctx, tctx, publication.Envelope, payload); err != nil {
+			return fmt.Errorf("projecting %s: %w", payload.ArticleId, err)
+		}
+	}
+	return nil
+}
+
+// approve moves one article from DRAFT to APPROVED through the real use cases.
+//
+// The actor is the admitted subject. Content lets a command name its own
+// actor, so passing anything else here would let this wiring record a decision
+// as somebody who did not make it.
+func (p *platform) approve(
+	ctx context.Context, tctx sk.TenantContext, articleId string,
+) (cntapp.ArticleResult, error) {
+	actor := tctx.Subject()
+	if actor == "" {
+		return cntapp.ArticleResult{}, errors.New("approving an article names the person who decided; this context names nobody")
+	}
+	article, err := p.content.GetArticle(ctx, tctx, "", articleId)
+	if err != nil {
+		return cntapp.ArticleResult{}, fmt.Errorf("reading the article: %w", err)
+	}
+	submitted, err := p.content.SubmitForReview(ctx, tctx, cntapp.SubmitForReviewCommand{
+		ArticleId: articleId, ExpectedVersion: article.Version, ActorId: actor,
+	})
+	if err != nil {
+		return cntapp.ArticleResult{}, fmt.Errorf("submitting the article for review: %w", err)
+	}
+	// An approval names a cover asset the Media context has validated. Here
+	// that is the development allowlist; in the target it is a call to Media.
+	approved, err := p.content.Approve(ctx, tctx, cntapp.ApproveCommand{
+		ArticleId: articleId, ExpectedVersion: submitted.Version,
+		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
+		CoverAsset: p.coverAsset, ActorId: actor,
+	})
+	if err != nil {
+		return cntapp.ArticleResult{}, fmt.Errorf("approving the article: %w", err)
+	}
+	return approved, nil
+}
+
+// eventId mints the identity one published fact carries. It is not the
+// idempotency key: the mappers derive that from the aggregate and its version,
+// so a redelivery is the same fact rather than a second one.
+func (p *platform) eventId() string { return "evt_" + p.ids.NewId() }
+
+// authorityEpochOf and tenantEpochOf are the fences a published fact carries.
+//
+// They come from the admitted context rather than from configuration, because
+// a fact produced under a superseded fence must say so: a consumer that cannot
+// tell which fence a fact was made under cannot tell a stale one from a
+// current one.
+//
+// The authority epoch is unambiguous. The envelope's scope epoch is not: the
+// shared kernel fences lifecycle, authority, placement and recovery
+// separately, and the contract names one "tenantEpoch" without saying which of
+// them it is. The tenant's lifecycle fence is the reading taken here, and it
+// is the one thing in this file the contract's owner should confirm.
+func authorityEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Authority }
+
+func tenantEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Lifecycle }
+
+// --- ports with no adapter yet ---------------------------------------------------
+
+// rawItemBodies stands in for the object store a collected body lives in.
+//
+// Content declares the RawItemBodies port and no outbound adapter implements
+// it: object storage arrives with the Media and Documents storage work, and
+// until then the only implementation was the one inside test/pipeline. This is
+// that implementation, lifted so the worker composes. It is the piece here
+// that most obviously belongs in internal/content/adapters/outbound rather
+// than in a composition root.
+//
+// Unlike the test's version it is keyed by scope, so one tenant's collected
+// bytes are not reachable under another's even though one map holds both.
+type rawItemBodies struct {
+	mu     sync.Mutex
+	bodies map[string][]byte
+}
+
+func newRawItemBodies() *rawItemBodies { return &rawItemBodies{bodies: map[string][]byte{}} }
+
+// Put records the bytes a collection receipt refers to.
+func (s *rawItemBodies) Put(scope sk.DataScope, rawItemId string, body []byte) error {
+	key, err := bodyKey(scope, rawItemId)
+	if err != nil {
+		return err
+	}
+	stored := make([]byte, len(body))
+	copy(stored, body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bodies[key] = stored
+	return nil
+}
+
+// Fetch satisfies the RawItemBodies port.
+func (s *rawItemBodies) Fetch(ctx context.Context, scope sk.DataScope, rawItemId string) ([]byte, error) {
+	key, err := bodyKey(scope, rawItemId)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	body, ok := s.bodies[key]
+	if !ok {
+		return nil, errors.New("pipeline-worker: no collected body is held for that raw item in this scope")
+	}
+	out := make([]byte, len(body))
+	copy(out, body)
+	return out, nil
+}
+
+// bodyKey is tenant-leading, so a read that forgot whose bytes it wanted
+// cannot be written.
+func bodyKey(scope sk.DataScope, rawItemId string) (string, error) {
+	if err := scope.Validate(); err != nil {
+		return "", errors.New("pipeline-worker: a collected body is addressed within a scope")
+	}
+	if rawItemId == "" {
+		return "", errors.New("pipeline-worker: a collected body is addressed by its raw item id")
+	}
+	return scope.String() + "#RAWITEM#" + rawItemId, nil
+}
+
+// articleTexts reads an article's text back out of Content for comparison.
+//
+// Duplicate resolution declares the ArticleTexts port and no outbound adapter
+// implements it either; this is the same lift, and the same note applies. It
+// goes through the use case rather than the repository, so the scope check
+// applies to it like any other reader.
+type articleTexts struct{ content *cntapp.Service }
+
+// Text satisfies the ArticleTexts port.
+func (a *articleTexts) Text(
+	ctx context.Context, scope sk.DataScope, articleId string, revision uint64,
+) (headline, body, url string, err error) {
+	tctx, err := sk.NewSystemTenantContext(sk.ServiceReconciler, scope)
+	if err != nil {
+		return "", "", "", err
+	}
+	view, err := a.content.GetArticle(ctx, tctx, "", articleId)
+	if err != nil {
+		return "", "", "", err
+	}
+	// The canonical URL is left absent: Content records no source URL on a
+	// revision, and guessing one would merge two articles that were never
+	// compared.
+	return view.Headline, view.Body, "", nil
+}
+
+func envInt(name string, fallback int) int {
+	v, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
+}
