@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-19
+Last reviewed: 2026-09-21
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -1960,22 +1960,35 @@ surfaced them; `make verify-fast` would, but it runs before integration rather
 than before each commit. A hook closes the window in which a working copy is
 quietly not a clean clone (P-32).
 
+Its identifiers were allocated from `main` when it merged. It was written as
+AK-1..AK-6 and N-65, which `main` had since given to other findings (the prose
+repeat check and the register-indexing note), so it carries AS-1..AS-6 and N-66.
+No accepted identifier was renumbered.
+
+Merging it onto `main` also broke two of its own tests without touching them.
+`repocheck` on `main` reads `tools/config/committed-content.json` from the
+repository it checks and refuses to run without it, and the hook tests build a
+fresh repository that had none, so both hook tests failed on the missing policy
+rather than on anything about the hook. The test now copies the real policy into
+that repository. Making the hook `exit 0` still fails the refusal test, so the
+copy did not turn it into one that passes whatever the hook does.
+
 ### Findings
 
 | # | Action | Result |
 | --- | --- | --- |
-| AK-1 | The hook ships in `tools/githooks/pre-commit`, not a new top-level `.githooks/` | The pre-G0 exception in `docs/gates/G0.md` enumerates its scope, and `tools/` and the Makefile are both named in it while a new top-level directory is named nowhere. Putting it where the grant already reaches avoids widening the exception in prose to accommodate a convenience |
-| AK-2 | Installation is opt-in: `make hooks` sets `core.hooksPath`, `make hooks-off` unsets it | The target writes to the developer's git config, which is not something a checkout should do to someone silently. `git commit --no-verify` skips one commit, deliberately — a hook that cannot be bypassed mid-bisect or mid-conflict is a hook that gets uninstalled instead of overridden |
-| AK-3 | The refusal carries the remedy, not just the finding | It repeats that the fix is deletion and that `.gitignore` would hide the finding and change nothing else, because that is the wrong turn a reader takes when a tool refuses a file they did not create. Asserted by test, so the guidance cannot quietly drop out of the message |
-| AK-4 | The hook's own test runs the shipped file verbatim | A `REPOCHECK` variable overrides the command the script invokes, so the test redirects the gate to a prebuilt binary without editing the script under test. The default stays `go run ./tools/repocheck`. A hook tested in paraphrase is a hook nobody has tested |
-| AK-5 | Four tests, each shown to bite | Making the hook `exit 0` fails the refusal test; clearing the executable bit in the index fails the mode test; pointing `make hooks` at a different directory fails the agreement test. The fourth asserts a clean tree still commits, because a guardrail that refuses clean trees is uninstalled the same afternoon |
-| AK-6 | The executable bit is asserted against the git index, not the filesystem | A hook committed `100644` is silently never run, which is the worst outcome available here: a guardrail everyone believes is on. `git ls-files -s` is the only place that answers what other clones will get |
+| AS-1 | The hook ships in `tools/githooks/pre-commit`, not a new top-level `.githooks/` | The pre-G0 exception in `docs/gates/G0.md` enumerates its scope, and `tools/` and the Makefile are both named in it while a new top-level directory is named nowhere. Putting it where the grant already reaches avoids widening the exception in prose to accommodate a convenience |
+| AS-2 | Installation is opt-in: `make hooks` sets `core.hooksPath`, `make hooks-off` unsets it | The target writes to the developer's git config, which is not something a checkout should do to someone silently. `git commit --no-verify` skips one commit, deliberately — a hook that cannot be bypassed mid-bisect or mid-conflict is a hook that gets uninstalled instead of overridden |
+| AS-3 | The refusal carries the remedy, not just the finding | It repeats that the fix is deletion and that `.gitignore` would hide the finding and change nothing else, because that is the wrong turn a reader takes when a tool refuses a file they did not create. Asserted by test, so the guidance cannot quietly drop out of the message |
+| AS-4 | The hook's own test runs the shipped file verbatim | A `REPOCHECK` variable overrides the command the script invokes, so the test redirects the gate to a prebuilt binary without editing the script under test. The default stays `go run ./tools/repocheck`. A hook tested in paraphrase is a hook nobody has tested |
+| AS-5 | Four tests, each shown to bite | Making the hook `exit 0` fails the refusal test; clearing the executable bit in the index fails the mode test; pointing `make hooks` at a different directory fails the agreement test. The fourth asserts a clean tree still commits, because a guardrail that refuses clean trees is uninstalled the same afternoon |
+| AS-6 | The executable bit is asserted against the git index, not the filesystem | A hook committed `100644` is silently never run, which is the worst outcome available here: a guardrail everyone believes is on. `git ls-files -s` is the only place that answers what other clones will get |
 
 ### Not done and why
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-65 | The hook is unenforceable, and deliberately so | Opt-in installation and `--no-verify` together mean no reviewer may treat "the hook would have caught it" as evidence. It is a convenience on top of `make verify-fast` and CI, which remain the gates. Recorded so a later reader does not promote it |
+| N-66 | The hook is unenforceable, and deliberately so | Opt-in installation and `--no-verify` together mean no reviewer may treat "the hook would have caught it" as evidence. It is a convenience on top of `make verify-fast` and CI, which remain the gates. Recorded so a later reader does not promote it |
 | — | Making the hook prevent the build break | It cannot; the build breaks first. See the opening paragraph. The rule in #30 is what names the cause when it does break, and this only shortens the silent case |
 | — | Widening N-64 | Unchanged. CI still clones fresh and `sync-duplicate` still finds nothing there. This adds a local place to run the gate; it does not make CI able to observe a working copy it never sees |
 | — | Installing the hook for anyone but the person who asks | `make hooks` is a target, not a step in `make verify`. Wiring it into an existing target would make a clone mutate git config as a side effect of verification |
@@ -1986,3 +1999,571 @@ quietly not a clean clone (P-32).
 this working copy and the commit for this change was written through it, so the
 shipped path ran once for real and not only in a temporary repository. The
 manifest was regenerated last.
+
+## 2026-09-20 — Closing N-47: one definition of acceptable content, read twice
+
+N-47 has been carried "unchanged" through six entries. It records that
+`tools/repocheck` and `scripts/verify_artifacts.py` implement the same byte
+test in two languages and can drift apart, and it named the two ways out:
+one calls the other, or a third artefact both read. The first is closed —
+the artifact-integrity workflow installs no Go toolchain, so the Python gate
+cannot shell out to `repocheck`, and `repocheck` must run with no Python
+assumption — so the second is the whole of it. This does that.
+
+The pattern was already here and unused for this: `tools/archcheck` and
+`tools/repocheck` both read `tools/config/dependency-inventory.json`. The new
+`tools/config/committed-content.json` carries the executable magic, the PE
+parameters and the exception list, and both gates load it. Neither keeps a
+private copy, so neither can disagree with the other about what a compiled
+executable is.
+
+Three disagreements were recorded when N-47 was raised. Two closed earlier:
+the git-ignore exemption (N-49) and the exception list, which became two empty
+lists that happened to agree. The third closes here.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AJ-1 | `tools/config/committed-content.json` is the definition, and both gates read it | Eight executable formats, the DOS/e_lfanew/PE parameters, and the exception list, each with the rationale a reviewer needs beside it. `tools/repocheck/policy.go` and `load_content_policy` in the Python script are two readers of one file, not two copies of one list |
+| AJ-2 | The Python gate names a Windows PE instead of calling it "not text" | The last of the three recorded disagreements. `repocheck` has followed `e_lfanew` since N-48; this did not, so a Go-emitted PE was refused here under the wrong name. Both now read the same offsets from the shared file. A PE was always *refused* here — its DOS header is full of NUL bytes — so this corrects a report, not a hole |
+| AJ-3 | An unreadable policy stops both gates rather than narrowing them | Missing, unparseable, wrong `schemaVersion`, no formats, bad hex, a magic under four bytes, an exception without a reason: each is an error in both implementations, never a fallback. The built-in copy a fallback would reach for is the second definition this change removes |
+| AJ-4 | The remaining difference is written into the file as deliberate | `verify_artifacts.py` also skips `.claude/worktrees/` and `settings.local.json`, which `repocheck` scans. That is not drift: the two answer different questions — what the manifest may pin, and what the working tree may hold — and a per-machine file is legitimately outside the first and inside the second |
+| AJ-5 | The four live documents that named the old constant now name the file | `README.md`, `AGENTS.md`, the change-governance skill and the `ev-technology-architect` agent definition. The `CONTENT_EXCEPTIONS` and `textExceptions` mentions in this log's earlier entries are **not** changed: they record what was true when written |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes at 444 files,
+`test-scripts` reporting 41, and the manifest was regenerated **last**. The
+count is 444 rather than the 442 this pass first measured because `2dc7ef5`
+(#30) landed while this was open and was merged in; `tools/repocheck/main.go`
+took both changes cleanly, loading the shared policy before the two rules that
+need it and leaving the new sync-duplicate rule beside them.
+
+Written test-first in both languages: the Go tests named `contentPolicy` before
+it existed and failed to compile, and the Python PE expectation was flipped to
+"compiled executable" and failed before `looks_executable` followed the offset.
+
+Seven mutations, each killed by at least one test. Python: never following the
+PE offset; falling back to a built-in list when the policy is unreadable;
+consulting the exception list before the executable branch. Go: returning a
+default policy instead of an error; a `headerLength` that ignores the PE
+parameters; a loader that drops the exception list; an unchecked
+`schemaVersion`. The sixth of those **survived the first run** — the shipped
+exception list is empty, and the test set `Exceptions` on the struct rather
+than loading a file that had one, so nothing proved the loader read the list at
+all. `policyFromFile` now builds a policy through the real loader, and the
+mutation dies.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | Consolidating `pr-verify.yml` and `artifact-integrity.yml` | Still not taken, and now with less reason to be. It was offered before as the way to let the artifact gate delegate to `repocheck` instead of duplicating its byte test — that was the one real argument for it, and a shared definition answers it without giving the artifact job a Go toolchain it does not otherwise need |
+| — | The machine-local paths | See AJ-4. Unifying them would mean either the manifest pinning per-machine files or `repocheck` ignoring a directory a binary could sit in; both are worse than the asymmetry |
+| N-52 | A rule for merge-garbled prose | Unchanged: the list half closed with the ordered-list check, and the prose half still needs a similarity threshold written down before it is measured (P-04) |
+
+## 2026-09-20 — N-52, part one: the rule and its threshold, written before the measurement
+
+This entry is committed **before** the check exists and before it has been run
+over the repository. P-04 says a threshold is written down before the
+measurement that uses it, and the reason N-52 was deferred three times is that
+its rule needs a number. Fixing the number afterwards, once the repository's
+results are visible, would void the evidence. So the number is here, with its
+argument, and the next entry reports what it found.
+
+### What the defect actually looks like
+
+From `git show 65bdec3:README.md`, the only instance of this class that is not
+a list (the two list instances closed with the ordered-list check):
+
+- One paragraph, no blank line through it, in which a span reappears verbatim.
+- The repeated span is **about 235 characters**: it begins mid-sentence
+  ("decodes each SVG's embedded PlantUML source…"), closes that sentence, and
+  runs into the opening of the next ("Pull requests cannot change rendered SVGs
+  until the architecture owner") without closing it.
+- Both copies are re-wrapped differently, which is why a line-level scan found
+  nothing.
+
+Two consequences for the rule, both of which rule out the obvious designs:
+
+1. **A sentence-count threshold does not work.** The repeated span contains one
+   sentence *ending* and one sentence *opening* and no whole sentence between
+   them. "Two consecutive sentences repeated" would miss the only defect it is
+   being written for.
+2. **A line-level or sentence-level comparison does not work.** Both were tried
+   in the N-51 pass and both found nothing, for the wrapping and truncation
+   above.
+
+### The rule
+
+Within one Markdown document, for each **body paragraph** taken separately:
+normalise whitespace, then refuse if any substring of **200 characters or more**
+occurs twice inside that paragraph.
+
+A body paragraph excludes headings, table rows, fenced code, list items and
+blockquotes. That exclusion is structural rather than a tuning knob, and it is
+what removes the false positives the N-51 pass already catalogued by hand: four
+table rows whose long first cell repeats, and two list items citing the same
+source document. Numbered lists are already checked structurally by
+`validate_markdown_ordered_lists`, so excluding list items here loses no
+coverage of the instances that are known.
+
+### Why 200
+
+The number has to sit above the longest span a writer would deliberately repeat
+and below the span this defect produces.
+
+- **Below the defect:** the observed repeat is about 235 characters, so 200
+  catches it with margin, and would still catch a merge that kept slightly less.
+- **Above deliberate repetition:** the unit a writer repeats on purpose is a
+  sentence. The one prose refrain the N-51 pass identified as legitimate — two
+  entries in `docs/SOURCE_PROVENANCE.md` closing with the same standing
+  assurance — is a single sentence. Prose sentences in this package run to
+  roughly 100–180 characters, so 200 is above a long one and below two.
+
+200 is therefore a bound between two measured shapes, not a value chosen to make
+a particular run pass.
+
+### What happens if the repository fails this
+
+The threshold does **not** move. `AGENTS.md` says a check is not weakened to
+make an invalid artifact pass, and a number revised upward because the run was
+red is exactly the thing this entry exists to prevent. Each hit gets read: it is
+either a real garbling, which is repaired, or genuinely intentional, which gets
+a reviewed exception naming the path and the reason. The next entry reports
+which, and how many of each.
+
+### What this rule does not claim
+
+It compares a paragraph against itself, so a span duplicated across two
+paragraphs is outside it. The observed defect is within one paragraph — the
+merge left no blank line — and a cross-paragraph rule would need a different
+false-positive argument than the one above. Said here rather than discovered
+later.
+
+## 2026-09-20 — N-52, part two: what the rule found, and an identifier collision
+
+The entry above fixed the rule and the number before any of this ran. This one
+reports the measurement. The threshold did not move, and no exception was added.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AK-1 | `validate_markdown_prose_repeats` refuses a body paragraph that repeats 200 normalised characters of itself | Headings, table rows, fenced code, list items and blockquotes are not prose. A paragraph containing any such line is dropped whole rather than partially, because a table whose rows are separated by a blank line is still a table |
+| AK-2 | It catches the defect it was written for | Run against `git show 65bdec3:README.md`, it reports line 97. Run against `65bdec3:AGENTS.md` and `65bdec3:CONTRIBUTING.md` it reports nothing, which is correct: those are list garblings, already closed structurally by the ordered-list check, and list items are not prose here |
+| AK-3 | The repository passes at 200 | Zero findings across all Markdown at `e95baf9`, with nothing grandfathered and no exception list. The four repeated table rows and the two list-item citations the N-51 pass catalogued by hand cannot fire, because the exclusions remove them structurally rather than by tuning |
+| AK-4 | The fixture is the real paragraph, not a reduction of it | `RepeatedProseSpans.GARBLED` is `65bdec3:README.md` lines 97–111 verbatim. `REPAIRED` is the same paragraph as `main` carries it now and must pass, so the check is shown to refuse the defect without refusing the fix |
+| AK-5 | Windows are kept by text rather than by hash | Hashing is cheaper, but two colliding windows would let the first hide a genuine repeat of the second, and `hash` is seeded per process, so which finding a run reported would depend on the run. A gate whose findings vary on identical input is not one a reviewer can act on |
+| AK-6 | Seven mutations, each killed | Not normalising whitespace; raising the threshold to 240; lowering it to 120; treating tables and lists as prose; not skipping fences; never splitting on a blank line; reading every text file rather than Markdown. **Both threshold directions fail**, so 200 is pinned from above and below rather than merely asserted |
+
+### An identifier collision, found while reading the register
+
+Answering "fix N-52" meant finding N-52, and there are two:
+
+- **N-52**, "Sender-constrained binding for the local credential", raised by the
+  entry for #22.
+- **N-52**, "A `repocheck` or `verify_artifacts.py` rule for merge-garbled
+  prose", raised by the N-50 pass.
+
+N-51 is the same story: "ADR-0006's Lambda authorizer adapter" against
+"`README.md`'s CI-workflow paragraph is garbled". Two parallel lines of work
+each allocated from their own base, and both bases said the next free number was
+51. It is the hazard `ev-multi-agent-ownership` names as a serialization point,
+and `AGENTS.md` already says identifiers are allocated from `main` after
+rebasing — the rule was right and the practice did not follow it.
+
+A scan for rows whose identifier is shared by two different subjects finds the
+same pattern at **N-15 through N-21**, from an earlier pair of passes. So this
+is not a one-off, and the register currently cannot be indexed by identifier.
+
+Nothing is renumbered here. `AGENTS.md` says an allocated identifier is never
+reused or renumbered, and rewriting merged records to resolve a collision is a
+change with its own argument, its own blast radius across 2,000 lines of
+accepted record, and no reason to ride along with a guardrail. Raised as
+**N-65**, allocated from `main` at `e95baf9`, where 64 was the highest in use.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-65 | Two findings share N-51, two share N-52, and seven share N-15..N-21 | The register cannot be indexed by identifier until this is resolved, and resolving it means either renumbering accepted records — which `AGENTS.md` forbids — or a scheme that disambiguates without renumbering, such as qualifying an identifier by the entry that raised it. That is a decision about the record's own format, so it belongs to the architecture owner and not to this pass |
+| — | A cross-paragraph version of this rule | Declared out of scope in the threshold entry before measuring, not discovered afterwards. The observed defect is within one paragraph because the merge left no blank line in it; a cross-paragraph rule needs its own false-positive argument, since a document may legitimately restate a passage in a later section |
+| — | A `repocheck` implementation of the same rule | The artifact gate walks every Markdown file already and needs no Go toolchain, which is where this belongs. Duplicating it in Go would recreate exactly the two-implementation problem N-47 has just finished removing |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes at 444 files,
+`test-scripts` reporting 53, and the manifest was regenerated **last**.
+
+The threshold entry is commit `90a5c78`, which contains the rule, the number and
+its argument and no check and no scan. The implementation and this entry come
+after it, so the ordering P-04 requires is in the history rather than claimed
+here.
+
+## 2026-09-21 — Every pipeline component gets a transport, a surface and a console stage
+
+The owner asked for the project to be finished across backend, data and
+frontend, with a UI and a UX for each pipeline component. Under the pre-G0
+boundary that request has one honest reading, and this entry records the
+reading it was built under: the code tier is open by the ADR-0021 exception,
+the cloud tier is not, and nothing built here is deployed or authoritative.
+"Backend" is an inbound HTTP adapter per bounded context against the BOM row
+already allocated for it. "Data" is Tenant Management's in-memory store, the
+one store the platform still lacked, behind the ports the admission use case
+declares; the DynamoDB tier stays locked. "Frontend" is a surface document
+derived from each context's code and a local operator console that serves
+stdlib HTML over the real routes, which ADR-0033 records as a developer
+harness and not as the dashboard of the development plan's section 8.3. The
+decisions are in ADR-0033 (Proposed); this entry is the evidence for them.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AL-1 | The transport's admission ports move to `internal/platform/httpauth` | `PrincipalSource`, `AdmissionSource`, the request-context key and `TenantContextFor` live once. Content keeps its names as aliases; its wire output is byte-identical. `TestTenantIsolationEveryAdmissionNegativeCollapsesToOneRefusal` ranges over every paired negative and requires the same 403 |
+| AL-2 | An inbound adapter per context: acquisition, dedup, newsletter, workflowops, catalog, cpointelligence and tenantmanagement | Each has `Routes()`, a closed refusal set in `problem.go`, wire types in `response.go`, strict bounded decoding and paired `TestTenantIsolation*` fixtures through the routes. Routes that no BOM row serves are marked harness-only in the adapter's package comment and in the surface document |
+| AL-3 | Tenant Management's adapters, the slice every other one depends on | `POST /v1/session/tenant-selections` (FN-API-10, session.tenant.select) and the FN-API-11 decision route answering `contracts/tenant-admission.v1.json` field for field. Both run the decision through the kernel at the transport's clock and re-assert the requested tenant before relaying it, so nothing the kernel would refuse leaves the context as a yes. Twelve codes, seven of them reserved for routes no use case serves yet, with a test that says which. `InProcessAdmission` is the use case as an `httpauth.AdmissionSource`; `MemoryStore` files every record under a `TENANT#` partition and refuses the platform and an unset scope as a defect, never as not-found |
+| AL-4 | The console admits through the real use case | `newAdmissions` seeds the store from the process configuration: an active account, a placement in the console's cell, an entitlement profile, an authority binding per bounded context and one membership per subject, read-only for a subject named reader. Each stage receives the in-process source for its own bounded context. The Session stage is the tenant switcher: its page posts the operator's choice to the real selection route and shows what came back, the grants and versions on a 200 or the one flat refusal. Picking an operator lands there |
+| AL-5 | Eight console stages in pipeline order: Session, Acquire, Deduplicate, Review, Assemble, Runs, Catalog, CPO stations | Every page acts only by issuing a request to a mounted `/v1` route with the operator's credential; no page reads a service, a repository or the domain for state. Verbs are derived from each domain's transition table at request time, and where an aggregate has only a guard, from that guard, with the derivation tested against the table in every stage. Refusal copy is keyed on the code and kept per stage, because a generic code such as `refused` means one thing at the Deduplicate route and another at the Catalog route. No script, and the page CSP allows none |
+| AL-6 | One shared test harness over the seeded store | No stage test stands in for admission. Every stage proves the no-tenant redirect, the reader refused on a mutation with the code the route returned, Tenant A's records invisible to Tenant B through the pages, and a stale page receiving `version_conflict` and then `illegal_transition` where the adapter has those codes. The CPO stage, which has no mutation, proves the refusal with a tenant nobody seeded instead and says so |
+| AL-7 | Surface documents under `docs/aws-serverless/operator-surfaces/` | One per context and an index, derived from the code on this branch: purpose, authoritative sources, actors, the transition table reproduced from the domain file it cites, routes with use case, grant, status and BOM row, the refusal set with the errors each code maps from, one screen per aggregate list and detail with verbs by state, what is harness-only and why, and what the document does not decide |
+| AL-8 | `make run-console` and the ADR index row | The one way the console is started; it names the seeded tenant and no cloud service. ADR-0033 is indexed and its enforcement section now names the seeded-store tests |
+
+### Deviations from the designs, recorded rather than resolved
+
+The stage builders worked from surface designs drafted before the adapters
+existed. Where a design and the code disagreed, the code won, and the
+disagreement is written at the top of the stage file. The ones that matter:
+
+- Acquisition's subscribe screen is not built: no route lists platform
+  definitions and the repository port is load-only. The subscriptions route
+  is mounted; no page posts to it, and the list page says so.
+- Acquisition and Catalog have no single-record read, so a detail page pages
+  the listing until it finds the id, bounded, and an id on no page renders the
+  adapter's not-found code with the console's own honest words.
+- Dedup's candidate pool starts empty in the console, so a pass compares
+  nothing; offering candidates is the projector's job over Content's facts,
+  and a page may not touch the store. The run page states this plainly.
+- Workflow operations offers `begin_stage` from ACCEPTED only, as the drive
+  loop in `test/pipeline` does, although the route would also accept it from
+  STALLED and AWAITING_REVIEW; retry and resume cover those two, and the
+  table test proves every legal pair is reachable through some offered verb.
+- Newsletter's page refuses a POST whose `expectedVersion` is missing or
+  zero, because in that application zero means "whatever is there now" and a
+  page must never act on a version it did not read. Whether the adapter
+  should refuse zero is the context owner's contract question.
+- CPO intelligence has no in-memory reader in its outbound package, only the
+  EPDK client, so the stage holds a seeded station reader and watch reader of
+  its own, both failing closed on a foreign scope. The platform family is
+  reached through a system context the stage builds in process; no human
+  principal can reach it, and the page says so.
+- No stage overrides the shared copy for `not_admitted`, `unauthenticated`,
+  `invalid_request`, `invalid_request_body`, `version_conflict` or
+  `illegal_transition`, although several designs asked for per-screen
+  wording. The flat refusal is the point (P-07), and the copy stays flat.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The section 8.3 Vite and TypeScript SPA | It is a separate repository by the domain and integration architecture's section 12, and ADR-0033 leaves open whether the console's page structure seeds its information architecture. Building it here would put a second front end in a repository whose gate has not opened |
+| — | Tenant Management's nine owed operations (lifecycle, membership, placement, offboarding) | Each lacks a use case and a save port; the codes are reserved in the adapter's register so that a later route cannot re-use one with another meaning. The surface document lists them |
+| — | Moving `LocalTokenVerifier` from Content to `httpauth` | ADR-0033 decision 5 leaves it open on purpose; the console reaches it through Content's package, which is a harness import and not a shipped one |
+| — | A DynamoDB store behind Tenant Management's ports | Cloud tier; closed until `docs/gates/G0.md` reads Approved. The partition key the memory store files under is the one that store would use |
+| — | The Content and editorial adapter's rework | It was already the shape the others copy; only its ports moved |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes; the manifest
+was regenerated **last**. `test-tenant-isolation` reports 465 runs across the
+module. Tenant Management's two adapter packages carry 34 tests and the
+console 49, all over the seeded store. The console binary was started on a
+loopback port, an operator picked, and every stage page answered 200 with no
+error logged; the build remains outside `make build-arm64`.
+
+## 2026-09-21 — The platform source catalogue and the subscribe page, held to DIA-041
+
+The owner asked where the scrapers and the hosts to be fetched are, and then
+for the catalogue and the subscribe page to be built so that the
+implementation fits `docs/architecture/C4_AND_SEQUENCE_VIEWS.md`. The
+answer to the first question is recorded in the operator-surface document:
+the connectors and the hosts live in the current Node.js platform, which
+stays the authority; this repository holds the policy model and now a
+catalogue. This entry records the second.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AM-1 | `PlatformSourceRepository` gains `List` | The platform scope is named explicitly on the port, as `Load` already required. The memory store lists under the platform partition in key order with the inventory's opaque cursor; a tenant scope is refused at the key and reads nothing |
+| AM-2 | Two use cases, one per plane of DIA-041 | `ListPlatformSources` is the tenant-side read on `source-api`: tenant admission, the read grant, and a read of the platform scope, the same read `Subscribe` performs for one definition. `ListPlatformSourcesForPlatform` is `platform.sources.list` on `platform-source-api`: it refuses anything but a system context in the platform scope before any port is read |
+| AM-3 | The routes | `GET /v1/tenants/{tenantId}/sources/definitions` on the tenant handler, Proposed name `sources.definitions.list` because the API catalogue names no discovery operation (F-1 reports the gap). `GET /v1/platform/sources` on a second handler in the same package, `PlatformHandler`, which answers only where a composition root wires a `PlatformContextSource`; every deployable's default is none, so it refuses everything until the platform operator's client and grant exist |
+| AM-4 | The wire shape carries the endpoint | A definition is the platform's published offer and a subscriber is entitled to know which host it would be reading. The user agent and the robots decision stay the platform's, and a test proves they never appear |
+| AM-5 | The console seeds an enablement record | `test/localconsole/testdata/platform-sources.json` follows the source enablement pattern: version, default off, enabled keys, aliases that resolve to a canonical key and are never a second key. The hosts are the ones the repository's own documents already name: the EPDK station register the current platform's facade reads, and the ZES tariff page from the pattern's example; a third is a fixture host so a feed subscription can be walked end to end. A loader refuses a record that enables by default |
+| AM-6 | The subscribe page | The Acquire inventory shows the catalogue with one Subscribe form per row; the definition id is a hidden field the route listed, never typed. The subscription's detail offers Enable and Disable, never Revise compliance. A subscription to a disabled definition can be enabled and its run is refused with `policy_disabled`; the panel says so before the operator learns it from the route |
+| AM-7 | The platform family in the console | `GET /acquire/platform` shows the catalogue as `platform-source-api` serves it, under a system context built in process for the scheduler, with the enablement record beside it, labelled harness-only in the same way as the CPO stage's platform family |
+| AM-8 | The C4 view and the implementation held together | A paragraph under DIA-041 states how the platform-reference plane is exercised in code: `source-api` reads the platform reference table for a subscription and the catalogue and never writes it; `platform-source-api` lists it and will be its only writer; the `platformOperator` client and grant drawn in the view do not exist in code |
+
+### Fixtures
+
+Through the adapter: an admitted tenant lists the catalogue with the endpoint
+and without the platform's promises; the catalogue is byte-identical for
+Tenant A and Tenant B while A's subscription is invisible to B; A's member
+under B's path is refused; a membership without the read grant is refused
+like a foreign tenant; the platform family refuses with no source wired, a
+refusing source, a tenant context and a zero context, answers under a system
+context, and verifies the operator's credential before asking the seam.
+Through the console: the seeded record's enablement and alias resolution;
+the full subscribe story including the stale-promise refusal and the
+disabled-definition run refusal; the reader seeing the catalogue and refused
+on subscribe; two tenants reading one catalogue and each subscribing to its
+own policy.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `platform.sources.change` (CMD-ACQ-003) | No use case, no save port for a definition, no platform-operator admission; a definition is still filed by platform administration outside any route, which in the harness is the composition root |
+| — | A single-definition read on the platform family | Not needed by any screen yet; the catalogue page is the read |
+| — | The real hosts of the current platform's `sources` collection | Not in this repository; their migration into `PlatformSourceDefinition` and `SourcePolicy` records is a WP-8 cohort with reconciliation and rollback, not a seed |
+| — | An operation identifier for the tenant-side catalogue read | Allocated in the API catalogue by its owner; the surface document carries the Proposed name |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
+manifest was regenerated **last**.
+
+## 2026-09-21 — The tenant administration page, and five reserved codes get producers
+
+The owner asked for the tenant administration page. Until this change Tenant
+Management could only answer questions about tenants; it could not change
+one. The account lifecycle, the membership that admits anyone, the placement
+and the entitlement profile were all read-only ports behind one use case
+whose whole job was admission. This entry records the second use case, the
+platform family that serves it, and the page.
+
+The scope is the account lifecycle and memberships. Provisioning, entitlement
+revision, placement change, exports and offboarding decisions are not in it,
+and the reason is the same for each: they need a security receipt that the
+recovery journal issues and the broker consumes, or a step-up authentication,
+and this slice has neither lane. Building them would have meant a page whose
+buttons the aggregates refuse.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AN-1 | A second use case, not a wider first one | `AdministrationService` (`application/administration.go`) is separate from `AdmissionService` because the two serve different principals and therefore owe different refusals. Admission collapses every failure onto one 403 so a caller cannot learn which tenants exist; administration answers a platform principal who can already list them, so an absent record is a 404 that saves them a typo and reveals nothing. One service doing both would have had to pick one vocabulary |
+| AN-2 | Two ports, both compare-and-set | `AccountAdministration` and `MembershipAdministration` add a listing and a write to the ports admission already declares. The account's `tenantEpoch` guards a lifecycle change and the membership's `version` guards a membership change, because those are the values an already-issued context is fenced against: a write that did not name the version it read would un-fence contexts an operator never saw. The comparison happens twice — in the use case before the aggregate is asked to transition, and in the port under its own lock — so a stale caller is told the record moved rather than being told the transition was illegal, which would be true and would send them to re-read the wrong thing |
+| AN-3 | The read-only ports stay read-only | Placement and entitlements are the ports admission declares, reused and not widened. This use case shows both and changes neither, so a save port for either would be authority it must not have |
+| AN-4 | A lifecycle step table, checked against the aggregate | Three of `TenantAccount`'s fifteen transitions are an operator's; the rest are the broker's, four of them receipt-gated. `lifecycleStepTable` names those three with the state each is legal from and the state it reaches, and `StepsFrom` filters it. `TestTheStepTableMatchesTheAggregate` walks every state and every row: a step the table offers must be one the aggregate performs to the state the table names, and a step it withholds must be one the aggregate refuses. The table cannot drift from `account.go` without that test failing |
+| AN-5 | The guard §7.2 recorded as owed is closed | `TenantMembership` permits `ChangeGrants` and a second `Revoke` on a revoked membership and advances the version each time. The operator-surface document recorded that a use case owes a guard, because an operator told their change succeeded on a membership that admits nobody has been told something untrue. Both are now refused as `illegal_transition`, and a test proves the version does not move |
+| AN-6 | Five reserved refusal codes get producers | `illegal_transition`, `version_conflict`, `tenant_not_found` and `membership_not_found` were allocated in this context's register with no producer, precisely so a later route could not re-use them with another meaning. This is that route, and each carries the meaning it was reserved with. `membership_exists` is newly allocated: a second grant for one subject would restart the version at 1 and un-fence every context issued against the first, which is not a version conflict and not a malformed request. `run_not_found` is the last code with no producer |
+| AN-7 | The platform family, gated on a seam that is nil everywhere | `AdministrationHandler` follows the precedent `platform-source-api` and the CPO platform view already set: it answers only where a composition root hands it an `AdministrationContextSource`, and every deployable's default is none, so mounting it by accident yields a family that refuses everything. The handler verifies the principal, asks the seam, and then checks that what came back is a system context in the platform scope — three steps, none trusting the one before it, and the use case checks again |
+| AN-8 | Two divergences from the catalogue, recorded rather than hidden | A membership change answers 200 whether it adds or reduces: ADR-0013 decision 2's 202-for-a-reduction is about a receipt this slice has no lane for, and a 202 would promise a fence that is never applied. A lifecycle change answers 202 with no command status URL: the 202 is honest, because the transition genuinely does not complete without the broker's receipt, but `commands.get` has no producer here |
+| AN-9 | The page derives its verbs and shares the store | `test/localconsole/stage_admin.go` renders exactly `steps[]`, which is the use case's table filtered by the current state, and each form carries the epoch the page was drawn with. It is built over the same `MemoryStore` the console admits through, so a suspension made on the page is a 403 at every other stage on the next request — which is the point of the page, and what a second store would have turned into a simulation |
+| AN-10 | The page says whose identity it is borrowing | No platform principal exists: `httpauth` derives tenant contexts only and the kernel's one platform-scoped constructor takes an allowlisted `SystemService`. The stage mints a context for `sk.ServiceReconciler` and carries a labelled panel saying so. Inventing a `SystemService` for tenant administration would have been a shared-kernel change made in passing |
+
+### Fixtures
+
+Through the use case: every read and every command refuses the zero context,
+a tenant context and a system context under a tenant scope; the step table
+against the aggregate; a suspension request reaching the waiting state and
+not `suspended`; a stale epoch and a stale version; a revoked membership
+refusing both commands without moving the version; an absent placement and
+profile reported as absent rather than failing the read; a port failure
+passed through and never reported as an absent record. Tenant A, Tenant B and
+the platform scope: each tenant lists only its own membership, A's subject is
+not a member of B, suspending A leaves B admitting, and an account filed
+under another tenant's scope is refused as a scope mismatch.
+
+Through the routes: the whole family refusing with no seam wired; an
+unverified principal refused before the seam is asked; a seam that yields a
+tenant context refused; the 202 carrying the state the aggregate reached;
+each refusal code at its status; an unknown field and a second document; a
+refusal body carrying no tenant and no subject.
+
+Through the store: the accounts listing refusing a tenant scope and an unset
+scope; paging without repeating or skipping; the epoch and version
+comparisons including a replayed write; a foreign record refused; and the
+administration and admission ports proven to read the same records.
+
+Through the console: the operator with no credential redirected; an active
+tenant offering one verb and a waiting tenant none; the suspension refused at
+the Review and Session stages afterwards; a stale epoch rendered as
+`version_conflict` with the code on the page; a form with no epoch refused
+before the route is called; the membership story from grant to revocation
+including the second-grant and second-revoke refusals; a membership granted
+in Tenant A invisible in Tenant B.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `tenants.provision` | `RequestProvisioning` is gated on a `TENANT_BOOTSTRAP` receipt and nothing issues one |
+| — | `tenants.entitlements.change`, `tenants.placement.change` | `Revise` has no use case; `BeginPlacementChange` is gated on a placement start fence receipt. Both are shown read-only, with the panel saying why there is no verb |
+| — | `tenants.exports.create`, `tenants.offboarding-decisions.create` | Both need SP-PD step-up authentication, which this harness cannot perform, and the offboarding run has no repository port |
+| — | An outbox for the four commands | Tenant Management declares no domain event type, so there is no fact to publish. P-15 stays owed, and this change does not pretend otherwise |
+| — | A declared grant | `platform:tenants:*` and `tenant:memberships:admin` are documented and undeclared. Declaring them is WP-0.3's with a named owner; until then the family enforces one granularity and cannot tell a reader from an administrator |
+| — | A BOM row for the family | No deployable carries it. The catalogue puts the reads on FN-API-01 `query-api` (NEW) and leaves the commands unhomed; allocating a platform tenant-administration deployable is the technology architect's |
+| — | The index the accounts listing reads | A platform-scope read across tenant-leading partitions is an index read in DynamoDB, not a scan. No DATA row allocates one; the memory store walks its keys and says so |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
+manifest was regenerated **last**.
+
+## 2026-09-21 — The news agent's functional requirements, and the connector that reads a source
+
+The owner supplied the current Node.js platform's installation guide together
+with its architecture record — the DDD/hexagonal consolidation plan, the
+EDA/DDD roadmap and backlog, and the 48-collection domain data ownership
+catalogue — and asked for the functional requirements to be refactored and an
+EV news agent created from them.
+
+Two things came out of that. The first is a requirements register this package
+did not have: it holds architecture, NFRs and principles, and held no statement
+of what the product is supposed to *do*. The second is the first connector that
+reads a source, which is what turns Acquisition from a context that models
+reading into one that reads.
+
+The order matters. `AGENTS.md` forbids a direct model-provider integration
+"without an approved ADR **and product requirement**". The product requirement
+did not exist, so no amount of code could have been legitimate. Writing it is
+what makes the ADR writable.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AO-1 | A functional requirements document derived from the Node install guide | `NEWS_AGENT_FUNCTIONAL_REQUIREMENTS.md` refactors the operator guide into 21 requirements, each with the context that would own it and this package's honest status. It is explicit that the Node platform's version of every one of them already works, and that the Node architecture record says from its own side that this package supersedes nothing without a cutover ADR |
+| AO-2 | The `NEWS` family allocated in the register | Section 9 of `REQUIREMENTS_TRACEABILITY.md` holds NEWS-001..021. `tracecheck` resolves the family and counts 197 requirement identifiers where it counted 176 |
+| AO-3 | Three absences named rather than glossed | The Node catalogue's publishing, model gateway and event delivery contexts have **no owner in this package at all**. That is the factual answer to where the core functionality is, and it is in the document rather than in a conversation |
+| AO-4 | Two connector ports | `SourceFetcher` reads; `RawItemStore` keeps what was read. They are separate because a receipt and a body have different lifetimes and different trust: a receipt is immutable evidence, a body is untrusted input that is stored, hashed and never interpreted (P-13, NEWS-005) |
+| AO-5 | An RSS and Atom connector over the existing HTTPS client | `FeedFetcher` adds no network behaviour of its own: `internal/platform/httpclient` already gives HTTPS only, one exact host and path, no redirects, public unicast addresses, a bounded body and deadline, and an accepted media type. That is what makes it safe to point at a tenant-supplied URL. **Zero new dependencies**: `encoding/xml` parses the feed and `go.mod` stays empty |
+| AO-6 | An item's identity is the source's, never this platform's | A guid or an entry id, falling back to the link. An item offering none is dropped and counted rather than given a synthetic id, which would make it new on every read and defeat the run's own duplicate guard |
+| AO-7 | The transport's vocabulary stops at the port | `archcheck` caught the first draft importing `httpclient` into the application layer, which was correct: a use case that switched on a status code would make the next connector pretend to be a web client. The adapter now translates into `FetchReason` — unreachable, refused by the source, rate limited, unreadable, too large, timed out, refused locally — and the use case knows only whether a source could be read, whose refusal it was, and whether retrying is worth it |
+| AO-8 | Validation that creates nothing | `ValidateSource` is the operator guide's step 2 (NEWS-002): it runs the connector against the real endpoint, returns the items' titles, links and dates, and stores nothing. It returns no bodies — handing an operator's screen the untrusted bytes would make the preview the first thing to render them |
+| AO-9 | Collection that always ends its run | `Collect` starts a run through the ordinary use case, so a disabled policy and a moved subscription refuse exactly as they do for a hand-started run. A connector failure fails the run with the connector's reason, never the upstream's words. The body is stored before the receipt, because a body with no receipt is an orphan a sweep can find and a receipt with no body is evidence pointing at nothing |
+| AO-10 | The seam is nil by default | Both use cases refuse with `misconfigured` unless a composition root passed `WithConnector`. A deployable that does not read sources is built without one rather than with one it never calls — the same shape the two platform families already use |
+
+### Fixtures
+
+The connector is exercised against a real TLS server over the real client, not
+a stubbed transport: RSS and Atom read; the batch limit honoured and what it
+dropped reported; an item with no identifier of its own dropped; an undated
+item collected once with one warning; a document that is not a feed refused as
+unreadable; four upstream statuses translated into Acquisition's words with
+their retryability, and the check that no transport wording travels on the
+reason; every pre-send refusal classified as local; the promised user agent
+proven to be what the source actually sees.
+
+The store: a round trip; durability across a reopen; a tampered body refused on
+read; a caller's wrong hash refused on write; Tenant A, Tenant B and both
+unscoped alternatives.
+
+The use cases: validation that creates nothing and warns on an empty source;
+collection that stores every body and completes; a failed run carrying the
+connector's reason and not the transport's; a body that cannot be stored
+stopping the collection; both use cases refusing with no connector wired;
+both requiring the administration grant rather than the read grant; and Tenant
+A collecting from its own policy while Tenant B and a platform context cannot.
+
+Coverage for `internal/acquisition/application` moved from 65% to 86.4%.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The console cannot yet validate or collect | The two use cases exist and are tested; no route and no page calls them. That is the next change, and it is small |
+| — | A scrape connector (NEWS-003) | The domain's robots rules are complete and nothing fetches robots.txt. A scrape source cannot satisfy them today, which is the correct failure |
+| — | Rate limiting between reads (NEWS-004) | The policy records the pace; nothing schedules against it because no scheduler exists |
+| — | Normalization, the model, publishing (NEWS-006..009, NEWS-013) | Two are blocked by the pre-G0 credential boundary and two by the model-integration rule; the requirements document names the blocker and what would lift it for each |
+| — | An outbox | Unchanged: no context here declares an integration event lane. P-15 stays owed |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**.
+
+## 2026-09-21 — The connector reaches the console, and a 500 that was a lie
+
+The connector's use cases existed and no page called them. This wires them,
+and running the result found a defect the tests had not.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AP-1 | Two routes on Acquisition's inbound adapter | `POST .../sources/validations` answers 200 because it creates nothing, and `POST .../acquisition-runs/collections` runs one collection. Neither has a BOM row; both are Proposed and both refuse unless a composition root wired a connector |
+| AP-2 | A validation screen that reads before anything is registered | The current platform's guide makes this step 2 of a first run, and the order is the point. The page renders the outcome on itself rather than on the refusal page: an operator came to find out whether a source can be read, so that answer is the content and not an interruption of it |
+| AP-3 | The preview shows sizes, never bodies | An item's title, link, date and body size. Rendering the bytes would make the preview the first thing in this platform to interpret input it does not trust (P-13), and a test asserts the body text is absent from the page |
+| AP-4 | Reading a source needs the administration grant | Not the read grant. A validation stores nothing and still makes this platform issue a request to a host an operator chose, which is an effect outside the platform. `op-reader` is refused, and a test proves the connector is never reached |
+| AP-5 | **A 500 that was a lie, found by running it** | Pointed at a real EV news feed, the page answered `500 internal_error` — "The route could not complete the request. Nothing was decided." Every word of that was wrong: the request was understood, the read was attempted, and the source refused us. `statusFor` simply had no case for a connector refusal and fell through to the internal-error default |
+| AP-6 | Six codes, one per reason | `source_refused` (502), `source_unreachable` (502), `source_rate_limited` (503), `source_unreadable` (422), `source_too_large` (413), `source_timed_out` (504). One per reason rather than one for all six, because each is a different thing for an operator to do: chase a credential, fix a URL, wait, or accept that the endpoint is a bulk export. A request this platform declined to make stays `invalid_request` at 400 — the caller's to fix, never the source's fault |
+| AP-7 | The closed-set test was closed over them | The existing test builds its set from the cases it exercises, so six new codes passed it without being covered. The cases are added and the designed list extended; without that the register was closed in name only |
+
+### What the tests can and cannot reach, written down
+
+The console tests deliberately do not reach a served feed, and the reason is in
+a comment at the head of the file because it looks like a gap. Two guards make
+it impossible and both are right: `domain.ParseEndpoint` refuses an endpoint
+naming an IP address or localhost, so a policy can never point at an httptest
+server, and `httpclient.WithLoopbackForTests` accepts its relaxation only for a
+loopback host, so a test server can never wear a public name. Reaching a served
+feed through the console would mean relaxing one of them, which is weakening a
+control to make a test pass.
+
+The real fetch is therefore proven where it belongs: the connector's own tests
+serve RSS and Atom over a real TLS server and read them through the real
+client. The console's tests prove the wiring, using a host that cannot resolve
+— which exercises the page, the route, the use case, the connector and the
+failure path end to end without asking anything to pretend.
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**. The console was also run and driven in a browser; the
+502 above is that run's finding.
+
+## 2026-09-22 — A skill that restated a standard it no longer matched
+
+A containment audit of the repository's stale branches found one line of real
+drift rather than unlanded work. The branch that raised it is recorded here so
+the finding survives the branch.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AQ-1 | Fourteen non-`main` branches were checked for content `main` lacks | Each branch was trial-merged against `main` with `git merge-tree --write-tree`, and every file it touched since its merge base was then compared blob-by-blob against `main`. Twelve carried nothing `main` lacks: their distinctive files are byte-identical and the rest are shared churn files `main` has moved past |
+| AQ-2 | Four branches appeared to hold files `main` does not have | All four were renames `main` landed elsewhere — `cpointelligence/adapters/outbound/epdk/` moved up one directory, `content/adapters/inbound/principals_test.go` became `platform/httpauth/principal_test.go`, and WP-0.0's `archcheck/check.go`, `sharedkernel/principal.go` and `repocheck/checks.go` were each split. `main` is the richer side in every case: ten archcheck rules against three, and a `tenanttest` pairing with an epoch fence and a negative set the original fixtures never had |
+| AQ-3 | **One line of drift, in a skill rather than in code** | `claude/` was admitted as a branch prefix in `DEVELOPMENT_PLAN.md` section 3.1 and in `tools/repocheck` (`module.go`'s `branchRe`), but `.claude/skills/ev-change-governance/SKILL.md` still listed the prefix set without it. The skill restated a standard the standard had already changed — the failure mode the working rules name when they say a rule changes in the document first and the skill second |
+| AQ-4 | The skill follows the document, and says why the prefix exists | The list now matches `branchRe` term for term and in its order, and adds that `codex/` and `claude/` are the coding-agent prefixes and that neither carries authority of its own. No document changed: `DEVELOPMENT_PLAN.md` was already correct and remains the source of truth |
+
+### Why this was not caught by a check
+
+Nothing compares a skill's restatement of a rule against the rule. The skills
+point at the authoritative documents rather than restating them precisely so
+this cannot happen, and this line was a restatement. A check that parsed
+`branchRe` and asserted the skill's list matches it would close this one
+instance; whether the repeated-failure rule is triggered by a single instance
+is the architecture owner's call, and no such check is added here.
+
+### Verification performed
+
+`python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
+**last**. No Go source changed, so no gate that reads Go source is implicated.
+
+## 2026-09-22 — Two findings from the review of the pipeline-worker composition root
+
+Reviewing the `cmd/pipeline-worker` composition root found no blocking defect
+and two that were worth fixing before it lands. Both were reproduced by a
+failing test before the change.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AR-1 | **A step budget that was set but malformed became the default** | `envInt` returned the default for `abc`, `0`, `-3`, `12s` and ` 40` alike, while the doc comment above `loadConfig` said a bad value is a startup failure. A typo in `PIPELINE_WORKER_STEP_BUDGET` would have run with 40 steps and nobody told. `stepBudgetFrom` now keeps the default for an unset value only, and refuses anything set that is not a positive integer. The comment now says which value has a default and why |
+| AR-2 | **The article-text port answered for a revision it was not asked about** | Duplicate resolution keys a candidate by article and revision and fingerprints the text it is handed. `articleTexts` ignored the revision and returned the current one, so a fact naming revision N after the article moved on would have recorded revision N under revision N+1's fingerprint. Content's read model exposes only the current revision, so there is no right text for any other: the port now refuses with `errRevisionNotCurrent`, which the projector's `%w` wrap keeps recognisable. The test also reads the same article id under Tenant B's scope and under the platform scope, and both are refused |
+
+### What this does not change
+
+The same port implementation still exists in `test/pipeline/pipeline_test.go`,
+where it was lifted from. There it is a test fake whose articles are never
+revised, so it is left as it is rather than widened into this change.
+
+EVT-CNT-001 is produced when an article is first drafted from a raw item and
+not on a later revision, so no newer fact follows a refused one. That is why
+the port refuses and names the reason instead of claiming the next fact will
+correct it.
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**.

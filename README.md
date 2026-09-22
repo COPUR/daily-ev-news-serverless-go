@@ -104,8 +104,10 @@ something the same run would refuse. A file that is not text — a compiled
 executable, or a payload behind a text header — stops the regeneration rather
 than being recorded as expected content. The remedy is to delete the file, not
 to re-run the flag, which refuses with it; if the content genuinely belongs,
-its path goes in `CONTENT_EXCEPTIONS` in the script, which is a reviewed
-change and is never available to a compiled executable. A build output that
+its path goes in the `exceptions` list of
+`tools/config/committed-content.json`, with the reason beside it — a reviewed
+change, never available to a compiled executable, and read by `tools/repocheck`
+too, so the two gates cannot disagree about it. A build output that
 `git check-ignore` matches and git does not already track is exempt and does
 not trip this, so a stray `./archcheck` or anything under `build/` is left
 alone.

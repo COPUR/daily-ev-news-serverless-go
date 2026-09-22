@@ -66,6 +66,22 @@ func hookRepo(t *testing.T) (root, binary string) {
 		t.Fatalf("write hook: %v", err)
 	}
 	run("config", "core.hooksPath", ".hooks")
+
+	// repocheck reads the committed-content policy from the repository it
+	// checks, and refuses to run without one. The real policy is copied in, so
+	// the hook is exercised against the rules a clone of this repository gets
+	// rather than against a policy written for the test.
+	policy, err := os.ReadFile(filepath.Join("..", "config", "committed-content.json"))
+	if err != nil {
+		t.Fatalf("read the committed-content policy: %v", err)
+	}
+	dest := filepath.Join(root, filepath.FromSlash(ContentPolicyPath))
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(dest, policy, 0o644); err != nil {
+		t.Fatalf("write the committed-content policy: %v", err)
+	}
 	return root, binary
 }
 

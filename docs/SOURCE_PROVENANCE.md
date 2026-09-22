@@ -97,6 +97,34 @@ PlantUML/SVG pairs and both current-platform snapshots remain byte-unchanged.
 This proposal lane does not fill the missing font/JRE/Graphviz container digest,
 accept WP-0.4, or make DIA-011 through DIA-038 G0 evidence.
 
+## Operator surfaces
+
+On 2026-09-21 the nine operator-surface documents under
+`docs/aws-serverless/operator-surfaces/` were added under ADR-0033 (Proposed),
+bringing the current `docs/aws-serverless/` package to 76 files. Each is
+derived from one bounded context's code on this repository's branch — its
+transition table, routes, refusal set and grants — and from nothing in the
+origin application. They are target analysis, not source-application
+evidence, and not gate evidence. The ten PlantUML/SVG pairs, the proposal
+lane and both current-platform snapshots remain byte-unchanged.
+
+## News agent functional requirements
+
+On 2026-09-21 `docs/aws-serverless/NEWS_AGENT_FUNCTIONAL_REQUIREMENTS.md` was
+added, bringing the current `docs/aws-serverless/` package to 77 files. Unlike
+the operator surfaces, it is **not** derived from this repository's code: it is
+derived from the origin application's own records — its news agent installation
+guide, its DDD/hexagonal consolidation plan, its EDA/DDD roadmap and backlog,
+and its 48-collection domain data ownership catalogue — supplied by the
+architecture owner.
+
+It is therefore a refactoring of what the origin platform already does into
+requirements this package can be gated against, and it says so in its own first
+section. It records no behaviour of this repository as working that is not, and
+it asserts no authority over the origin platform, which stays authoritative
+until a signed cutover (P-02). The ten PlantUML/SVG pairs, the proposal lane and
+both current-platform snapshots remain byte-unchanged.
+
 ## Deliberately excluded
 
 Application source, Git history from the source repository, runtime databases,

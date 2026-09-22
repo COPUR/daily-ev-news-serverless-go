@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,11 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name("verify_artifacts.py")
 REPOSITORY = SCRIPT.parent.parent
+
+# The definition tools/repocheck reads too. Tests use the committed file rather
+# than a fixture on purpose: a policy the script cannot load is a failure of the
+# suite, not of one case, and a fixture would let the real one rot unnoticed.
+REAL_POLICY = REPOSITORY / "tools/config/committed-content.json"
 
 
 def load_script():
@@ -69,10 +75,10 @@ class TreeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tree = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tree, True)
-        saved = (va.ROOT, va.MANIFEST, va.CONTENT_EXCEPTIONS)
+        saved = (va.ROOT, va.MANIFEST, va.CONTENT_POLICY)
 
         def restore() -> None:
-            va.ROOT, va.MANIFEST, va.CONTENT_EXCEPTIONS = saved
+            va.ROOT, va.MANIFEST, va.CONTENT_POLICY = saved
 
         self.addCleanup(restore)
         va.ROOT = self.tree
@@ -136,15 +142,24 @@ class ContentRefusal(TreeTestCase):
                     [f"not text, so the manifest must not pin it: {name}"],
                 )
 
-    def test_a_windows_executable_is_refused_though_not_named(self) -> None:
-        # PE is a signature the DOS stub points at rather than a leading prefix,
-        # so it is not in EXECUTABLE_MAGIC and falls to the NUL test. It is
-        # refused either way. `tools/repocheck` does name it, since N-48.
+    def test_a_windows_executable_is_named_as_one(self) -> None:
+        # PE is a signature the DOS stub points at rather than a leading prefix.
+        # This used to fall through to the NUL test and be reported as "not
+        # text" while `tools/repocheck` named it, which is the last of the three
+        # disagreements N-47 recorded. Both now follow e_lfanew, using the same
+        # offsets from the shared policy.
         path = self.write("tool.exe", windows_pe())
         self.assertEqual(
             self.refusals(path),
-            ["not text, so the manifest must not pin it: tool.exe"],
+            ["compiled executable, which the manifest must never pin: tool.exe"],
         )
+
+    def test_prose_beginning_mz_is_left_alone(self) -> None:
+        # "MZ" is the ISO 3166 code for Mozambique. A rule that refuses ordinary
+        # text is one that gets disabled, so the offset is followed and the
+        # bytes there are read before anything is claimed.
+        path = self.write("codes.md", "MZ is Mozambique, and MZN is its metical.\n")
+        self.assertEqual(self.refusals(path), [])
 
     def test_bytes_that_are_not_utf8_are_refused(self) -> None:
         # No NUL byte, so this is the third branch rather than the second.
@@ -167,27 +182,117 @@ class ContentRefusal(TreeTestCase):
 class ContentExceptions(TreeTestCase):
     """The allowlist admits content review cannot read, never a build output."""
 
+    def policy_excepting(self, *paths: str) -> None:
+        """Point the script at a policy that allows these paths."""
+
+        source = json.loads(REAL_POLICY.read_text(encoding="utf-8"))
+        source["exceptions"] = [
+            {"path": path, "reason": "the test needs one"} for path in paths
+        ]
+        written = self.tree / "policy.json"
+        written.write_text(json.dumps(source), encoding="utf-8")
+        va.CONTENT_POLICY = written
+
     def test_a_named_exception_is_honoured(self) -> None:
         path = self.write("docs/logo.png", b"\x89PNG\r\n\x1a\n" + bytes(32))
         self.assertEqual(
             self.refusals(path),
             ["not text, so the manifest must not pin it: docs/logo.png"],
         )
-        va.CONTENT_EXCEPTIONS = frozenset({"docs/logo.png"})
+        self.policy_excepting("docs/logo.png")
         self.assertEqual(self.refusals(path), [])
 
     def test_an_exception_never_admits_a_compiled_executable(self) -> None:
         path = self.write("archcheck", ELF)
-        va.CONTENT_EXCEPTIONS = frozenset({"archcheck"})
+        self.policy_excepting("archcheck")
         self.assertEqual(
             self.refusals(path),
             ["compiled executable, which the manifest must never pin: archcheck"],
         )
 
     def test_the_shipped_list_is_empty(self) -> None:
-        # Emptiness is the claim the comment above it makes. An entry arriving
-        # without a reviewer noticing is what this catches.
-        self.assertEqual(va.CONTENT_EXCEPTIONS, frozenset())
+        # Emptiness is the claim the shared file makes about itself. An entry
+        # arriving without a reviewer noticing is what this catches.
+        self.assertEqual(va.load_content_policy(REAL_POLICY).exceptions, frozenset())
+
+
+class SharedPolicy(TreeTestCase):
+    """N-47: one definition of acceptable content, read by both gates."""
+
+    def test_the_shipped_policy_is_the_one_repocheck_reads(self) -> None:
+        # Not a copy of it, and not a fixture standing in for it: the path this
+        # script uses by default is the path the Go tool names.
+        self.assertEqual(va.CONTENT_POLICY, REPOSITORY / "tools/config/committed-content.json")
+        policy = va.load_content_policy(REAL_POLICY)
+        self.assertTrue(policy.magic)
+        for magic in policy.magic:
+            # Shorter than four bytes and it starts matching prose.
+            self.assertGreaterEqual(len(magic), 4, magic.hex())
+        self.assertEqual(policy.dos_signature, b"MZ")
+        self.assertEqual(policy.pe_signature, b"PE\x00\x00")
+
+    def test_the_policy_drives_the_rule_rather_than_decorating_it(self) -> None:
+        # A format removed from the file stops being named, with no code change.
+        path = self.write("thing", ELF)
+        self.assertEqual(
+            self.refusals(path),
+            ["compiled executable, which the manifest must never pin: thing"],
+        )
+        source = json.loads(REAL_POLICY.read_text(encoding="utf-8"))
+        source["executableMagic"] = [
+            entry for entry in source["executableMagic"] if entry["hex"] != "7f454c46"
+        ]
+        written = self.tree / "policy.json"
+        written.write_text(json.dumps(source), encoding="utf-8")
+        va.CONTENT_POLICY = written
+        self.assertEqual(
+            self.refusals(path),
+            ["not text, so the manifest must not pin it: thing"],
+        )
+
+    def test_an_unreadable_policy_stops_the_run_rather_than_narrowing_it(self) -> None:
+        # Falling back to a built-in copy is the private second definition this
+        # change removes. A gate that quietly narrows itself when its rules go
+        # missing is worse than one that stops.
+        path = self.write("archcheck", ELF)
+        bad = {
+            "missing": None,
+            "not json": "{",
+            "no formats": json.dumps({"schemaVersion": 1, "executableMagic": []}),
+            "unknown version": json.dumps(
+                {"schemaVersion": 99, "executableMagic": [{"hex": "7f454c46"}]}
+            ),
+            "odd hex": json.dumps(
+                {"schemaVersion": 1, "executableMagic": [{"hex": "7f454c4"}]}
+            ),
+            "magic short enough to match prose": json.dumps(
+                {"schemaVersion": 1, "executableMagic": [{"hex": "7f45"}]}
+            ),
+            "exception without a reason": json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "executableMagic": [{"hex": "7f454c46"}],
+                    "portableExecutable": {
+                        "dosSignatureHex": "4d5a",
+                        "lfanewOffset": 60,
+                        "lfanewLength": 4,
+                        "signatureHex": "50450000",
+                    },
+                    "exceptions": [{"path": "a.bin"}],
+                }
+            ),
+        }
+        for name, body in bad.items():
+            with self.subTest(name):
+                written = self.tree / "policy.json"
+                if body is None:
+                    written.unlink(missing_ok=True)
+                else:
+                    written.write_text(body, encoding="utf-8")
+                va.CONTENT_POLICY = written
+                found = self.refusals(path)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("committed-content policy", found[0])
 
 
 class GitExemption(TreeTestCase):
@@ -404,6 +509,127 @@ class OrderedLists(TreeTestCase):
         body = "1. One.\n1. One again.\n"
         self.assertEqual(self.complaints("notes.txt", body), [])
         self.assertEqual(len(self.complaints("notes.md", body)), 1)
+
+
+class RepeatedProseSpans(TreeTestCase):
+    """N-52: a merge that keeps a fragment of each side repeats itself."""
+
+    # `git show 65bdec3:README.md`, lines 97-111, verbatim: the paragraph the
+    # consolidation garbled and nothing noticed for eighteen days. Kept exactly
+    # rather than paraphrased, so this is a regression test for the real defect
+    # and not for a fixture built to be caught.
+    GARBLED = (
+        "The CI workflow uses read-only GitHub permissions, an exact commit pin for every\n"
+        "action, and no AWS credentials or deployment permissions. The proposal gate\n"
+        "downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects\n"
+        "non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR\n"
+        "main class and embedded version before Java loads it. Separately, its portable\n"
+        "diagram gate decodes each SVG's embedded PlantUML source and requires an exact\n"
+        "match with the authoritative `.puml` file, XML-parses it, and rejects active or\n"
+        "external SVG content. Pull requests cannot change rendered SVGs until the\n"
+        "architecture owner\n"
+        "action, and no AWS credentials or deployment permissions. Its portable diagram\n"
+        "gate decodes each SVG's embedded PlantUML source and requires an exact match with\n"
+        "the authoritative `.puml` file, XML-parses it, and rejects active or external SVG\n"
+        "content. Pull requests cannot change rendered SVGs until the architecture owner\n"
+        "accepts WP-0.4's full renderer container; the resulting current views are G0\n"
+        "input and G0 ratifies, rather than first authorizes, that ADR.\n"
+    )
+
+    # The same paragraph as `main` carries it today, repaired. It must pass, or
+    # the check would be refusing the fix as well as the defect.
+    REPAIRED = (
+        "The CI workflow uses read-only GitHub permissions, an exact commit pin for every\n"
+        "action, and no AWS credentials or deployment permissions. The proposal gate\n"
+        "downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects\n"
+        "non-HTTPS redirects and oversized responses, and verifies SHA-256 plus the JAR\n"
+        "main class and embedded version before Java loads it. Separately, its portable\n"
+        "diagram gate decodes each SVG's embedded PlantUML source and requires an exact\n"
+        "match with the authoritative `.puml` file, XML-parses it, and rejects active or\n"
+        "external SVG content. Pull requests cannot change rendered SVGs until the\n"
+        "architecture owner accepts WP-0.4's full renderer container; the resulting\n"
+        "current views are G0 input and G0 ratifies, rather than first authorizes, that\n"
+        "ADR.\n"
+    )
+
+    def complaints(self, name: str, body: str) -> list[str]:
+        errors: list[str] = []
+        va.validate_markdown_prose_repeats({self.tree / name: body}, errors)
+        return errors
+
+    def test_the_garbling_the_consolidation_left_is_caught(self) -> None:
+        found = self.complaints("README.md", self.GARBLED)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("README.md", found[0])
+        self.assertIn("repeats", found[0])
+
+    def test_re_wrapping_does_not_hide_it(self) -> None:
+        # The same paragraph on one line must be caught identically: the check
+        # normalises whitespace, so how a merge re-flowed the text is irrelevant.
+        found = self.complaints("README.md", " ".join(self.GARBLED.split()) + "\n")
+        self.assertEqual(len(found), 1, found)
+
+    def test_the_repaired_paragraph_passes(self) -> None:
+        self.assertEqual(self.complaints("README.md", self.REPAIRED), [])
+
+    def test_ordinary_prose_is_left_alone(self) -> None:
+        body = (
+            "The package is an architecture baseline. Nothing in it is deployed,\n"
+            "and nothing in it authorizes deployment. Gate G0 decides that, and\n"
+            "the record lives in docs/gates/G0.md rather than in this paragraph.\n"
+        )
+        self.assertEqual(self.complaints("README.md", body), [])
+
+    def test_a_repeated_sentence_is_a_refrain_rather_than_a_defect(self) -> None:
+        # Two provenance entries closing with the same standing assurance is the
+        # legitimate case the threshold was set above, not a garbling.
+        sentence = (
+            "The frozen current-platform snapshots are unchanged by this entry "
+            "and remain byte-identical to the versions recorded at intake."
+        )
+        self.assertLess(len(sentence), 200, "the fixture must sit below the threshold")
+        self.assertEqual(self.complaints("notes.md", f"{sentence} {sentence}\n"), [])
+
+    def test_a_table_row_that_repeats_its_long_first_cell_is_not_prose(self) -> None:
+        # Four of these exist in the package and every one is legitimate.
+        cell = "A" * 260
+        body = f"| # | Item |\n| --- | --- |\n| {cell} | one |\n| {cell} | two |\n"
+        self.assertEqual(self.complaints("BILL_OF_MATERIALS.md", body), [])
+
+    def test_two_list_items_citing_the_same_source_are_not_prose(self) -> None:
+        citation = "B" * 260
+        body = f"- {citation} first\n- {citation} second\n"
+        self.assertEqual(self.complaints("API_CATALOGUE.md", body), [])
+
+    def test_a_fenced_block_is_not_prose(self) -> None:
+        sample = "C" * 260
+        body = f"Run it twice:\n\n```\n{sample}\n{sample}\n```\n"
+        self.assertEqual(self.complaints("README.md", body), [])
+
+    def test_headings_and_quotes_are_not_prose(self) -> None:
+        span = "D" * 260
+        self.assertEqual(self.complaints("a.md", f"## {span}\n\n## {span}\n"), [])
+        self.assertEqual(self.complaints("b.md", f"> {span}\n> {span}\n"), [])
+
+    def test_the_boundary_is_the_number_that_was_written_down(self) -> None:
+        # 200 characters, declared before this check existed. A repeat one byte
+        # short passes and one byte over is refused, so the entry's number and
+        # the code's number are the same number.
+        under = "E" * 199
+        self.assertEqual(self.complaints("a.md", f"{under}x{under}\n"), [])
+        over = "F" * 200
+        self.assertEqual(len(self.complaints("b.md", f"{over}x{over}\n")), 1)
+
+    def test_a_span_split_across_two_paragraphs_is_out_of_scope(self) -> None:
+        # Stated in the threshold entry rather than discovered later: the check
+        # compares a paragraph against itself.
+        span = "G" * 260
+        self.assertEqual(self.complaints("a.md", f"{span}\n\n{span}\n"), [])
+
+    def test_only_markdown_is_read_this_way(self) -> None:
+        span = "H" * 260
+        self.assertEqual(self.complaints("notes.txt", f"{span} {span}\n"), [])
+        self.assertEqual(len(self.complaints("notes.md", f"{span} {span}\n")), 1)
 
 
 class WriteGate(unittest.TestCase):

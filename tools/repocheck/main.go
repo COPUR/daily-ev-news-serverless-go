@@ -100,7 +100,15 @@ func main() {
 		findings = append(findings, finding{file: "HEAD", rule: "branch-name", detail: err.Error(),
 			reason: "Development plan section 3.1: main is the only long-lived branch, and a branch name says which kind of change it carries."})
 	}
-	binaries, err := CheckNoCompiledBinaries(root)
+	policy, err := loadContentPolicy(root)
+	if err != nil {
+		// No fallback. A built-in copy of these bytes is the second definition
+		// this file exists to remove, and a gate that narrows itself when its
+		// rules go missing is worse than one that stops.
+		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
+		os.Exit(2)
+	}
+	binaries, err := CheckNoCompiledBinaries(root, policy)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
 		os.Exit(2)
@@ -110,7 +118,7 @@ func main() {
 			detail: "this file is a compiled executable",
 			reason: "A build output is platform-specific, stale the moment its source changes, and unreadable by review. It is built on demand by the Makefile and belongs in build/ or nowhere."})
 	}
-	nonText, err := CheckNoNonTextFiles(root)
+	nonText, err := CheckNoNonTextFiles(root, policy)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "repocheck: %v\n", err)
 		os.Exit(2)
