@@ -4,7 +4,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpclient"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -72,7 +76,11 @@ type acquireStage struct {
 // newAcquireStage builds Acquisition's real adapter over its in-memory store,
 // the way a composition root would, minus the process. It needs nothing beyond
 // the admission source, the clock and the logger.
-func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger) (*acquireStage, error) {
+// newAcquireStage builds the stage. The connector options are the http
+// client's own and exist so a test can let an httptest server stand in for a
+// real host; the console passes none, so it reads the real internet or
+// nothing.
+func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, connectorOptions ...httpclient.Option) (*acquireStage, error) {
 	store := outbound.NewStore()
 	// The platform catalogue is seeded from the enablement record the way
 	// platform administration would file it (platform_sources.go): DATA-13
@@ -84,7 +92,20 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err := seedPlatformSources(store, record, clock); err != nil {
 		return nil, err
 	}
-	svc, err := application.NewService(store.Policies(), store.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{})
+	// The connector seam. This is the one stage that reads the outside world
+	// on a tenant's behalf, so it is the one place the harness wires a real
+	// fetcher and a place to keep what it reads. The bodies go under
+	// CONSOLE_DATA_DIR when the process names one and a temporary directory
+	// otherwise, so a developer who wants the collected bytes to survive a
+	// restart says where they should live.
+	rawItems, err := outbound.NewFileRawItemStore(consoleRawItemRoot())
+	if err != nil {
+		return nil, err
+	}
+	svc, err := application.NewService(
+		store.Policies(), store.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{},
+		application.WithConnector(outbound.NewFeedFetcher(connectorOptions...), rawItems),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +135,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 
 func (s *acquireStage) Slug() string      { return "acquire" }
 func (s *acquireStage) Name() string      { return "Acquire" }
-func (s *acquireStage) Templates() string { return acquireTemplates }
+func (s *acquireStage) Templates() string { return acquireTemplates + acquireValidateTemplates }
 func (s *acquireStage) Summary() string {
 	return "Acquisition: the policy under which this platform may collect from a source. A tenant registers a private source or subscribes to a platform definition, states the promises it makes to it, and enables or disables it (FN-API-02 source-api). Runs are started, fed and ended by hand here through harness-only routes with no BOM row; in the target FN-WRK-03 does that as a system principal."
 }
@@ -133,6 +154,8 @@ func (s *acquireStage) Mount(mux *http.ServeMux) {
 
 func (s *acquireStage) Pages(mux *http.ServeMux, c *Console) {
 	mux.HandleFunc("GET /acquire", func(w http.ResponseWriter, r *http.Request) { s.list(w, r, c) })
+	mux.HandleFunc("GET /acquire/validate", func(w http.ResponseWriter, r *http.Request) { s.validatePage(w, r, c) })
+	mux.HandleFunc("POST /acquire/validate", func(w http.ResponseWriter, r *http.Request) { s.validate(w, r, c) })
 	mux.HandleFunc("POST /acquire/register", func(w http.ResponseWriter, r *http.Request) { s.register(w, r, c) })
 	mux.HandleFunc("POST /acquire/subscribe", func(w http.ResponseWriter, r *http.Request) { s.subscribe(w, r, c) })
 	mux.HandleFunc("GET /acquire/platform", func(w http.ResponseWriter, r *http.Request) { s.platformCatalogue(w, r, c) })
@@ -148,6 +171,14 @@ func (s *acquireStage) Pages(mux *http.ServeMux, c *Console) {
 func (s *acquireStage) RefusalCopy() map[string]string { return acquireRefusalCopy }
 
 var acquireRefusalCopy = map[string]string{
+	// Connector outcomes. Each says what happened and what the operator can
+	// do about it; none says "nothing was decided" for a read that was made.
+	"source_refused":               "The source answered and refused this platform. That is the source's decision, and it is recorded rather than worked around: check whether the endpoint expects a credential, or whether this platform's user agent has been blocked.",
+	"source_unreachable":           "The source could not be reached — it did not resolve, did not answer, or its certificate could not be trusted. Nothing was collected and nothing was changed. Check the endpoint, then try again.",
+	"source_rate_limited":          "The source asked this platform to read it less often. Wait before reading it again; reading harder is exactly what the policy's rate limit exists to prevent.",
+	"source_unreadable":            "The source answered with something this method cannot read. A feed endpoint must serve a feed: check that the URL is the feed itself and not the page that links to it.",
+	"source_too_large":             "The source answered with more than this connector reads in one pass. That is a bulk export rather than a syndication feed.",
+	"source_timed_out":             "The source did not answer within the time this connector waits. Nothing was collected; the run records the timeout and can be started again.",
 	"source_policy_not_found":      "No source policy with that identifier exists in this tenant. One that exists for another tenant looks exactly the same from here.",
 	"source_policy_already_exists": "A source policy with that identifier already exists here. If this is a retry, the earlier request succeeded; open it from the list.",
 	"platform_source_not_found":    "No platform source definition with that identifier exists. The platform catalogue is not this tenant's to write.",
@@ -624,6 +655,27 @@ func (s *acquireStage) act(w http.ResponseWriter, r *http.Request, c *Console) {
 		return
 	}
 
+	if action == "collect" {
+		limit, _ := strconv.ParseUint(values.Get("batchLimit"), 10, 32)
+		rep := c.call(r, http.MethodPost, runs+"/collections", map[string]any{
+			"sourcePolicyId": id, "batchLimit": limit,
+		})
+		if !rep.OK() {
+			// A source that could not be read is a refusal with the
+			// connector's own reason in it, which is what the operator needs.
+			c.refused(w, r, s, rep, back)
+			return
+		}
+		var collected acquireCollectionWire
+		if err := rep.Decode(&collected); err != nil || collected.Run.RunId == "" {
+			c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "unexpected_response", Message: "the collection route answered with something that is not a run"}, back)
+			return
+		}
+		s.rememberRunId(tenant, collected.Run.RunId)
+		http.Redirect(w, r, "/acquire/runs/"+url.PathEscape(collected.Run.RunId)+"?ok=collected", http.StatusSeeOther)
+		return
+	}
+
 	route, known := policyVerbRoutes[action]
 	if !known {
 		http.NotFound(w, r)
@@ -811,6 +863,7 @@ const acquireTemplates = `
 {{else}}<div class="empty">No source policies in this tenant. A policy existing is not a decision to collect: register a private source, then enable it. Nothing appears here that was not registered here.</div>{{end}}
 
 <h2>Register a private source</h2>
+<p class="muted">Validation comes first: <a href="/acquire/validate">read the source before you register it</a>. A source that cannot be read is one that would collect nothing.</p>
 <form method="post" action="/acquire/register">
 <fieldset><legend>The source, 201 on success; it starts disabled</legend>
 <label>Policy id <span class="muted">(optional; the route mints one)</span> <input name="sourcePolicyId" placeholder="src_ followed by 22 characters of 0-9 a-z without i, l, o, u"></label>
@@ -959,3 +1012,121 @@ const acquireTemplates = `
 <p><a href="/acquire">Back to the inventory</a></p>
 {{template "layout_foot" .}}{{end}}
 `
+
+// --- the connector: validation before registration, and one collection -----------
+
+// consoleRawItemRoot is where collected bodies are kept. A developer who wants
+// them to survive a restart names CONSOLE_DATA_DIR; otherwise they live in a
+// temporary directory and go when the machine cleans it up, which is the right
+// default for a harness.
+func consoleRawItemRoot() string {
+	if root := strings.TrimSpace(os.Getenv("CONSOLE_DATA_DIR")); root != "" {
+		return filepath.Join(root, "raw-items")
+	}
+	return filepath.Join(os.TempDir(), "localconsole-raw-items")
+}
+
+// acquireValidationWire is the validation route's answer as this client reads
+// it. It carries no bodies, which is the route's decision and not this page's.
+type acquireValidationWire struct {
+	Readable  bool     `json:"readable"`
+	ItemCount int      `json:"itemCount"`
+	Warnings  []string `json:"warnings"`
+	Items     []struct {
+		SourceItemId string    `json:"sourceItemId"`
+		Title        string    `json:"title"`
+		Link         string    `json:"link"`
+		PublishedAt  time.Time `json:"publishedAt"`
+		BodyBytes    int       `json:"bodyBytes"`
+	} `json:"items"`
+}
+
+// acquireCollectionWire is the collection route's answer.
+type acquireCollectionWire struct {
+	Run      acquisitionRunWire `json:"run"`
+	Stored   int                `json:"stored"`
+	Warnings []string           `json:"warnings"`
+}
+
+type acquireValidateData struct {
+	Endpoint     string
+	Method       string
+	UserAgent    string
+	Methods      []string
+	Ran          bool
+	Result       acquireValidationWire
+	Refusal      *refusalView
+	DefaultAgent string
+}
+
+// defaultConsoleUserAgent is the honest identification the harness proposes.
+// It names the platform and a contact, because a user agent that does neither
+// is a connector pretending to be a browser (P-31).
+const defaultConsoleUserAgent = "daily-ev-news-localconsole/0.1 (+https://github.com/COPUR/daily-ev-news-serverless-go)"
+
+func (s *acquireStage) validatePage(w http.ResponseWriter, r *http.Request, c *Console) {
+	if _, _, _, ok := s.paths(c, r); !ok {
+		http.Redirect(w, r, "/console/operator", http.StatusSeeOther)
+		return
+	}
+	c.render(w, r, http.StatusOK, "acquire_validate", page{
+		Title: "Validate a source", Stage: s.view(),
+		Data: acquireValidateData{
+			Method: string(domain.MethodFeed), Methods: methods,
+			UserAgent: defaultConsoleUserAgent, DefaultAgent: defaultConsoleUserAgent,
+		},
+	})
+}
+
+// validate runs the connector against the endpoint the operator typed and
+// renders what came back on this page rather than on the refusal page: here
+// the outcome — readable or not — is the content.
+func (s *acquireStage) validate(w http.ResponseWriter, r *http.Request, c *Console) {
+	_, sources, _, ok := s.paths(c, r)
+	if !ok {
+		http.Redirect(w, r, "/console/operator", http.StatusSeeOther)
+		return
+	}
+	values, err := form(r)
+	if err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	data := acquireValidateData{
+		Endpoint:  strings.TrimSpace(values.Get("endpoint")),
+		Method:    values.Get("method"),
+		UserAgent: strings.TrimSpace(values.Get("userAgent")),
+		Methods:   methods,
+		Ran:       true, DefaultAgent: defaultConsoleUserAgent,
+	}
+	rep := c.call(r, http.MethodPost, sources+"/validations", map[string]any{
+		"endpoint": data.Endpoint, "method": data.Method, "userAgent": data.UserAgent,
+	})
+	if !rep.OK() {
+		data.Refusal = &refusalView{
+			Status: rep.Status, Code: rep.Code, Message: rep.Message,
+			Copy: c.copyFor(s.Slug(), rep.Code),
+		}
+		c.render(w, r, http.StatusOK, "acquire_validate", page{Title: "Validate a source", Stage: s.view(), Data: data})
+		return
+	}
+	if err := rep.Decode(&data.Result); err != nil {
+		c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "unexpected_response", Message: err.Error()}, "/acquire/validate")
+		return
+	}
+	c.render(w, r, http.StatusOK, "acquire_validate", page{Title: "Validate a source", Stage: s.view(), Data: data})
+}
+
+// rememberRunId keeps a run the collection route created, so the run page can
+// show it. The collection answers a run inside an envelope, so the shared
+// rememberRun cannot decode it.
+func (s *acquireStage) rememberRunId(tenant, runId string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runs[tenant] == nil {
+		s.runs[tenant] = map[string]acquisitionRunWire{}
+	}
+	if _, known := s.runs[tenant][runId]; !known {
+		s.runs[tenant][runId] = acquisitionRunWire{RunId: runId}
+	}
+}

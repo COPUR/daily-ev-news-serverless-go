@@ -2343,3 +2343,112 @@ in Tenant A invisible in Tenant B.
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the
 manifest was regenerated **last**.
+
+## 2026-09-21 — The news agent's functional requirements, and the connector that reads a source
+
+The owner supplied the current Node.js platform's installation guide together
+with its architecture record — the DDD/hexagonal consolidation plan, the
+EDA/DDD roadmap and backlog, and the 48-collection domain data ownership
+catalogue — and asked for the functional requirements to be refactored and an
+EV news agent created from them.
+
+Two things came out of that. The first is a requirements register this package
+did not have: it holds architecture, NFRs and principles, and held no statement
+of what the product is supposed to *do*. The second is the first connector that
+reads a source, which is what turns Acquisition from a context that models
+reading into one that reads.
+
+The order matters. `AGENTS.md` forbids a direct model-provider integration
+"without an approved ADR **and product requirement**". The product requirement
+did not exist, so no amount of code could have been legitimate. Writing it is
+what makes the ADR writable.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AO-1 | A functional requirements document derived from the Node install guide | `NEWS_AGENT_FUNCTIONAL_REQUIREMENTS.md` refactors the operator guide into 21 requirements, each with the context that would own it and this package's honest status. It is explicit that the Node platform's version of every one of them already works, and that the Node architecture record says from its own side that this package supersedes nothing without a cutover ADR |
+| AO-2 | The `NEWS` family allocated in the register | Section 9 of `REQUIREMENTS_TRACEABILITY.md` holds NEWS-001..021. `tracecheck` resolves the family and counts 197 requirement identifiers where it counted 176 |
+| AO-3 | Three absences named rather than glossed | The Node catalogue's publishing, model gateway and event delivery contexts have **no owner in this package at all**. That is the factual answer to where the core functionality is, and it is in the document rather than in a conversation |
+| AO-4 | Two connector ports | `SourceFetcher` reads; `RawItemStore` keeps what was read. They are separate because a receipt and a body have different lifetimes and different trust: a receipt is immutable evidence, a body is untrusted input that is stored, hashed and never interpreted (P-13, NEWS-005) |
+| AO-5 | An RSS and Atom connector over the existing HTTPS client | `FeedFetcher` adds no network behaviour of its own: `internal/platform/httpclient` already gives HTTPS only, one exact host and path, no redirects, public unicast addresses, a bounded body and deadline, and an accepted media type. That is what makes it safe to point at a tenant-supplied URL. **Zero new dependencies**: `encoding/xml` parses the feed and `go.mod` stays empty |
+| AO-6 | An item's identity is the source's, never this platform's | A guid or an entry id, falling back to the link. An item offering none is dropped and counted rather than given a synthetic id, which would make it new on every read and defeat the run's own duplicate guard |
+| AO-7 | The transport's vocabulary stops at the port | `archcheck` caught the first draft importing `httpclient` into the application layer, which was correct: a use case that switched on a status code would make the next connector pretend to be a web client. The adapter now translates into `FetchReason` — unreachable, refused by the source, rate limited, unreadable, too large, timed out, refused locally — and the use case knows only whether a source could be read, whose refusal it was, and whether retrying is worth it |
+| AO-8 | Validation that creates nothing | `ValidateSource` is the operator guide's step 2 (NEWS-002): it runs the connector against the real endpoint, returns the items' titles, links and dates, and stores nothing. It returns no bodies — handing an operator's screen the untrusted bytes would make the preview the first thing to render them |
+| AO-9 | Collection that always ends its run | `Collect` starts a run through the ordinary use case, so a disabled policy and a moved subscription refuse exactly as they do for a hand-started run. A connector failure fails the run with the connector's reason, never the upstream's words. The body is stored before the receipt, because a body with no receipt is an orphan a sweep can find and a receipt with no body is evidence pointing at nothing |
+| AO-10 | The seam is nil by default | Both use cases refuse with `misconfigured` unless a composition root passed `WithConnector`. A deployable that does not read sources is built without one rather than with one it never calls — the same shape the two platform families already use |
+
+### Fixtures
+
+The connector is exercised against a real TLS server over the real client, not
+a stubbed transport: RSS and Atom read; the batch limit honoured and what it
+dropped reported; an item with no identifier of its own dropped; an undated
+item collected once with one warning; a document that is not a feed refused as
+unreadable; four upstream statuses translated into Acquisition's words with
+their retryability, and the check that no transport wording travels on the
+reason; every pre-send refusal classified as local; the promised user agent
+proven to be what the source actually sees.
+
+The store: a round trip; durability across a reopen; a tampered body refused on
+read; a caller's wrong hash refused on write; Tenant A, Tenant B and both
+unscoped alternatives.
+
+The use cases: validation that creates nothing and warns on an empty source;
+collection that stores every body and completes; a failed run carrying the
+connector's reason and not the transport's; a body that cannot be stored
+stopping the collection; both use cases refusing with no connector wired;
+both requiring the administration grant rather than the read grant; and Tenant
+A collecting from its own policy while Tenant B and a platform context cannot.
+
+Coverage for `internal/acquisition/application` moved from 65% to 86.4%.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The console cannot yet validate or collect | The two use cases exist and are tested; no route and no page calls them. That is the next change, and it is small |
+| — | A scrape connector (NEWS-003) | The domain's robots rules are complete and nothing fetches robots.txt. A scrape source cannot satisfy them today, which is the correct failure |
+| — | Rate limiting between reads (NEWS-004) | The policy records the pace; nothing schedules against it because no scheduler exists |
+| — | Normalization, the model, publishing (NEWS-006..009, NEWS-013) | Two are blocked by the pre-G0 credential boundary and two by the model-integration rule; the requirements document names the blocker and what would lift it for each |
+| — | An outbox | Unchanged: no context here declares an integration event lane. P-15 stays owed |
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**.
+
+## 2026-09-21 — The connector reaches the console, and a 500 that was a lie
+
+The connector's use cases existed and no page called them. This wires them,
+and running the result found a defect the tests had not.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AP-1 | Two routes on Acquisition's inbound adapter | `POST .../sources/validations` answers 200 because it creates nothing, and `POST .../acquisition-runs/collections` runs one collection. Neither has a BOM row; both are Proposed and both refuse unless a composition root wired a connector |
+| AP-2 | A validation screen that reads before anything is registered | The current platform's guide makes this step 2 of a first run, and the order is the point. The page renders the outcome on itself rather than on the refusal page: an operator came to find out whether a source can be read, so that answer is the content and not an interruption of it |
+| AP-3 | The preview shows sizes, never bodies | An item's title, link, date and body size. Rendering the bytes would make the preview the first thing in this platform to interpret input it does not trust (P-13), and a test asserts the body text is absent from the page |
+| AP-4 | Reading a source needs the administration grant | Not the read grant. A validation stores nothing and still makes this platform issue a request to a host an operator chose, which is an effect outside the platform. `op-reader` is refused, and a test proves the connector is never reached |
+| AP-5 | **A 500 that was a lie, found by running it** | Pointed at a real EV news feed, the page answered `500 internal_error` — "The route could not complete the request. Nothing was decided." Every word of that was wrong: the request was understood, the read was attempted, and the source refused us. `statusFor` simply had no case for a connector refusal and fell through to the internal-error default |
+| AP-6 | Six codes, one per reason | `source_refused` (502), `source_unreachable` (502), `source_rate_limited` (503), `source_unreadable` (422), `source_too_large` (413), `source_timed_out` (504). One per reason rather than one for all six, because each is a different thing for an operator to do: chase a credential, fix a URL, wait, or accept that the endpoint is a bulk export. A request this platform declined to make stays `invalid_request` at 400 — the caller's to fix, never the source's fault |
+| AP-7 | The closed-set test was closed over them | The existing test builds its set from the cases it exercises, so six new codes passed it without being covered. The cases are added and the designed list extended; without that the register was closed in name only |
+
+### What the tests can and cannot reach, written down
+
+The console tests deliberately do not reach a served feed, and the reason is in
+a comment at the head of the file because it looks like a gap. Two guards make
+it impossible and both are right: `domain.ParseEndpoint` refuses an endpoint
+naming an IP address or localhost, so a policy can never point at an httptest
+server, and `httpclient.WithLoopbackForTests` accepts its relaxation only for a
+loopback host, so a test server can never wear a public name. Reaching a served
+feed through the console would mean relaxing one of them, which is weakening a
+control to make a test pass.
+
+The real fetch is therefore proven where it belongs: the connector's own tests
+serve RSS and Atom over a real TLS server and read them through the real
+client. The console's tests prove the wiring, using a host that cannot resolve
+— which exercises the page, the route, the use case, the connector and the
+failure path end to end without asking anything to pretend.
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**. The console was also run and driven in a browser; the
+502 above is that run's finding.

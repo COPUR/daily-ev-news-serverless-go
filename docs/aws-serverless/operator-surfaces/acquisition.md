@@ -265,6 +265,24 @@ Divergences reported, not resolved:
    `sources.runs.list` (G-02), `platform.sources.list` and
    `platform.sources.change` have no use case and therefore no route.
 
+### 5.4 The connector routes
+
+Added 2026-09-21 with the first connector that reads a source. Neither has a
+BOM row: in the target a collection is FN-WRK-03's work as a system principal
+on a schedule, and the API catalogue names no operation for validation. They
+are Proposed, and both answer only where a composition root wired a connector —
+every deployable's default is none, so mounting the handler without one yields
+two routes that refuse.
+
+| Operation | Method and path | Use case | Grant | Success | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `sources.validate` (Proposed name; NEWS-002) | `POST /v1/tenants/{tenantId}/sources/validations` | `ValidateSource` | `sources:admin` | `200` | Reads the endpoint the body names and **creates nothing**, which is why it answers 200 and not 201. The response carries each item's source-minted identifier, title, link, date and body **size** — never the body, because a preview that rendered untrusted bytes would be the first thing in this platform to interpret them (P-13) |
+| `runs.collect` (Proposed name) | `POST /v1/tenants/{tenantId}/acquisition-runs/collections` | `Collect` | `sources:admin` | `200` | Starts a run through the ordinary use case, so a disabled policy and a stale subscription refuse exactly as they do for a hand-started run. Stores each body before recording its receipt, and always ends the run |
+
+Reading a source needs `sources:admin` and not `sources:read`: it makes this
+platform issue a request to a host an operator chose, which has an effect
+outside the platform even when it stores nothing.
+
 ## 6. Refusal set
 
 Closed, in `internal/acquisition/adapters/inbound/problem.go`: the body is
@@ -327,6 +345,33 @@ suspended tenant, a scope mismatch and a missing grant are one `403`
 comparing errors"). The console cannot build "you lack `sources:admin`"
 from it; capability-shaped UI comes from the membership projection the
 session holds, and the 403 stays flat.
+
+### 6.1 Connector outcomes
+
+Added with the connector routes. A source this platform tried and could not use
+is never an internal error: the request was understood, the read was attempted,
+and the outcome is the answer. `statusFor` checks the connector's reason before
+the generic codes so that a read which was made is never reported as one that
+was not.
+
+One code per reason, because each is a different thing for an operator to do.
+The reasons are Acquisition's own vocabulary (`application.FetchReason`), not
+the transport's — the adapter translates, so a use case never learns that a web
+client was involved and the next connector need not pretend to be one.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `source_refused` | 502 | The source answered and refused this platform. Recorded, never worked around (SEC-EPDK-001) |
+| `source_unreachable` | 502 | Did not resolve, did not answer, or could not be trusted |
+| `source_rate_limited` | 503 | The source asked for a slower pace |
+| `source_unreadable` | 422 | The answer is not readable as the method promised |
+| `source_too_large` | 413 | More than this connector reads in one pass |
+| `source_timed_out` | 504 | No answer within the connector's budget |
+
+A request this platform declined to make — a plaintext endpoint, an endpoint
+carrying a query, a method the connector does not implement, a blank user agent
+— is `invalid_request` at 400: the caller's to fix, and never the source's
+fault.
 
 ## 7. Screens
 
@@ -467,6 +512,28 @@ A code with no copy shows the generic line, so a new code is never hidden.
 - Empty: "No source policies in this tenant and no runs this session.
   Nothing is collected because a policy exists; register or subscribe,
   enable, then start a run from the policy."
+
+### 7.9 `acquire.sources.validate`: validate before registering — exists
+
+`test/localconsole/stage_acquisition.go` and `stage_acquisition_validate.go`.
+The current platform's operator guide makes this step 2 of a first run, and the
+order is the point: a source is proved readable before it can be registered.
+
+- **Reads**: nothing stored. The form carries an endpoint, the closed method
+  list, and a pre-filled honest user agent naming this platform and where to
+  complain (P-31). The page says that only `feed` is implemented and why a
+  scrape is not.
+- **Verb**: Validate source. It posts to the route above and renders the answer
+  **on this page** rather than on the refusal page, because here the outcome —
+  readable or refused — is what the operator came for.
+- **Readable**: a table of each item's source-minted identifier, title, link,
+  date and body size, with a line saying the bodies are deliberately not shown.
+- **Empty**: the source answered and no item carried a usable identifier, which
+  would register a source that collects nothing.
+- **Refused**: the code, the route's fixed message, and the stage's copy for
+  that code. `source_refused` tells the operator to check for a credential or a
+  block; `source_unreadable` tells them the URL may be the page that links to
+  the feed rather than the feed.
 
 ### 7.8 Tenancy on every screen
 
