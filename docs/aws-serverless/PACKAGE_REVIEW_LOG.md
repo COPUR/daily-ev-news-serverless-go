@@ -2452,3 +2452,30 @@ failure path end to end without asking anything to pretend.
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**. The console was also run and driven in a browser; the
 502 above is that run's finding.
+
+## 2026-09-22 — A skill that restated a standard it no longer matched
+
+A containment audit of the repository's stale branches found one line of real
+drift rather than unlanded work. The branch that raised it is recorded here so
+the finding survives the branch.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AQ-1 | Fourteen non-`main` branches were checked for content `main` lacks | Each branch was trial-merged against `main` with `git merge-tree --write-tree`, and every file it touched since its merge base was then compared blob-by-blob against `main`. Twelve carried nothing `main` lacks: their distinctive files are byte-identical and the rest are shared churn files `main` has moved past |
+| AQ-2 | Four branches appeared to hold files `main` does not have | All four were renames `main` landed elsewhere — `cpointelligence/adapters/outbound/epdk/` moved up one directory, `content/adapters/inbound/principals_test.go` became `platform/httpauth/principal_test.go`, and WP-0.0's `archcheck/check.go`, `sharedkernel/principal.go` and `repocheck/checks.go` were each split. `main` is the richer side in every case: ten archcheck rules against three, and a `tenanttest` pairing with an epoch fence and a negative set the original fixtures never had |
+| AQ-3 | **One line of drift, in a skill rather than in code** | `claude/` was admitted as a branch prefix in `DEVELOPMENT_PLAN.md` section 3.1 and in `tools/repocheck` (`module.go`'s `branchRe`), but `.claude/skills/ev-change-governance/SKILL.md` still listed the prefix set without it. The skill restated a standard the standard had already changed — the failure mode the working rules name when they say a rule changes in the document first and the skill second |
+| AQ-4 | The skill follows the document, and says why the prefix exists | The list now matches `branchRe` term for term and in its order, and adds that `codex/` and `claude/` are the coding-agent prefixes and that neither carries authority of its own. No document changed: `DEVELOPMENT_PLAN.md` was already correct and remains the source of truth |
+
+### Why this was not caught by a check
+
+Nothing compares a skill's restatement of a rule against the rule. The skills
+point at the authoritative documents rather than restating them precisely so
+this cannot happen, and this line was a restatement. A check that parsed
+`branchRe` and asserted the skill's list matches it would close this one
+instance; whether the repeated-failure rule is triggered by a single instance
+is the architecture owner's call, and no such check is added here.
+
+### Verification performed
+
+`python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
+**last**. No Go source changed, so no gate that reads Go source is implicated.
