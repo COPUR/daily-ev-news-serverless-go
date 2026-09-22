@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ElementTree
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 
 
@@ -350,41 +351,123 @@ def validate_manifest(files: list[Path], errors: list[str]) -> None:
             errors.append(f"manifest digest mismatch: {name}")
 
 
-# Compiled formats by their leading bytes. This is not every format a Go build
-# emits: a `GOOS=windows` build is a PE, identified by a signature the DOS stub
-# points at rather than by a prefix, so it falls to the NUL-byte test below. It
-# is refused there, but reported as "not text" rather than named.
+# What this repository will accept as committed content is defined in
+# `tools/config/committed-content.json`, which `tools/repocheck` reads as well.
 #
-# The manifest pinned compiled binaries once (C-07), and the integrity check
-# then guaranteed their presence rather than refusing them, so this names the
-# formats precisely.
-EXECUTABLE_MAGIC = (
-    b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit, little-endian
-    b"\xce\xfa\xed\xfe",  # Mach-O 32-bit, little-endian
-    b"\xfe\xed\xfa\xcf",  # Mach-O 64-bit, big-endian
-    b"\xfe\xed\xfa\xce",  # Mach-O 32-bit, big-endian
-    b"\xca\xfe\xba\xbe",  # Mach-O universal binary
-    b"\x7fELF",             # ELF
-    b"\x00asm",             # WebAssembly
-    b"!<arch>",              # ar archive
-)
+# It lives there rather than here because that tool applies the same byte test
+# in Go and the two cannot call each other: the artifact-integrity workflow
+# installs no Go toolchain — its steps are `actions/checkout`, `python3` and
+# `sh`, with no `setup-go` — so this gate cannot shell out to `repocheck`, and
+# `repocheck` must run with no Python assumption. N-47 named the two ways out of
+# that, one calling the other or a third artefact both read, and this is the
+# third artefact. Neither holds these bytes privately any more, so the two
+# cannot disagree about what a compiled executable is, which formats count, or
+# what the exception list allows.
+#
+# One difference remains and is deliberate rather than drift: this walk also
+# skips `.claude/worktrees/` and `settings.local.json`, which `repocheck` scans.
+# The two answer different questions — what the integrity manifest may pin, and
+# what the working tree may hold — and a per-machine file is legitimately
+# outside the first and inside the second.
+CONTENT_POLICY = ROOT / "tools/config/committed-content.json"
 
 
-# Files allowed to hold something other than text, each with the reason a
-# reviewer needs beside it.
-#
-# It is empty, and that is the point: every tracked file here is valid UTF-8
-# with no NUL byte, diagrams included, because they are SVG. An entry is a
-# change to this script that a reviewer sees, which is the right friction — a
-# binary file in this repository is a design question rather than a setting.
-# `tools/repocheck` carries the same list under the same argument, as
-# `textExceptions`; the two are separate implementations (N-47).
-#
-# A compiled executable is never exempt, whatever is listed here: the check
-# below refuses it before consulting this. An entry admits content review
-# cannot read; it does not admit a build output, which belongs in `build/` or
-# nowhere.
-CONTENT_EXCEPTIONS: frozenset[str] = frozenset()
+class ContentPolicy(NamedTuple):
+    """The bytes both gates refuse, and the paths both gates excuse."""
+
+    magic: tuple[bytes, ...]
+    dos_signature: bytes
+    lfanew_offset: int
+    lfanew_length: int
+    pe_signature: bytes
+    exceptions: frozenset[str]
+
+
+def load_content_policy(path: Path) -> ContentPolicy:
+    """Read the shared definition, or raise.
+
+    Every failure raises rather than falling back. The built-in copy a fallback
+    would use is exactly the private second definition this file exists to
+    remove, and a gate that quietly narrows itself when its rules go missing is
+    worse than one that stops.
+    """
+
+    try:
+        source = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"cannot read {path.name}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"cannot parse {path.name}: {exc}") from exc
+    if source.get("schemaVersion") != 1:
+        raise ValueError(f"{path.name}: schemaVersion {source.get('schemaVersion')!r} is not one this script reads")
+
+    def decode(value: object, field: str) -> bytes:
+        if not isinstance(value, str):
+            raise ValueError(f"{path.name}: {field} is not a hex string")
+        try:
+            return bytes.fromhex(value)
+        except ValueError as exc:
+            raise ValueError(f"{path.name}: {field} is not hex: {exc}") from exc
+
+    magic: list[bytes] = []
+    for entry in source.get("executableMagic", ()):
+        decoded = decode(entry.get("hex"), f"executableMagic {entry.get('hex')!r}")
+        # Shorter than four bytes and it starts matching prose, which is how a
+        # rule becomes one reviewers learn to skip.
+        if len(decoded) < 4:
+            raise ValueError(f"{path.name}: executableMagic {entry.get('hex')!r} is shorter than four bytes")
+        magic.append(decoded)
+    if not magic:
+        raise ValueError(f"{path.name}: executableMagic is empty, which would refuse nothing")
+
+    pe = source.get("portableExecutable") or {}
+    dos = decode(pe.get("dosSignatureHex"), "portableExecutable.dosSignatureHex")
+    signature = decode(pe.get("signatureHex"), "portableExecutable.signatureHex")
+    offset, length = pe.get("lfanewOffset"), pe.get("lfanewLength")
+    if not dos or not signature:
+        raise ValueError(f"{path.name}: the PE signatures must not be empty")
+    # Four bytes is what a little-endian uint32 e_lfanew occupies, and reading
+    # any other width would mean a different field.
+    if not isinstance(offset, int) or not isinstance(length, int) or offset < len(dos) or length != 4:
+        raise ValueError(f"{path.name}: portableExecutable offset {offset!r}/length {length!r} cannot describe e_lfanew")
+
+    exceptions: set[str] = set()
+    for entry in source.get("exceptions", ()):
+        # A path with no reason is an allowlist entry nobody has to justify,
+        # which is the failure mode an allowlist has.
+        if not entry.get("path") or not entry.get("reason"):
+            raise ValueError(f"{path.name}: every exception needs a path and a reason")
+        exceptions.add(entry["path"])
+
+    return ContentPolicy(
+        magic=tuple(magic),
+        dos_signature=dos,
+        lfanew_offset=offset,
+        lfanew_length=length,
+        pe_signature=signature,
+        exceptions=frozenset(exceptions),
+    )
+
+
+def looks_executable(content: bytes, policy: ContentPolicy) -> bool:
+    """Report whether these bytes are a format a Go build can produce.
+
+    A Windows PE is confirmed by following the DOS header's e_lfanew to the
+    signature it names, never by the leading bytes alone: "MZ" is the ISO 3166
+    code for Mozambique and the opening of one base64 blob in 4096, and a rule
+    that refuses ordinary text is one that gets disabled. `tools/repocheck` has
+    followed the offset since N-48 and this did not, which is why a PE was
+    reported here as merely "not text"; both now read the same offsets from the
+    shared policy.
+    """
+
+    if content.startswith(policy.magic):
+        return True
+    end = policy.lfanew_offset + policy.lfanew_length
+    if len(content) < end or not content.startswith(policy.dos_signature):
+        return False
+    offset = int.from_bytes(content[policy.lfanew_offset:end], "little")
+    return content[offset:offset + len(policy.pe_signature)] == policy.pe_signature
 
 
 def validate_committed_content(files: list[Path], errors: list[str]) -> None:
@@ -401,34 +484,30 @@ def validate_committed_content(files: list[Path], errors: list[str]) -> None:
     architecture without re-pinning, so the check rejected those two and failed;
     that is the tree C-07 describes.
 
-    `repocheck` applies the same byte test in Go, and this duplicates it rather
-    than calling it, because the artifact-integrity workflow installs no Go
-    toolchain — its steps are `actions/checkout`, `python3` and `sh`, with no
-    `setup-go`. Two implementations of one rule is a cost; a gate that cannot
-    run in its own job is worse.
-
-    The same test is not the same rule, and what differs is recorded rather than
-    left to be found. Both now exempt what git would refuse to commit and both
-    carry a reviewed, empty exception list (N-49 closed that gap). What remains:
-    this walk also skips `.claude/worktrees/` and `settings.local.json`, which
-    `.gitignore` does not name, so a non-text file there is clean here and
-    refused by `repocheck`; and the two lists are separate objects that can
-    drift apart (N-47). The byte test itself is repocheck's: a NUL byte, which
-    no text format here contains and every executable format does, and valid
-    UTF-8.
+    `repocheck` applies the same byte test in Go, and the two cannot call each
+    other, so what they test is loaded from one file both read rather than
+    written twice (N-47). See `CONTENT_POLICY` above for why that file exists
+    and for the one difference between the two gates that is deliberate. The
+    byte test itself is repocheck's: a NUL byte, which no text format here
+    contains and every executable format does, and valid UTF-8.
     """
+    try:
+        policy = load_content_policy(CONTENT_POLICY)
+    except ValueError as exc:
+        errors.append(f"committed-content policy: {exc}")
+        return
     for path in files:
         try:
             content = path.read_bytes()
         except OSError as exc:
             errors.append(f"unreadable file: {relative(path)}: {exc}")
             continue
-        if content.startswith(EXECUTABLE_MAGIC):
+        if looks_executable(content, policy):
             errors.append(
                 f"compiled executable, which the manifest must never pin: {relative(path)}"
             )
             continue
-        if relative(path) in CONTENT_EXCEPTIONS:
+        if relative(path) in policy.exceptions:
             continue
         if b"\x00" in content:
             errors.append(f"not text, so the manifest must not pin it: {relative(path)}")
@@ -465,10 +544,10 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
         len(renders),
         len(proposal_sources),
     )
-    if counts != (67, 17, 1, 10, 10, 28):
+    if counts != (77, 18, 1, 10, 10, 28):
         errors.append(
             "AWS package provenance count mismatch: expected "
-            "67 total / 17 top-level docs / 1 frozen catalogue / 10 frozen "
+            "77 total / 18 top-level docs / 1 frozen catalogue / 10 frozen "
             "PlantUML / 10 frozen SVG / 28 proposals, got "
             f"{counts[0]} / {counts[1]} / {counts[2]} / {counts[3]} / "
             f"{counts[4]} / {counts[5]}"
@@ -485,6 +564,7 @@ def validate_source_provenance(decoded: dict[Path, str], errors: list[str]) -> N
         "ten rendered SVG",
         "package to 59 files",
         "twenty-eight source-only Pool use-case PlantUML",
+        "package to 76 files",
     ):
         if marker not in provenance:
             errors.append(f"source provenance count marker missing: {marker}")
@@ -611,6 +691,125 @@ def validate_markdown_ordered_lists(decoded: dict[Path, str], errors: list[str])
             if blank and not line.startswith((" ", "\t")):
                 seen.clear()
             blank = False
+
+
+# The span length above which a repeat inside one paragraph is a merge artifact
+# rather than a writer repeating themselves. Written down, with its argument, in
+# PACKAGE_REVIEW_LOG.md before this check existed and before it had been run over
+# the repository (P-04). It sits between two measured shapes: the garbling in
+# `65bdec3:README.md` repeats about 235 characters, and the one legitimate prose
+# refrain in the package is a single sentence, where sentences here run 100-180.
+#
+# It does not move because a run came back red. A number revised upward to make
+# an invalid artifact pass is the thing writing it down first exists to prevent.
+PROSE_REPEAT_LIMIT = 200
+
+# A paragraph is prose only if it is none of these. The exclusions are
+# structural rather than tuning knobs, and they are what keeps the legitimate
+# repeats out: a long first cell repeated across table rows, and two list items
+# citing the same source document. Numbered lists are checked structurally by
+# validate_markdown_ordered_lists, so excluding list items loses no coverage of
+# any instance that is known.
+NON_PROSE_RE = re.compile(r"^\s*(#{1,6}\s|\||>|[-*+]\s|\d+[.)]\s|\[[^\]]+\]:)")
+
+
+def prose_paragraphs(text: str) -> list[tuple[int, str]]:
+    """Split Markdown into body paragraphs, each with the line it starts on.
+
+    Fenced blocks are dropped whole: a command shown twice in a code sample is
+    a sample, not a garbling. A paragraph containing any non-prose line is
+    dropped entirely rather than partially, because a table or list whose rows
+    happen to be separated by a blank line is still a table or a list.
+    """
+
+    paragraphs: list[tuple[int, str]] = []
+    current: list[str] = []
+    start = 0
+    prose = True
+    fence: str | None = None
+
+    def flush() -> None:
+        nonlocal current, prose
+        if current and prose:
+            paragraphs.append((start, " ".join(" ".join(current).split())))
+        current = []
+        prose = True
+
+    for number, line in enumerate(text.splitlines(), start=1):
+        opener = FENCE_RE.match(line)
+        if fence is not None:
+            if opener and opener.group(1).startswith(fence):
+                fence = None
+            continue
+        if opener:
+            flush()
+            fence = opener.group(1)
+            continue
+        if not line.strip():
+            flush()
+            continue
+        if not current:
+            start = number
+        current.append(line)
+        if NON_PROSE_RE.match(line):
+            prose = False
+    flush()
+    return paragraphs
+
+
+def repeated_span(paragraph: str, limit: int) -> str | None:
+    """Return a span of `limit` characters that occurs twice, or None.
+
+    Every window of exactly `limit` characters is kept by its own text rather
+    than by a hash of it. Hashing would be cheaper, but two different windows
+    that collide would make the first one hide a genuine repeat of the second,
+    and `hash` is seeded per process, so which repeat a run reports would depend
+    on the run. A gate that reports different findings on the same input is not
+    one a reviewer can act on. Finding one such window is enough — a longer
+    repeat contains one.
+    """
+
+    if len(paragraph) < limit * 2:
+        return None
+    seen: set[str] = set()
+    for index in range(len(paragraph) - limit + 1):
+        window = paragraph[index:index + limit]
+        if window in seen:
+            return window
+        seen.add(window)
+    return None
+
+
+def validate_markdown_prose_repeats(decoded: dict[Path, str], errors: list[str]) -> None:
+    """Refuse a body paragraph that repeats a long span of itself.
+
+    A merge that keeps a fragment of each side leaves one paragraph carrying a
+    re-wrapped, truncated copy of text already in it. `65bdec3` did exactly that
+    to `README.md` and nothing noticed for eighteen days: a line-level scan
+    found nothing because the copies wrap differently, a sentence-level scan
+    found nothing because the first copy is cut mid-clause, and the repeated
+    span carries one sentence ending and one sentence opening with no whole
+    sentence between them, so counting sentences would have missed it too.
+
+    What survives all three is the span itself, compared after whitespace is
+    normalised. See PROSE_REPEAT_LIMIT for the threshold and where its argument
+    is recorded.
+
+    The check compares a paragraph against itself, so a span duplicated across
+    two paragraphs is outside it (N-52 records that limit). The observed defect
+    is within one paragraph, because the merge left no blank line in it.
+    """
+
+    for path, text in decoded.items():
+        if path.suffix.lower() != ".md":
+            continue
+        for line, paragraph in prose_paragraphs(text):
+            span = repeated_span(paragraph, PROSE_REPEAT_LIMIT)
+            if span is not None:
+                errors.append(
+                    f"paragraph repeats {PROSE_REPEAT_LIMIT} characters of itself in "
+                    f"{relative(path)}: line {line}: {span[:60]}..."
+                )
 
 
 def validate_diagrams(decoded: dict[Path, str], errors: list[str]) -> None:
@@ -1218,6 +1417,7 @@ def main() -> int:
     decoded = validate_text_hygiene(files, errors)
     validate_markdown_links(decoded, errors)
     validate_markdown_ordered_lists(decoded, errors)
+    validate_markdown_prose_repeats(decoded, errors)
     validate_diagrams(decoded, errors)
     validate_proposed_use_case_diagrams(decoded, errors)
     validate_source_provenance(decoded, errors)

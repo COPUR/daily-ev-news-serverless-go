@@ -33,6 +33,10 @@ type SourcePolicyRepository interface {
 // be called with the wrong one.
 type PlatformSourceRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.PlatformSourceDefinitionId) (*domain.PlatformSourceDefinition, error)
+	// List is the platform catalogue, one bounded page at a time. The scope
+	// is the platform scope, passed explicitly: a caller that has a tenant
+	// scope in hand still says which scope it is reading.
+	List(ctx context.Context, scope sk.DataScope, page PageRequest) (DefinitionPage, error)
 }
 
 // AcquisitionRunRepository is the authority for runs and their receipts.
@@ -53,6 +57,29 @@ type PageRequest struct {
 type PolicyPage struct {
 	Items      []PolicySummary
 	NextCursor string
+}
+
+// DefinitionPage is one page of the platform catalogue.
+type DefinitionPage struct {
+	Items      []DefinitionSummary
+	NextCursor string
+}
+
+// DefinitionSummary is the catalogue projection of one platform definition.
+//
+// Unlike a policy summary it carries the endpoint: a definition is the
+// platform's published offer, and a tenant deciding whether to subscribe is
+// entitled to know which host it would be reading. It still omits the user
+// agent and the robots decision, which are the platform's promises to the
+// source and not the tenant's to see.
+type DefinitionSummary struct {
+	Id         string
+	Key        string
+	Method     string
+	Endpoint   string
+	SourceType string
+	Enabled    bool
+	Version    uint64
 }
 
 // PolicySummary is the read projection this context exposes.

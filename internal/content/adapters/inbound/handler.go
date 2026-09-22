@@ -15,31 +15,12 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
 // DefaultMaxBodyBytes bounds a request before anything is decoded.
 const DefaultMaxBodyBytes int64 = 512 << 10
-
-// PrincipalSource yields the verified principal for a request.
-//
-// The implementation reads what the token verifier or the API Gateway authorizer
-// established — never a header the client could have written. An implementation
-// that trusts a request header is the confused-deputy hole this interface exists
-// to keep out of the handler.
-type PrincipalSource interface {
-	Principal(r *http.Request) (sk.Principal, error)
-}
-
-// AdmissionSource is the port to Tenant Management.
-//
-// requestedTenant says which admission question to ask; the returned decision is
-// the answer, and the answer is the only source of tenant identity. A decision
-// for a tenant the caller did not request is still checked, because the handler
-// re-asserts the path value against the admitted context afterwards.
-type AdmissionSource interface {
-	Admit(r *http.Request, principal sk.Principal, requestedTenant string) (sk.AdmissionDecision, error)
-}
 
 // Handler serves the editorial API.
 type Handler struct {
@@ -111,22 +92,13 @@ func (h *Handler) Routes() *http.ServeMux {
 // contextFor derives the verified tenant context for one request. Every failure
 // is the same refusal to the caller: whether a principal was unverified, a
 // membership was revoked or a tenant was suspended is not the client's business.
+// The derivation and the collapse live in httpauth, so every context's adapter
+// refuses identically and the property is proven once.
 func (h *Handler) contextFor(w http.ResponseWriter, r *http.Request) (sk.TenantContext, string, bool) {
 	assertedTenant := r.PathValue("tenantId")
-
-	principal, err := h.principals.Principal(r)
-	if err != nil {
-		h.refuse(w, r, http.StatusUnauthorized, "unauthenticated", "the request carries no verified principal", err)
-		return sk.TenantContext{}, "", false
-	}
-	decision, err := h.admission.Admit(r, principal, assertedTenant)
-	if err != nil {
-		h.refuse(w, r, http.StatusForbidden, "not_admitted", "the principal is not admitted to this tenant", err)
-		return sk.TenantContext{}, "", false
-	}
-	tctx, err := sk.NewTenantContext(principal, decision, h.clock.Now(), h.maxStaleness)
-	if err != nil {
-		h.refuse(w, r, http.StatusForbidden, "not_admitted", "the principal is not admitted to this tenant", err)
+	tctx, refusal := httpauth.TenantContextFor(r, h.principals, h.admission, h.clock, h.maxStaleness, assertedTenant)
+	if refusal != nil {
+		h.refuse(w, r, refusal.Status, refusal.Code, refusal.Message, refusal)
 		return sk.TenantContext{}, "", false
 	}
 	return tctx, assertedTenant, true

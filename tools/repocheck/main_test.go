@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,7 +199,7 @@ func TestCompiledBinariesAreRefused(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "archcheck"), magic, 0o755); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			found, err := FindCompiledBinaries(root)
+			found, err := FindCompiledBinaries(root, realPolicy(t))
 			if err != nil {
 				t.Fatalf("check: %v", err)
 			}
@@ -248,7 +249,7 @@ func TestCompiledBinaryRuleLeavesContentAlone(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	found, err := FindCompiledBinaries(root)
+	found, err := FindCompiledBinaries(root, realPolicy(t))
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -272,7 +273,7 @@ func TestCompiledBinaryRuleReadsCommittedDirectories(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 	}
-	found, err := FindCompiledBinaries(root)
+	found, err := FindCompiledBinaries(root, realPolicy(t))
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -291,7 +292,7 @@ func TestCompiledBinaryRuleSkipsGitInternals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".git", "objects", "blob"), []byte{0x7f, 'E', 'L', 'F', 0x02}, 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	found, err := FindCompiledBinaries(root)
+	found, err := FindCompiledBinaries(root, realPolicy(t))
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -327,7 +328,7 @@ func TestCompiledBinaryRuleExemptsWhatGitIgnores(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "committable"), elf, 0o755); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	found, err := CheckNoCompiledBinaries(root)
+	found, err := CheckNoCompiledBinaries(root, realPolicy(t))
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -358,7 +359,7 @@ func TestCompiledBinaryRuleSurvivesAwkwardFiles(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 	}
-	found, err := FindCompiledBinaries(root)
+	found, err := FindCompiledBinaries(root, realPolicy(t))
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -384,7 +385,7 @@ func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "helper.sh"), smuggler, 0o755); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		found, err := FindNonTextFiles(root, nil)
+		found, err := FindNonTextFiles(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -404,7 +405,7 @@ func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
 				t.Fatalf("write %s: %v", name, err)
 			}
 		}
-		found, err := FindNonTextFiles(root, nil)
+		found, err := FindNonTextFiles(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -431,7 +432,7 @@ func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
 				t.Fatalf("write %s: %v", name, err)
 			}
 		}
-		found, err := FindNonTextFiles(root, nil)
+		found, err := FindNonTextFiles(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -445,14 +446,14 @@ func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "archcheck"), elf, 0o755); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		nonText, err := FindNonTextFiles(root, nil)
+		nonText, err := FindNonTextFiles(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
 		if len(nonText) != 0 {
 			t.Fatalf("a build output should be reported by compiled-binary alone, got %v", nonText)
 		}
-		binaries, err := FindCompiledBinaries(root)
+		binaries, err := FindCompiledBinaries(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -469,7 +470,7 @@ func TestAnExecutableBehindATextHeaderIsRefused(t *testing.T) {
 				t.Fatalf("write: %v", err)
 			}
 		}
-		found, err := FindNonTextFiles(root, map[string]bool{"allowed.bin": true})
+		found, err := FindNonTextFiles(root, policyExcepting(t, "allowed.bin"))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -504,7 +505,7 @@ func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "tool.exe"), goStylePE(), 0o755); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		found, err := FindCompiledBinaries(root)
+		found, err := FindCompiledBinaries(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -518,7 +519,7 @@ func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "tool.exe"), goStylePE(), 0o755); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		found, err := FindNonTextFiles(root, nil)
+		found, err := FindNonTextFiles(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -535,7 +536,7 @@ func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "truncated"), b, 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		found, err := FindCompiledBinaries(root)
+		found, err := FindCompiledBinaries(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -555,14 +556,14 @@ func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "crafted"), b, 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		found, err := FindCompiledBinaries(root)
+		found, err := FindCompiledBinaries(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
 		if len(found) != 0 {
 			t.Fatalf("a crafted offset was treated as a PE, got %v", found)
 		}
-		if isPE(b) {
+		if isPE(b, realPolicy(t)) {
 			t.Fatal("isPE confirmed a signature it never read")
 		}
 	})
@@ -573,7 +574,7 @@ func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "notes.md"), body, 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		found, err := FindCompiledBinaries(root)
+		found, err := FindCompiledBinaries(root, realPolicy(t))
 		if err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -581,4 +582,192 @@ func TestTheCompiledBinaryRuleConfirmsAGoEmittedPE(t *testing.T) {
 			t.Fatalf("prose was refused, got %v", found)
 		}
 	})
+}
+
+// realPolicy loads the definition both this tool and scripts/verify_artifacts.py
+// read. Tests use the committed file rather than a fixture on purpose: a policy
+// this tool cannot load is a failure of the suite, not of one case, and a
+// fixture would let the real one rot unnoticed.
+func realPolicy(t *testing.T) contentPolicy {
+	t.Helper()
+	policy, err := loadContentPolicy(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("loading the committed-content policy: %v", err)
+	}
+	return policy
+}
+
+// policyFromFile loads a policy whose exception list is the given JSON entries,
+// through the real loader, so a loader that dropped the list would be caught.
+func policyFromFile(t *testing.T, entries ...string) contentPolicy {
+	t.Helper()
+	source, err := os.ReadFile(filepath.Join("..", "config", "committed-content.json"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(source, &raw); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	raw["exceptions"] = json.RawMessage("[" + strings.Join(entries, ",") + "]")
+	rewritten, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "tools", "config")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "committed-content.json"), rewritten, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	policy, err := loadContentPolicy(root)
+	if err != nil {
+		t.Fatalf("loading a policy with exceptions: %v", err)
+	}
+	return policy
+}
+
+// policyExcepting is the shared policy with one path allowed to hold something
+// other than text, which is what an entry in the JSON's exceptions list does.
+func policyExcepting(t *testing.T, paths ...string) contentPolicy {
+	t.Helper()
+	policy := realPolicy(t)
+	policy.Exceptions = map[string]bool{}
+	for _, path := range paths {
+		policy.Exceptions[path] = true
+	}
+	return policy
+}
+
+// TestTheContentPolicyIsSharedRatherThanCopied is what closes N-47. The Go and
+// Python gates cannot call each other — the artifact-integrity workflow
+// installs no Go toolchain — so the only thing that keeps them from drifting is
+// that neither holds these bytes privately.
+func TestTheContentPolicyIsSharedRatherThanCopied(t *testing.T) {
+	policy := realPolicy(t)
+	if len(policy.Magic) == 0 {
+		t.Fatal("the policy names no executable formats")
+	}
+	for _, magic := range policy.Magic {
+		// Four bytes is the floor. Most of these begin with a byte no UTF-8
+		// text can start with, but `!<arch>` does not, so length rather than
+		// the leading byte is what keeps prose from matching.
+		if len(magic) < 4 {
+			t.Fatalf("magic %x is shorter than four bytes, so it can collide with prose", magic)
+		}
+	}
+	if policy.LfanewOffset <= 0 || policy.LfanewLength <= 0 {
+		t.Fatalf("the PE parameters are unusable: offset %d, length %d", policy.LfanewOffset, policy.LfanewLength)
+	}
+	if len(policy.DOSSignature) == 0 || len(policy.PESignature) == 0 {
+		t.Fatal("the PE signatures are empty")
+	}
+}
+
+// TestAnUnreadablePolicyIsLoudRatherThanPermissive keeps the shared file from
+// becoming optional. Falling back to a built-in copy is exactly the private
+// second definition this change removes, and a gate that quietly narrows itself
+// when its rules go missing is worse than one that stops.
+func TestAnUnreadablePolicyIsLoudRatherThanPermissive(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		if _, err := loadContentPolicy(t.TempDir()); err == nil {
+			t.Fatal("a missing policy was accepted")
+		}
+	})
+	for name, body := range map[string]string{
+		"not json":                          "{",
+		"no formats":                        `{"schemaVersion":1,"executableMagic":[],"portableExecutable":{"dosSignatureHex":"4d5a","lfanewOffset":60,"lfanewLength":4,"signatureHex":"50450000"},"exceptions":[]}`,
+		"magic short enough to match prose": `{"schemaVersion":1,"executableMagic":[{"hex":"7f45"}],"portableExecutable":{"dosSignatureHex":"4d5a","lfanewOffset":60,"lfanewLength":4,"signatureHex":"50450000"},"exceptions":[]}`,
+		"odd hex":                           `{"schemaVersion":1,"executableMagic":[{"hex":"7f454c4"}],"portableExecutable":{"dosSignatureHex":"4d5a","lfanewOffset":60,"lfanewLength":4,"signatureHex":"50450000"},"exceptions":[]}`,
+		"unknown version":                   `{"schemaVersion":99,"executableMagic":[{"hex":"7f454c46"}],"portableExecutable":{"dosSignatureHex":"4d5a","lfanewOffset":60,"lfanewLength":4,"signatureHex":"50450000"},"exceptions":[]}`,
+		"exception without a reason":        `{"schemaVersion":1,"executableMagic":[{"hex":"7f454c46"}],"portableExecutable":{"dosSignatureHex":"4d5a","lfanewOffset":60,"lfanewLength":4,"signatureHex":"50450000"},"exceptions":[{"path":"a.bin"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "tools", "config")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "committed-content.json"), []byte(body), 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if _, err := loadContentPolicy(root); err == nil {
+				t.Fatalf("%s was accepted", name)
+			}
+		})
+	}
+}
+
+// TestTheSharedPolicyDrivesTheRule proves the file is read rather than
+// decorative: a format removed from it stops being refused, and one added to it
+// starts being refused, with no code change either way.
+func TestTheSharedPolicyDrivesTheRule(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "thing"), []byte("\x7fELF\x02\x01\x01\x00"), 0o755); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	empty := contentPolicy{LfanewOffset: 60, LfanewLength: 4, DOSSignature: []byte("MZ"), PESignature: []byte{'P', 'E', 0, 0}}
+	found, err := FindCompiledBinaries(root, empty)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("a policy naming no formats still refused %v", found)
+	}
+
+	found, err = FindCompiledBinaries(root, realPolicy(t))
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 1 || found[0] != "thing" {
+		t.Fatalf("the real policy did not refuse the ELF, got %v", found)
+	}
+}
+
+// TestTheExceptionListComesFromTheSharedFile keeps the two gates' allowlists
+// one list. Before this they were two empty lists that happened to agree.
+func TestTheExceptionListComesFromTheSharedFile(t *testing.T) {
+	policy := realPolicy(t)
+	if len(policy.Exceptions) != 0 {
+		t.Fatalf("the shipped exception list is not empty: %v", policy.Exceptions)
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "odd.dat"), []byte{0x00, 0x01, 0x02}, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	found, err := FindNonTextFiles(root, policy)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 1 || found[0] != "odd.dat" {
+		t.Fatalf("expected the non-text file to be refused, got %v", found)
+	}
+
+	// Loaded from a policy file rather than set on the struct, so this covers
+	// the loader reading the list as well as the rule honouring it.
+	policy = policyFromFile(t, `{"path":"odd.dat","reason":"the test needs one"}`)
+	found, err = FindNonTextFiles(root, policy)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("an exception from the shared file was not honoured, got %v", found)
+	}
+
+	// An exception never admits a build output: the compiled-binary rule
+	// answers first and does not consult the list at all.
+	if err := os.WriteFile(filepath.Join(root, "odd.dat"), []byte("\x7fELF\x02\x01\x01\x00"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	binaries, err := FindCompiledBinaries(root, policy)
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(binaries) != 1 || binaries[0] != "odd.dat" {
+		t.Fatalf("an exception admitted a compiled executable, got %v", binaries)
+	}
 }

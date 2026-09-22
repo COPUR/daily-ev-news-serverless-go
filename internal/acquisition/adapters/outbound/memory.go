@@ -85,6 +85,10 @@ func (d Definitions) Load(ctx context.Context, scope sk.DataScope, id domain.Pla
 	return d.store.LoadDefinition(ctx, scope, id)
 }
 
+func (d Definitions) List(ctx context.Context, scope sk.DataScope, page application.PageRequest) (application.DefinitionPage, error) {
+	return d.store.ListDefinitions(ctx, scope, page)
+}
+
 func (r Runs) Load(ctx context.Context, scope sk.DataScope, id domain.RunId) (*domain.AcquisitionRun, error) {
 	return r.store.LoadRun(ctx, scope, id)
 }
@@ -231,6 +235,42 @@ func (s *Store) LoadDefinition(ctx context.Context, scope sk.DataScope, id domai
 		return nil, notFound("platform source definition")
 	}
 	return fromDefinitionRecord(scope, *r.def)
+}
+
+// ListDefinitions satisfies PlatformSourceRepository. The partition is the
+// platform's, so a tenant scope is refused at the key and reads nothing.
+func (s *Store) ListDefinitions(ctx context.Context, scope sk.DataScope, page application.PageRequest) (application.DefinitionPage, error) {
+	pk, err := DefinitionPartitionKey(scope)
+	if err != nil {
+		return application.DefinitionPage{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var keys []string
+	for k, r := range s.rows {
+		if r.pk == pk && r.def != nil && strings.Compare(r.sk, page.Cursor) > 0 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return s.rows[keys[i]].sk < s.rows[keys[j]].sk })
+
+	out := application.DefinitionPage{}
+	for _, k := range keys {
+		if len(out.Items) == page.Limit {
+			out.NextCursor = s.rows[keys[len(out.Items)-1]].sk
+			break
+		}
+		d, err := fromDefinitionRecord(scope, *s.rows[k].def)
+		if err != nil {
+			return application.DefinitionPage{}, err
+		}
+		out.Items = append(out.Items, application.DefinitionSummary{
+			Id: d.Id().String(), Key: d.Key().String(), Method: d.Method().String(), Endpoint: d.Endpoint().String(),
+			SourceType: d.SourceType().String(), Enabled: d.Enabled(), Version: d.Version(),
+		})
+	}
+	return out, nil
 }
 
 // --- runs ----------------------------------------------------------------------

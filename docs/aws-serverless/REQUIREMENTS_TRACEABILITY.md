@@ -134,6 +134,40 @@ WP-0.3 deliverable, not evidence that G0 has passed.
 | New-repo implementation plan | `IMPLEMENTATION_PROJECT_PLAN.md` | WBS M0–M9, dependencies, gates, RACI, RAID, DoD covered |
 | Canonical diagrams | `diagrams/*.puml` and `diagrams/rendered/*.svg` | Syntax passes and source/render catalogue has no orphan |
 
+## 9. News agent functional requirements
+
+The `NEWS` family refactors the operator-facing behaviour of the current
+Node.js news agent into requirements this package can gate against. The full
+statements, their context ownership, and the two blockers that hold three of
+them are in the
+[EV news agent functional requirements](NEWS_AGENT_FUNCTIONAL_REQUIREMENTS.md).
+Status here is this package's; every row is implemented on the Node platform,
+which stays authoritative until a signed cutover (P-02).
+
+| ID | Requirement | Priority | Design evidence | BOM/WP | Verification/gate | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| NEWS-001 | Register a source by method, name, endpoint and cadence | P0 | [Functional requirements](NEWS_AGENT_FUNCTIONAL_REQUIREMENTS.md) 3.1; `internal/acquisition/domain` | FN-API-02, WP-1.6 | Domain and adapter tests | Implemented (Proposed status) |
+| NEWS-002 | Validate a source against its real endpoint before it may be saved; create nothing | P0 | Functional requirements 3.1 | FN-API-02 | Connector tests against a served feed | Implemented for the feed method |
+| NEWS-003 | A scrape source honours robots.txt and is refused when the decision is absent, stale or negative | P0 | Functional requirements 3.1 | FN-API-02 | Domain tests | Designed — rules exist, no connector fetches robots.txt |
+| NEWS-004 | Identify this platform honestly on every read and keep the promised pace | P0 | Functional requirements 3.1 | FN-API-02 | Connector tests | Partial — user agent enforced, rate limit not scheduled |
+| NEWS-005 | Store collected bytes untrusted: hashed, tenant-filed, never interpreted at rest | P0 | Functional requirements 3.1 | S3-09 (target) | Store tests including a tampered body | Implemented against a local stand-in |
+| NEWS-006 | An editorial profile selects output language, length budget and persona | P1 | Functional requirements 3.2 | — | — | Not built — blocked, functional requirements 6 |
+| NEWS-007 | Persist the selected language on the produced item and pass it to the model | P1 | Functional requirements 3.2 | — | — | Not built — blocked, functional requirements 6 |
+| NEWS-008 | Model output is advisory and authorizes nothing | P0 | Functional requirements 3.2; [principles](ARCHITECTURE_PRINCIPLES.md) | AI BOM | Dedup proposal tests | Held — satisfied trivially, nothing calls a model |
+| NEWS-009 | A raw item becomes a draft article through a normalization step owned by one context | P0 | Functional requirements 3.2 | FN-WRK-03 | — | Not built — owner undecided |
+| NEWS-010 | A preflight resolves required warnings before a first run | P1 | Functional requirements 3.3 | — | — | Not built |
+| NEWS-011 | A pipeline run produces a draft only; nothing in the run publishes | P0 | Functional requirements 3.3 | — | Absence of any publication path | Structurally true |
+| NEWS-012 | An editor authorizes a newsletter variant explicitly, against exact bytes | P0 | Functional requirements 3.3; `internal/newsletter/domain` | — | Domain and adapter tests | Implemented (Proposed status) |
+| NEWS-013 | Item approval and external publication are separate explicit human decisions | P0 | Functional requirements 3.3 | — | — | Not built — blocked, functional requirements 5 |
+| NEWS-014 | A pipeline run records stages, attempts, stalls and terminal outcomes | P1 | Functional requirements 3.3; `internal/workflowops/domain` | — | Domain tests | Implemented; no executor drives it |
+| NEWS-015 | Separate install, debugging and administration from daily editorial privilege | P1 | Functional requirements 3.4; [ADR-0033](../adr/ADR-0033-operator-surfaces-and-the-local-console.md) | WP-1.6 | Console stage tests | Partial |
+| NEWS-016 | A debugging surface is read-only | P1 | Functional requirements 3.4 | — | — | Not built |
+| NEWS-017 | Every administrative mutation names the version it read and is refused when it moved | P0 | Functional requirements 3.4; `internal/tenantmanagement/application` | — | Conflict tests at use case, port and page | Implemented (Proposed status) |
+| NEWS-018 | A screen offers only the verbs the aggregate allows, and says why when it offers none | P1 | Functional requirements 3.4; operator surfaces | WP-1.6 | Stage tests against the transition tables | Implemented (Proposed status) |
+| NEWS-019 | A stored credential is never returned by the surface that stored it | P0 | Functional requirements 3.5 | — | — | Not built — blocked, functional requirements 5 |
+| NEWS-020 | The key protecting stored credentials comes from the process environment only | P0 | Functional requirements 3.5 | — | — | Not built — blocked, functional requirements 5 |
+| NEWS-021 | An optional model harness is default-off, tool-less, redacted and self-pausing | P1 | Functional requirements 3.5 | AI BOM | — | Not built — blocked, functional requirements 6 |
+
 ## 8. Implementation trace automation
 
 At WP-1.3 this Markdown baseline becomes `requirements/requirements.yaml` in the

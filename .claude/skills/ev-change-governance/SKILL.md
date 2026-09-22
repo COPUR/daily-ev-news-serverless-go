@@ -21,8 +21,10 @@ re-run `--write-manifest`, which refuses with it. A build output git would
 refuse to commit does not trip it: the walk exempts what `git check-ignore`
 matches and git does not already track, so a stray `./archcheck` or anything
 under `build/` is left alone. When the content genuinely belongs, its path goes
-in `CONTENT_EXCEPTIONS` in the script, which a reviewer sees and which never
-admits a compiled executable. `AGENTS.md` step 8 and `README.md` carry the same
+in the `exceptions` list of `tools/config/committed-content.json`, with its
+reason, which a reviewer sees and which never admits a compiled executable. That
+file is the one definition both this script and `tools/repocheck` read, so
+neither gate can drift from the other (N-47). `AGENTS.md` step 8 and `README.md` carry the same
 remedy; they are authoritative and this restates them. It also enforces two
 tiers from `docs/gates/G0.md`:
 
@@ -41,9 +43,11 @@ needs the cloud tier, say so and stop at the boundary; the owner records G0.
 ## Sequence for any change
 
 1. Branch from `main`: `<prefix>/<lower-kebab-slug>` with prefix in
-   `feature bugfix hotfix release chore docs refactor test codex dependabot
-   infra contract ci adr`; start the slug with the bounded-context shorthand
-   where one applies (`tools/repocheck` enforces this).
+   `feature bugfix hotfix release chore docs refactor test codex claude
+   dependabot infra contract ci adr`; start the slug with the bounded-context
+   shorthand where one applies (`tools/repocheck` enforces this). `codex/` and
+   `claude/` are the coding-agent prefixes; neither carries authority of its
+   own.
 2. State up front: bounded context and work package, requirement/NFR/principle
    IDs, authority implication (writer, scope, epoch), failure modes and the
    fixtures covering them, every new permission, secret, model, queue or bus

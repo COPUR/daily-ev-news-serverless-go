@@ -31,11 +31,29 @@ type Service struct {
 	runs        AcquisitionRunRepository
 	clock       sk.Clock
 	ids         sk.IdGenerator
+	// fetcher and rawItems are the connector seam. They are nil unless a
+	// composition root wires one, and the two use cases that read a source
+	// refuse while they are: a deployable that does not collect is built
+	// without a connector rather than with one it never calls.
+	fetcher  SourceFetcher
+	rawItems RawItemStore
+}
+
+// Option configures a Service beyond its required ports.
+type Option func(*Service)
+
+// WithConnector wires the seam that lets this service read a source and keep
+// what it read. Both are required together: a fetcher with nowhere to put the
+// bytes could collect only receipts, which is evidence for nothing.
+func WithConnector(fetcher SourceFetcher, rawItems RawItemStore) Option {
+	return func(s *Service) {
+		s.fetcher, s.rawItems = fetcher, rawItems
+	}
 }
 
 // NewService wires the ports. Nothing request-, user- or tenant-specific is
 // held here: one Service serves every tenant and the scope arrives per call.
-func NewService(policies SourcePolicyRepository, definitions PlatformSourceRepository, runs AcquisitionRunRepository, clock sk.Clock, ids sk.IdGenerator) (*Service, error) {
+func NewService(policies SourcePolicyRepository, definitions PlatformSourceRepository, runs AcquisitionRunRepository, clock sk.Clock, ids sk.IdGenerator, options ...Option) (*Service, error) {
 	switch {
 	case policies == nil:
 		return nil, newError(CodeMisconfigured, "the source policy repository port is not wired")
@@ -48,7 +66,11 @@ func NewService(policies SourcePolicyRepository, definitions PlatformSourceRepos
 	case ids == nil:
 		return nil, newError(CodeMisconfigured, "no id generator was injected")
 	}
-	return &Service{policies: policies, definitions: definitions, runs: runs, clock: clock, ids: ids}, nil
+	service := &Service{policies: policies, definitions: definitions, runs: runs, clock: clock, ids: ids}
+	for _, option := range options {
+		option(service)
+	}
+	return service, nil
 }
 
 // scopeFor derives the scope for one call and checks the grant it needs. It is
@@ -372,6 +394,56 @@ func (s *Service) ListPolicies(ctx context.Context, tctx sk.TenantContext, asser
 	return out, nil
 }
 
+// ListPlatformSources is the catalogue a tenant may subscribe from.
+//
+// The caller is admitted to a tenant and holds the read grant; the read is of
+// the platform scope, said explicitly, because a definition is platform-owned
+// and a tenant transaction never writes it. This is the same read Subscribe
+// performs for one definition, offered as a page, so a tenant can discover a
+// definition id rather than type one. In the target it is served by
+// FN-API-02 `source-api`, whose role already reads DATA-13 definitions for a
+// subscription (DIA-041: source-api reads the platform reference table and
+// writes only its own).
+func (s *Service) ListPlatformSources(ctx context.Context, tctx sk.TenantContext, asserted string, page PageRequest) (DefinitionPage, error) {
+	if _, err := s.scopeFor(tctx, asserted, GrantRead); err != nil {
+		return DefinitionPage{}, err
+	}
+	return s.listDefinitions(ctx, sk.PlatformScope(), page)
+}
+
+// ListPlatformSourcesForPlatform is `platform.sources.list` on FN-API-12A
+// `platform-source-api`: the catalogue read under the platform scope by a
+// platform principal. The shared kernel builds a platform-scoped context only
+// for an allowlisted system service, so this is what a platform deployable
+// or a harness acts under; a tenant context, or a context that is not a
+// system context, is refused before any port is read.
+func (s *Service) ListPlatformSourcesForPlatform(ctx context.Context, platform sk.TenantContext, page PageRequest) (DefinitionPage, error) {
+	if platform.IsZero() || !platform.IsSystem() || platform.Scope().Validate() != nil || !platform.Scope().IsPlatform() {
+		return DefinitionPage{}, newError(CodeNotAdmitted, "the platform catalogue is read under a system context in the platform scope")
+	}
+	return s.listDefinitions(ctx, platform.Scope(), page)
+}
+
+// listDefinitions reads the catalogue under the scope named. Only the
+// platform scope holds definitions; any other is refused here rather than
+// trusted to the port.
+func (s *Service) listDefinitions(ctx context.Context, scope sk.DataScope, page PageRequest) (DefinitionPage, error) {
+	if scope.Validate() != nil || !scope.IsPlatform() {
+		return DefinitionPage{}, newError(CodeNotAdmitted, "platform source definitions are read under the platform scope only")
+	}
+	if page.Limit <= 0 {
+		page.Limit = DefaultPageLimit
+	}
+	if page.Limit > MaxPageLimit {
+		page.Limit = MaxPageLimit
+	}
+	out, err := s.definitions.List(ctx, scope, page)
+	if err != nil {
+		return DefinitionPage{}, storeError(err, "listing the platform source definitions")
+	}
+	return out, nil
+}
+
 // --- translation ---------------------------------------------------------------
 
 func policyResult(p *domain.SourcePolicy) PolicyResult {
@@ -381,7 +453,7 @@ func policyResult(p *domain.SourcePolicy) PolicyResult {
 func runResult(r *domain.AcquisitionRun) RunResult {
 	return RunResult{
 		RunId: r.Id().String(), SourcePolicyId: r.PolicyId().String(), State: r.State().String(),
-		ItemCount: r.ItemCount(), Version: r.Version(), TerminalReason: r.TerminalReason(),
+		ItemCount: r.ItemCount(), BatchLimit: r.BatchLimit(), Version: r.Version(), TerminalReason: r.TerminalReason(),
 	}
 }
 
