@@ -1965,6 +1965,14 @@ AK-1..AK-6 and N-65, which `main` had since given to other findings (the prose
 repeat check and the register-indexing note), so it carries AS-1..AS-6 and N-66.
 No accepted identifier was renumbered.
 
+Merging it onto `main` also broke two of its own tests without touching them.
+`repocheck` on `main` reads `tools/config/committed-content.json` from the
+repository it checks and refuses to run without it, and the hook tests build a
+fresh repository that had none, so both hook tests failed on the missing policy
+rather than on anything about the hook. The test now copies the real policy into
+that repository. Making the hook `exit 0` still fails the refusal test, so the
+copy did not turn it into one that passes whatever the hook does.
+
 ### Findings
 
 | # | Action | Result |
