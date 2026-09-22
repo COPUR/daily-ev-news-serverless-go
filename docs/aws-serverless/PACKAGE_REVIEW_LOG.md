@@ -2479,3 +2479,30 @@ is the architecture owner's call, and no such check is added here.
 
 `python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
 **last**. No Go source changed, so no gate that reads Go source is implicated.
+
+## 2026-09-22 — Two findings from the review of the pipeline-worker composition root
+
+Reviewing the `cmd/pipeline-worker` composition root found no blocking defect
+and two that were worth fixing before it lands. Both were reproduced by a
+failing test before the change.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AR-1 | **A step budget that was set but malformed became the default** | `envInt` returned the default for `abc`, `0`, `-3`, `12s` and ` 40` alike, while the doc comment above `loadConfig` said a bad value is a startup failure. A typo in `PIPELINE_WORKER_STEP_BUDGET` would have run with 40 steps and nobody told. `stepBudgetFrom` now keeps the default for an unset value only, and refuses anything set that is not a positive integer. The comment now says which value has a default and why |
+| AR-2 | **The article-text port answered for a revision it was not asked about** | Duplicate resolution keys a candidate by article and revision and fingerprints the text it is handed. `articleTexts` ignored the revision and returned the current one, so a fact naming revision N after the article moved on would have recorded revision N under revision N+1's fingerprint. Content's read model exposes only the current revision, so there is no right text for any other: the port now refuses with `errRevisionNotCurrent`, which the projector's `%w` wrap keeps recognisable. The test also reads the same article id under Tenant B's scope and under the platform scope, and both are refused |
+
+### What this does not change
+
+The same port implementation still exists in `test/pipeline/pipeline_test.go`,
+where it was lifted from. There it is a test fake whose articles are never
+revised, so it is left as it is rather than widened into this change.
+
+EVT-CNT-001 is produced when an article is first drafted from a raw item and
+not on a later revision, so no newer fact follows a refused one. That is why
+the port refuses and names the reason instead of claiming the next fact will
+correct it.
+
+### Verification performed
+
+`GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
+was regenerated **last**.

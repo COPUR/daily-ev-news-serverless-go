@@ -143,12 +143,18 @@ type config struct {
 	stepBudget  int
 }
 
-// loadConfig reads the environment. Every value is named, and a missing one is
-// a startup failure rather than a permissive default.
+// loadConfig reads the environment. Every value is named. A required value
+// that is missing, or any value that is set but malformed, is a startup
+// failure rather than a permissive default. The step budget alone has a
+// default, because it bounds a drive rather than choosing what one reads.
 func loadConfig() (config, error) {
+	stepBudget, err := stepBudgetFrom(os.Getenv("PIPELINE_WORKER_STEP_BUDGET"))
+	if err != nil {
+		return config{}, err
+	}
 	cfg := config{
 		placement:  os.Getenv("PIPELINE_WORKER_PLACEMENT"),
-		stepBudget: envInt("PIPELINE_WORKER_STEP_BUDGET", defaultStepBudget),
+		stepBudget: stepBudget,
 	}
 	if cfg.placement == "" {
 		return config{}, errors.New(
@@ -662,6 +668,18 @@ func bodyKey(scope sk.DataScope, rawItemId string) (string, error) {
 // applies to it like any other reader.
 type articleTexts struct{ content *cntapp.Service }
 
+// errRevisionNotCurrent is the answer when the text asked for belongs to a
+// revision that is not the article's current one.
+//
+// Duplicate resolution keys a candidate by article and revision and
+// fingerprints the text it is given, so text from another revision would be
+// recorded under the wrong one. Content's read model exposes only the current
+// revision, so there is no right text to return for any other: this refuses,
+// and says why, rather than answering with the nearest thing it has. The
+// projector wraps it with %w, so a consumer can tell a revision that moved on
+// from text that could not be read at all.
+var errRevisionNotCurrent = errors.New("pipeline-worker: the requested revision is not the article's current revision")
+
 // Text satisfies the ArticleTexts port.
 func (a *articleTexts) Text(
 	ctx context.Context, scope sk.DataScope, articleId string, revision uint64,
@@ -674,16 +692,27 @@ func (a *articleTexts) Text(
 	if err != nil {
 		return "", "", "", err
 	}
+	if view.CurrentRevision != revision {
+		return "", "", "", fmt.Errorf("%w: asked for revision %d, the article is at revision %d",
+			errRevisionNotCurrent, revision, view.CurrentRevision)
+	}
 	// The canonical URL is left absent: Content records no source URL on a
 	// revision, and guessing one would merge two articles that were never
 	// compared.
 	return view.Headline, view.Body, "", nil
 }
 
-func envInt(name string, fallback int) int {
-	v, err := strconv.Atoi(os.Getenv(name))
-	if err != nil || v <= 0 {
-		return fallback
+// stepBudgetFrom reads the step budget. Unset, it is the default. Set, it is a
+// positive integer or a startup failure: a typo that quietly became the
+// default would be the one permissive fallback in a config that refuses every
+// other one.
+func stepBudgetFrom(raw string) (int, error) {
+	if raw == "" {
+		return defaultStepBudget, nil
 	}
-	return v
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("PIPELINE_WORKER_STEP_BUDGET must be a positive integer, got %q", raw)
+	}
+	return v, nil
 }
