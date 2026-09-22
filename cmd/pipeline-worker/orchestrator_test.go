@@ -361,3 +361,84 @@ func TestTheWorkerComposesAndRefusesToDriveWithoutAnAdmittedPrincipal(t *testing
 type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// A step budget that is set is a positive integer or a startup failure. A typo
+// that quietly became the default would be the permissive fallback loadConfig
+// refuses for every other value it reads.
+func TestLoadConfigRefusesAStepBudgetThatIsSetButNotAPositiveInteger(t *testing.T) {
+	for _, raw := range []string{"abc", "0", "-3", "12s", " 40"} {
+		t.Run(raw, func(t *testing.T) {
+			withPlacement(t)
+			t.Setenv("PIPELINE_WORKER_LOCAL_COVER_ASSETS", testCoverAsset)
+			t.Setenv("PIPELINE_WORKER_STEP_BUDGET", raw)
+			if _, err := loadConfig(); err == nil {
+				t.Fatalf("a step budget of %q was accepted", raw)
+			}
+		})
+	}
+}
+
+// Unset, the budget takes its default; set to a positive integer, it is used.
+func TestLoadConfigReadsTheStepBudget(t *testing.T) {
+	withPlacement(t)
+	t.Setenv("PIPELINE_WORKER_LOCAL_COVER_ASSETS", testCoverAsset)
+
+	t.Setenv("PIPELINE_WORKER_STEP_BUDGET", "")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.stepBudget != defaultStepBudget {
+		t.Errorf("an unset budget became %d, not the default %d", cfg.stepBudget, defaultStepBudget)
+	}
+
+	t.Setenv("PIPELINE_WORKER_STEP_BUDGET", "7")
+	if cfg, err = loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.stepBudget != 7 {
+		t.Errorf("a budget of 7 became %d", cfg.stepBudget)
+	}
+}
+
+// Duplicate resolution keys a candidate by article and revision, so the text
+// it fingerprints must be that revision's. Content reads only the current
+// revision; asked for any other, the port refuses rather than handing back
+// text that would be recorded under the wrong revision.
+func TestArticleTextsRefusesARevisionThatIsNotCurrent(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+	o := newTestOrchestrator(t, plat, nil)
+
+	final, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{
+		AssertedTenant: p.A.Tenant.String(), IdempotencyKey: "texts-revision",
+	})
+	if err != nil || final.State != wflapp.StateCompleted {
+		t.Fatalf("driving the run: %v (%s)", err, final.State)
+	}
+	texts := &articleTexts{content: plat.content}
+
+	headline, body, _, err := texts.Text(ctx, p.A.Context.Scope(), state.articleId, state.revision)
+	if err != nil {
+		t.Fatalf("the current revision could not be read: %v", err)
+	}
+	if headline != seededHeadline || body != seededBody {
+		t.Errorf("the current revision read as %q / %q", headline, body)
+	}
+
+	for _, other := range []uint64{state.revision + 1, state.revision + 7} {
+		if _, _, _, err := texts.Text(ctx, p.A.Context.Scope(), state.articleId, other); !errors.Is(err, errRevisionNotCurrent) {
+			t.Errorf("revision %d (current is %d) answered %v, not errRevisionNotCurrent", other, state.revision, err)
+		}
+	}
+
+	// The same article id under the other tenant's scope is not this article.
+	if _, _, _, err := texts.Text(ctx, p.B.Context.Scope(), state.articleId, state.revision); err == nil {
+		t.Error("tenant B's scope read tenant A's article text")
+	}
+	// Nor is it readable under the platform scope.
+	if _, _, _, err := texts.Text(ctx, sk.PlatformScope(), state.articleId, state.revision); err == nil {
+		t.Error("the platform scope read tenant A's article text")
+	}
+}
