@@ -2622,3 +2622,25 @@ the captured log repeats it.
 
 `go test -race ./internal/acquisition/...`, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 3: Catalog adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-9 | **The leak, reproduced and closed** | `TestTheRefusalLogCarriesNoCallerText` posts a body naming a field with caller text. Against the adapter before this change it fails: `refuse` logged `cause.Error()`, which is `json: unknown field "<the caller's text>"`. It now logs `request_body_unknown_field` and a fixed detail through `causeFor`, which is `httpjson.Cause` with a hook for Catalog's `application.Error` and `domain.Error` |
+| HJ-10 | Copies deleted | `decode`'s body, `write`'s headers and encoder, and `atoiOrZero`. The encoding-failure log line now renders its cause through `causeFor` too, under the key `cause` rather than `error` |
+| HJ-11 | A second document now names its cause | It was refused with a `nil` cause, so the log said nothing about why; it now logs `request_body_second_document`. Its response message is unchanged |
+| HJ-12 | Page limit | As Acquisition (HJ-8): unchanged up to 1,000,000; eight or more digits is now the ceiling, clamped by the use case to `MaxPageLimit`, where it was the default page |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; the handler
+tests and every `TestTenantIsolation…` test pass unchanged. The test rig
+gained `newRigLogging`, which `newRig` now calls with `io.Discard`.
+
+### Verification performed
+
+The new test was run against the adapter before this change and failed on
+the caller's field name in the log; `go test -race ./internal/catalog/...`,
+then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
