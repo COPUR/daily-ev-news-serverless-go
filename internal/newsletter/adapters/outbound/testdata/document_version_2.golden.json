@@ -1,0 +1,27 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z",
+  "sk": "VER#00000000000000000002",
+  "schemaVersion": 1,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "newsletterId": "nws_5k2m9q4x7b3vn8htgpr61z",
+  "number": 2,
+  "contentHash": "sha256:6cdff823d7b6bd20a58fed0a26762b8bf99ba406fe08c4d8785a38e604366a78",
+  "items": [
+    {
+      "articleId": "art_2m9q4x7k3b8vn5htgpr61z",
+      "revision": 2
+    },
+    {
+      "articleId": "art_7k3b8vn5htgpr61z2m9q4x",
+      "revision": 1
+    },
+    {
+      "articleId": "art_b8vn5htgpr61z2m9q4x7k3",
+      "revision": 1
+    }
+  ],
+  "actor": "editor-7",
+  "model": "local/qwen",
+  "byModel": true,
+  "createdAt": "2026-09-12T08:01:00Z"
+}
