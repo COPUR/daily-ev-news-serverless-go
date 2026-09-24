@@ -1,0 +1,77 @@
+{
+  "leadingKeyPrefixes": {
+    "platformOrch": "PLATFORM#ORCH#",
+    "tenantAuth": "TENANT#{tenantId}#AUTH#",
+    "tenantOrch": "TENANT#{tenantId}#ORCH#"
+  },
+  "platform": {
+    "orch.accountRegistry.A": {
+      "pk": "PLATFORM#ORCH#TENANTS#000",
+      "sk": "ACCOUNT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H"
+    },
+    "orch.accountRegistry.B": {
+      "pk": "PLATFORM#ORCH#TENANTS#000",
+      "sk": "ACCOUNT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H"
+    }
+  },
+  "tenantA": {
+    "auth.account": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#AUTH#ACCOUNT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "sk": "META"
+    },
+    "auth.authority": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#AUTH#AUTHORITY#acquisition",
+      "sk": "META"
+    },
+    "auth.entitlement": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#AUTH#ENTITLEMENT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "sk": "META"
+    },
+    "auth.membership": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#AUTH#MEMBERSHIP#sub-shared-1",
+      "sk": "META"
+    },
+    "auth.placement": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#AUTH#PLACEMENT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "sk": "META"
+    },
+    "auth.serviceGrant": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#AUTH#SERVICE_GRANT#scheduler",
+      "sk": "FAMILY#CMD-ACQ-002"
+    },
+    "index.membershipList": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#MEMBERSHIP#000",
+      "sk": "SUBJECT#sub-shared-1"
+    }
+  },
+  "tenantB": {
+    "auth.account": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#AUTH#ACCOUNT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H",
+      "sk": "META"
+    },
+    "auth.authority": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#AUTH#AUTHORITY#acquisition",
+      "sk": "META"
+    },
+    "auth.entitlement": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#AUTH#ENTITLEMENT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H",
+      "sk": "META"
+    },
+    "auth.membership": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#AUTH#MEMBERSHIP#sub-shared-1",
+      "sk": "META"
+    },
+    "auth.placement": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#AUTH#PLACEMENT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H",
+      "sk": "META"
+    },
+    "auth.serviceGrant": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#AUTH#SERVICE_GRANT#scheduler",
+      "sk": "FAMILY#CMD-ACQ-002"
+    },
+    "index.membershipList": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#MEMBERSHIP#000",
+      "sk": "SUBJECT#sub-shared-1"
+    }
+  }
+}

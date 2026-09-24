@@ -12,8 +12,9 @@ import (
 )
 
 // The administration ports are the same records under a listing and a
-// compare-and-set write. The listing is the one operation here that is not
-// tenant-leading, so what it refuses matters as much as what it returns.
+// compare-and-set write. The account listing is the one operation here that
+// is not tenant-leading: it reads the platform account registry, so what it
+// refuses matters as much as what it returns.
 
 func seededStore(t *testing.T) (*outbound.MemoryStore, records, records) {
 	t.Helper()
@@ -51,8 +52,9 @@ func TestAccountListingReadsUnderThePlatformScopeOnly(t *testing.T) {
 	}
 }
 
-// The cursor is the last key returned, which is what a key-ordered index
-// would page on. Two pages of one each must cover both tenants exactly once.
+// The cursor is the last tenant returned, which is what the registry's
+// key-ordered partition pages on. Two pages of one each must cover both
+// tenants exactly once.
 func TestAccountListingPagesWithoutRepeatingOrSkipping(t *testing.T) {
 	store, _, _ := seededStore(t)
 	admin := store.Administration()
@@ -141,8 +143,8 @@ func TestMembershipListingStaysInsideOneTenant(t *testing.T) {
 			t.Errorf("%s: items = %+v, want only %s", f.scope, page.Items, f.subject)
 		}
 	}
-	// The platform scope has no tenant partition, so a memberships listing
-	// under it addresses nothing.
+	// The platform scope has no tenant index partition, so a memberships
+	// listing under it addresses nothing.
 	if _, err := admin.List(ctx, sk.PlatformScope(), application.PageRequest{Limit: 10}); err == nil {
 		t.Errorf("the platform scope listed memberships")
 	}
