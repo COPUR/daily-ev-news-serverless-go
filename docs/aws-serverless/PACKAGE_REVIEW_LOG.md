@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -2567,3 +2567,37 @@ correct it.
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**.
+
+---
+## 2026-09-24 — The DynamoDB key design against ADR-0003
+
+A read-only data-architecture review compared the proposed key builders and
+golden records in every context's in-memory outbound adapter against
+ADR-0003, ADR-0004, ADR-0012, Pool section 6 and BOM DATA-11/13. Its findings
+are recorded as a remediation backlog in
+[`docs/architecture/DATA_KEY_DESIGN_BACKLOG.md`](../architecture/DATA_KEY_DESIGN_BACKLOG.md)
+(DKB-01..DKB-13) rather than fixed here, because nearly every fix changes a key
+and waits on one grammar decision by the data architecture owner (DKB-01).
+
+| # | Finding | Backlog |
+| --- | --- | --- |
+| DK-1 | No cross-tenant read path and no identifier-splicing path: `DataScope` is sealed, builders refuse unset and platform scope, identifiers exclude `#` | — (no action) |
+| DK-2 | Every context files a tenant, or a tenant's context, under one partition instead of ADR-0003 clause 2's per-aggregate `PK=TENANT#<t>#<TYPE>#<aggregateId>` | DKB-01, DKB-02 |
+| DK-3 | Article revisions and newsletter versions grow as lists inside one item and can exceed NFR-CAP-001's 256 KiB item budget | DKB-03, DKB-04 |
+| DK-4 | Tenant Management merges DATA-11's ORCH and protected AUTH namespaces under one bare `TENANT#<id>` | DKB-05 |
+| DK-5 | Content's state-index sort key uses `RFC3339Nano`, which does not sort as text, and lacks the day bucket | DKB-06 |
+| DK-6 | Outbox keys depend on an in-memory counter, pending work is found by filtering, and ADR-0004's sparse pending index is absent | DKB-07 |
+| DK-7 | Inventory attribute, inbox builders, erasure-aware replay, a Duplicate Resolution pointer item, Acquisition's DATA-13 split, signed cursors and an idempotency key with operation and fingerprint are missing | DKB-08..DKB-13 |
+
+### Not done and why
+
+No key, record or golden file was changed. Changing them before DKB-01 would
+set the grammar by pull request instead of by ADR (P-05), and each fix belongs
+to one bounded context's pull request. Capacity, skew and cost were not
+estimated, because no named-query estimate exists yet (P-04).
+
+### Verification performed
+
+Each finding was traced to its source line and the ADR clause or BOM row it is
+compared against, on `main` at `bf57f43`. `python3 scripts/verify_artifacts.py`
+passes and the manifest was regenerated **last**.
