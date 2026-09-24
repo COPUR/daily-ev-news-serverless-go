@@ -158,14 +158,14 @@ func (s stubRuns) Create(context.Context, sk.DataScope, *domain.DedupRun, []doma
 func (s stubRuns) Save(context.Context, sk.DataScope, *domain.DedupRun, uint64, []domain.Event) error {
 	return nil
 }
+func (s stubRuns) SaveCompleted(context.Context, sk.DataScope, *domain.DedupRun, uint64, []domain.DuplicateCluster, []domain.Event) error {
+	return nil
+}
 
 type stubClusters struct{}
 
 func (stubClusters) Load(context.Context, sk.DataScope, domain.ClusterId) (domain.DuplicateCluster, error) {
 	return domain.DuplicateCluster{}, application.ErrNotFound
-}
-func (stubClusters) SaveAll(context.Context, sk.DataScope, []domain.DuplicateCluster) error {
-	return nil
 }
 func (stubClusters) List(context.Context, sk.DataScope, application.PageRequest) (application.ClusterPage, error) {
 	return application.ClusterPage{}, nil

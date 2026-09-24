@@ -113,10 +113,11 @@ func (r Runs) Create(ctx context.Context, scope sk.DataScope, run *domain.DedupR
 	if _, exists := r.store.rows[rowKey(pk, sortKey)]; exists {
 		return &application.Error{Code: application.CodeAlreadyExists, Detail: "a dedup run with that id already exists in this scope"}
 	}
-	if err := r.store.appendOutbox(scope, events); err != nil {
+	outbox, err := r.store.stageOutbox(scope, events)
+	if err != nil {
 		return err
 	}
-	r.store.rows[rowKey(pk, sortKey)] = row{pk: pk, sk: sortKey, run: &record}
+	r.store.apply(append(outbox, row{pk: pk, sk: sortKey, run: &record}))
 	return nil
 }
 
@@ -138,11 +139,126 @@ func (r Runs) Save(ctx context.Context, scope sk.DataScope, run *domain.DedupRun
 	if existing.run.Version != expected {
 		return conflict("dedup run")
 	}
-	if err := r.store.appendOutbox(scope, events); err != nil {
+	outbox, err := r.store.stageOutbox(scope, events)
+	if err != nil {
 		return err
 	}
-	r.store.rows[rowKey(pk, sortKey)] = row{pk: pk, sk: sortKey, run: &record}
+	r.store.apply(append(outbox, row{pk: pk, sk: sortKey, run: &record}))
 	return nil
+}
+
+// SaveCompleted commits a pass's end as one write: the run's completion, every
+// cluster it decided, each member's reservation, and the facts.
+//
+// Everything is validated and staged before anything is applied, under one
+// lock, which is what a single conditional transaction does in a real table:
+// the run's version condition, each member reservation's condition, and each
+// fact's scope either all hold and every row lands, or one fails and no row
+// does. A refused commit leaves the store exactly as it was.
+//
+// The member reservation is what enforces "an article is in at most one
+// cluster" in storage rather than only in the aggregate: a cluster claiming an
+// article already spoken for by another cluster is refused here, where a real
+// conditional write would refuse it. A reservation held under the same cluster
+// id is that cluster's own and is not a conflict; because cluster ids derive
+// from the run, no other pass can present that id.
+func (r Runs) SaveCompleted(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64,
+	clusters []domain.DuplicateCluster, events []domain.Event) error {
+	pk, sortKey, err := runKeys(scope, run.Id())
+	if err != nil {
+		return err
+	}
+	if !run.Scope().Equal(scope) {
+		return &KeyError{detail: "a pass belonging to another scope cannot be committed here"}
+	}
+	if run.State() != domain.StateCompleted {
+		return &application.Error{Code: application.CodeRefused, Detail: "only a completed pass commits clusters"}
+	}
+	record, err := toRunRecord(scope, run)
+	if err != nil {
+		return err
+	}
+	staged, err := stageClusters(scope, pk, run, clusters)
+	if err != nil {
+		return err
+	}
+
+	r.store.mu.Lock()
+	defer r.store.mu.Unlock()
+	existing, ok := r.store.rows[rowKey(pk, sortKey)]
+	if !ok || existing.run == nil {
+		return notFound("dedup run")
+	}
+	if existing.run.Version != expected {
+		return conflict("dedup run")
+	}
+	for _, staging := range staged {
+		held, exists := r.store.rows[rowKey(staging.pk, staging.sk)]
+		if exists && staging.member != nil && held.member != nil && *held.member != *staging.member {
+			return &application.Error{
+				Code:   application.CodeAlreadyExists,
+				Detail: "an article already belongs to another cluster in this scope",
+			}
+		}
+	}
+	outbox, err := r.store.stageOutbox(scope, events)
+	if err != nil {
+		return err
+	}
+	staged = append(staged, outbox...)
+	r.store.apply(append(staged, row{pk: pk, sk: sortKey, run: &record}))
+	return nil
+}
+
+// stageClusters builds the cluster and member rows of one completion without
+// touching the store. The clusters must be exactly the ones the run records,
+// in its scope, and no article may be claimed twice within the commit.
+func stageClusters(scope sk.DataScope, pk string, run *domain.DedupRun, clusters []domain.DuplicateCluster) ([]row, error) {
+	mismatch := &application.Error{Code: application.CodeRefused, Detail: "the clusters committed are not the ones the pass recorded"}
+	recorded := make(map[string]struct{}, len(clusters))
+	for _, id := range run.Clusters() {
+		recorded[id.String()] = struct{}{}
+	}
+	staged := make([]row, 0, len(clusters)*3)
+	owners := make(map[string]string)
+	for _, cluster := range clusters {
+		if !cluster.Scope().Equal(scope) {
+			return nil, &KeyError{detail: "a cluster belonging to another scope cannot be written here"}
+		}
+		owner := cluster.Id().String()
+		if _, ok := recorded[owner]; !ok {
+			return nil, mismatch
+		}
+		delete(recorded, owner)
+		sortKey, err := ClusterSortKey(cluster.Id())
+		if err != nil {
+			return nil, err
+		}
+		record, err := toClusterRecord(scope, cluster)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, row{pk: pk, sk: sortKey, cluster: &record})
+		for _, m := range cluster.Members() {
+			memberKey, err := MemberSortKey(m.Id())
+			if err != nil {
+				return nil, err
+			}
+			if claimed, twice := owners[memberKey]; twice && claimed != owner {
+				return nil, &application.Error{
+					Code:   application.CodeAlreadyExists,
+					Detail: "one commit claims an article for two clusters",
+				}
+			}
+			owners[memberKey] = owner
+			member := owner
+			staged = append(staged, row{pk: pk, sk: memberKey, member: &member})
+		}
+	}
+	if len(recorded) != 0 {
+		return nil, mismatch
+	}
+	return staged, nil
 }
 
 func runKeys(scope sk.DataScope, id domain.RunId) (string, string, error) {
@@ -175,61 +291,6 @@ func (c Clusters) Load(ctx context.Context, scope sk.DataScope, id domain.Cluste
 		return domain.DuplicateCluster{}, notFound("cluster")
 	}
 	return fromClusterRecord(scope, *found.cluster)
-}
-
-// SaveAll writes a pass's clusters together, reserving each article as it goes.
-//
-// The member reservation is what enforces "an article is in at most one
-// cluster" in storage rather than only in the aggregate: a second cluster
-// claiming an article already spoken for is refused here, where a real
-// conditional write would refuse it.
-func (c Clusters) SaveAll(ctx context.Context, scope sk.DataScope, clusters []domain.DuplicateCluster) error {
-	pk, err := PartitionKey(scope)
-	if err != nil {
-		return err
-	}
-	staged := make(map[string]row, len(clusters)*3)
-	for _, cluster := range clusters {
-		if !cluster.Scope().Equal(scope) {
-			return &KeyError{detail: "a cluster belonging to another scope cannot be written here"}
-		}
-		sortKey, err := ClusterSortKey(cluster.Id())
-		if err != nil {
-			return err
-		}
-		record, err := toClusterRecord(scope, cluster)
-		if err != nil {
-			return err
-		}
-		staged[rowKey(pk, sortKey)] = row{pk: pk, sk: sortKey, cluster: &record}
-		for _, m := range cluster.Members() {
-			memberKey, err := MemberSortKey(m.Id())
-			if err != nil {
-				return err
-			}
-			owner := cluster.Id().String()
-			staged[rowKey(pk, memberKey)] = row{pk: pk, sk: memberKey, member: &owner}
-		}
-	}
-
-	c.store.mu.Lock()
-	defer c.store.mu.Unlock()
-	for key, staging := range staged {
-		existing, exists := c.store.rows[key]
-		if !exists || staging.member == nil {
-			continue
-		}
-		if existing.member != nil && *existing.member != *staging.member {
-			return &application.Error{
-				Code:   application.CodeAlreadyExists,
-				Detail: "an article already belongs to another cluster in this scope",
-			}
-		}
-	}
-	for key, staging := range staged {
-		c.store.rows[key] = staging
-	}
-	return nil
 }
 
 func (c Clusters) List(ctx context.Context, scope sk.DataScope, page application.PageRequest) (application.ClusterPage, error) {
@@ -296,10 +357,11 @@ func (p Proposals) Create(ctx context.Context, scope sk.DataScope, proposal *dom
 	if _, exists := p.store.rows[rowKey(pk, sortKey)]; exists {
 		return &application.Error{Code: application.CodeAlreadyExists, Detail: "a proposal with that id already exists in this scope"}
 	}
-	if err := p.store.appendOutbox(scope, events); err != nil {
+	outbox, err := p.store.stageOutbox(scope, events)
+	if err != nil {
 		return err
 	}
-	p.store.rows[rowKey(pk, sortKey)] = row{pk: pk, sk: sortKey, proposal: &record}
+	p.store.apply(append(outbox, row{pk: pk, sk: sortKey, proposal: &record}))
 	return nil
 }
 
@@ -324,10 +386,11 @@ func (p Proposals) Save(ctx context.Context, scope sk.DataScope, proposal *domai
 	if existing.proposal.State != string(domain.ProposalOpen) {
 		return conflict("merge proposal")
 	}
-	if err := p.store.appendOutbox(scope, events); err != nil {
+	outbox, err := p.store.stageOutbox(scope, events)
+	if err != nil {
 		return err
 	}
-	p.store.rows[rowKey(pk, sortKey)] = row{pk: pk, sk: sortKey, proposal: &record}
+	p.store.apply(append(outbox, row{pk: pk, sk: sortKey, proposal: &record}))
 	return nil
 }
 
@@ -376,35 +439,50 @@ func proposalKeys(scope sk.DataScope, id domain.ClusterId) (string, string, erro
 
 // --- outbox --------------------------------------------------------------------
 
-// appendOutbox writes the facts in the same critical section as the aggregate,
-// which is what "committed with the decision" means here. The caller holds the
-// lock.
-func (s *Store) appendOutbox(scope sk.DataScope, events []domain.Event) error {
+// stageOutbox builds the outbox rows for a commit without touching the store,
+// numbering them after the last sequence applied. A fact from another scope
+// refuses the whole commit before any row lands. The caller holds the lock and
+// applies the rows with the aggregate's in the same critical section, which is
+// what "committed with the decision" means here.
+func (s *Store) stageOutbox(scope sk.DataScope, events []domain.Event) ([]row, error) {
 	pk, err := OutboxPartitionKey(scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tenant, err := tenantOf(scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	staged := make([]row, 0, len(events))
+	sequence := s.sequence
 	for _, e := range events {
 		if !e.Scope().Equal(scope) {
-			return &KeyError{detail: "a fact belonging to another scope cannot be written to this outbox"}
+			return nil, &KeyError{detail: "a fact belonging to another scope cannot be written to this outbox"}
 		}
-		s.sequence++
-		sortKey, err := OutboxSortKey(s.sequence, e.EventName())
+		sequence++
+		sortKey, err := OutboxSortKey(sequence, e.EventName())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		record := OutboxRecord{
-			SchemaVersion: schemaVersion, TenantId: tenant, Sequence: s.sequence,
+			SchemaVersion: schemaVersion, TenantId: tenant, Sequence: sequence,
 			EventName: e.EventName(), AggregateType: e.AggregateType(), AggregateId: e.AggregateId(),
 			Version: e.AggregateVersion(), OccurredAt: e.OccurredAt(), Event: e,
 		}
-		s.rows[rowKey(pk, sortKey)] = row{pk: pk, sk: sortKey, outbox: &record}
+		staged = append(staged, row{pk: pk, sk: sortKey, outbox: &record})
 	}
-	return nil
+	return staged, nil
+}
+
+// apply writes rows that have already been validated. It cannot fail, so a
+// commit that reaches it lands whole. The caller holds the lock.
+func (s *Store) apply(rows []row) {
+	for _, r := range rows {
+		s.rows[rowKey(r.pk, r.sk)] = r
+		if r.outbox != nil && r.outbox.Sequence > s.sequence {
+			s.sequence = r.outbox.Sequence
+		}
+	}
 }
 
 // PendingFacts returns one scope's outbox in sequence order. A relay reads one
