@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +69,26 @@ type rules struct {
 		Path   string `json:"path"`
 		Reason string `json:"reason"`
 	} `json:"testOnlyPackages"`
+	KeyLiterals keyLiteralRules `json:"keyLiterals"`
+}
+
+// keyLiteralRules is the keyLiterals section: where a hand-built key may still
+// be spelled, and until which slice.
+type keyLiteralRules struct {
+	Literals         []string              `json:"literals"`
+	SegmentPattern   string                `json:"segmentPattern"`
+	ExemptSuffixes   []string              `json:"exemptSuffixes"`
+	ExemptPackages   []string              `json:"exemptPackages"`
+	PendingMigration []keyLiteralExemption `json:"pendingMigration"`
+	Reason           string                `json:"reason"`
+}
+
+// keyLiteralExemption names one package directory, or one file, whose raw key
+// literals predate the key grammar, and the slices that remove them.
+type keyLiteralExemption struct {
+	Path      string   `json:"path"`
+	RemovedBy []string `json:"removedBy"`
+	Reason    string   `json:"reason"`
 }
 
 type finding struct {
@@ -163,6 +184,11 @@ func check(root string, cfg rules) ([]finding, error) {
 	// file is still recognised.
 	packageDeclarations := map[string]contextDeclarations{}
 
+	keys, err := newKeyLiteralCheck(cfg.KeyLiterals)
+	if err != nil {
+		return nil, err
+	}
+
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -229,9 +255,13 @@ func check(root string, cfg rules) ([]finding, error) {
 			out = append(out, checkContextValues(rel, file, declared, line)...)
 		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
+		out = append(out, keys.check(rel, dir, file, line)...)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return append(out, keys.stale(root)...), nil
 }
 
 func checkPackageName(rel, name string, cfg rules, line int) []finding {
@@ -488,6 +518,141 @@ func checkTenantLiterals(rel, dir string, cfg rules, file *ast.File, line func(t
 		}
 		return true
 	})
+	return out
+}
+
+// keyLiteralCheck refuses a hand-built DynamoDB key in shipped code. Keys are
+// rendered by internal/platform/keygrammar from a DataScope and typed segments
+// (ADR-0003 clause 2 and its 2026-09-24 amendment); a literal that spells a
+// scope prefix or an upper-case key segment anywhere else is a key built by
+// hand.
+//
+// Two shapes are refused. The scope prefixes (TENANT#, PLATFORM#) are the ones
+// the ADR names. The segment pattern is what makes the rule see the six
+// contexts it exists for: each renders its scope through DataScope.String and
+// appends "#OUTBOX" or "ARTICLE#" to it, so no literal of theirs contains
+// TENANT# at all.
+//
+// Like the sentinel rule it is syntax-only. A concatenation made entirely of
+// string literals is folded; a segment assembled from a named constant and a
+// separator rune, or rendered by fmt from parts, is not seen.
+//
+// The exemption list is meant to shrink. An entry whose path still exists but
+// no longer holds a key literal is itself a finding, so the slice that removes
+// a context's last hand-built key must also remove its entry.
+type keyLiteralCheck struct {
+	rules      keyLiteralRules
+	segment    *regexp.Regexp
+	suppressed map[string]int
+}
+
+func newKeyLiteralCheck(rules keyLiteralRules) (*keyLiteralCheck, error) {
+	c := &keyLiteralCheck{rules: rules, suppressed: map[string]int{}}
+	if rules.SegmentPattern != "" {
+		re, err := regexp.Compile(rules.SegmentPattern)
+		if err != nil {
+			return nil, fmt.Errorf("keyLiterals.segmentPattern: %w", err)
+		}
+		c.segment = re
+	}
+	for i, entry := range rules.PendingMigration {
+		if entry.Path == "" || len(entry.RemovedBy) == 0 || entry.Reason == "" {
+			return nil, fmt.Errorf("keyLiterals.pendingMigration[%d] needs a path, the slices that remove it (removedBy) and a reason", i)
+		}
+		c.suppressed[entry.Path] = 0
+	}
+	return c, nil
+}
+
+// spells reports what a string constant spells, if it spells a key.
+func (c *keyLiteralCheck) spells(value string) (string, bool) {
+	for _, literal := range c.rules.Literals {
+		if literal != "" && strings.Contains(value, literal) {
+			return fmt.Sprintf("the string constant %q spells the key prefix %q", value, literal), true
+		}
+	}
+	if c.segment != nil && c.segment.MatchString(value) {
+		return fmt.Sprintf("the string constant %q spells a key segment", value), true
+	}
+	return "", false
+}
+
+// exemption returns the pending-migration entry covering a file, matched by
+// its package directory or by the file itself.
+func (c *keyLiteralCheck) exemption(rel, dir string) (keyLiteralExemption, bool) {
+	for _, entry := range c.rules.PendingMigration {
+		if entry.Path == dir || entry.Path == rel {
+			return entry, true
+		}
+	}
+	return keyLiteralExemption{}, false
+}
+
+func (c *keyLiteralCheck) check(rel, dir string, file *ast.File, line func(token.Pos) int) []finding {
+	for _, suffix := range c.rules.ExemptSuffixes {
+		if strings.HasSuffix(rel, suffix) {
+			return nil
+		}
+	}
+	for _, pkg := range c.rules.ExemptPackages {
+		if dir == pkg {
+			return nil
+		}
+	}
+	entry, pending := c.exemption(rel, dir)
+
+	var out []finding
+	visit := func(pos token.Pos, value string) {
+		detail, found := c.spells(value)
+		if !found {
+			return
+		}
+		if pending {
+			c.suppressed[entry.Path]++
+			return
+		}
+		out = append(out, finding{rule: "key-literal", file: rel, line: line(pos),
+			detail: detail, reason: c.rules.Reason})
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch expr := n.(type) {
+		case *ast.BasicLit:
+			if expr.Kind != token.STRING {
+				return true
+			}
+			if value, err := strconv.Unquote(expr.Value); err == nil {
+				visit(expr.Pos(), value)
+			}
+		case *ast.BinaryExpr:
+			// A key spelled across a literal concatenation is still a key.
+			// Anything a part spells the whole spells too, so the parts are not
+			// visited again once the whole has been.
+			if folded, ok := foldStringConcat(expr); ok {
+				visit(expr.Pos(), folded)
+				return false
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// stale reports every exemption whose path exists but held no key literal.
+// A path that does not exist is left to the repository's own test of the
+// real configuration, so fixture modules need not recreate every context.
+func (c *keyLiteralCheck) stale(root string) []finding {
+	var out []finding
+	for _, entry := range c.rules.PendingMigration {
+		if c.suppressed[entry.Path] > 0 {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(entry.Path))); err != nil {
+			continue
+		}
+		out = append(out, finding{rule: "key-literal-exemption-stale", file: "tools/config/architecture-boundaries.json", line: 1,
+			detail: fmt.Sprintf("the keyLiterals exemption for %s (removed by %s) no longer covers any key literal", entry.Path, strings.Join(entry.RemovedBy, ", ")),
+			reason: "The exemption list only shrinks: the slice that removes a path's last hand-built key removes its entry in the same pull request, so the rule then guards that path too."})
+	}
 	return out
 }
 
