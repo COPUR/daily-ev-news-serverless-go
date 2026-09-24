@@ -89,7 +89,7 @@ func (s *Store) stageOutbox(scope sk.DataScope, events []domain.Event) ([]write,
 			return nil, 0, err
 		}
 		record := OutboxRecord{
-			SchemaVersion: schemaVersion, TenantId: tenant, Sequence: sequence,
+			SchemaVersion: outboxSchemaVersion, TenantId: tenant, Sequence: sequence,
 			EventName: e.EventName(), AggregateType: e.AggregateType(), AggregateId: e.AggregateId(),
 			Version: e.AggregateVersion(), OccurredAt: e.OccurredAt(), Event: e,
 		}

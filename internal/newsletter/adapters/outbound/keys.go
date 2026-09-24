@@ -57,7 +57,14 @@ const (
 	versionLabel   keygrammar.Label         = "VER"
 	listQuery      keygrammar.Query         = "NEWSLETTERS"
 	listLabel      keygrammar.Label         = "NEWSLETTER"
-	schemaVersion                           = 1
+)
+
+// Record schema versions. The document, version and body records took their
+// aggregate-partition shape in DKP-03 and the inventory attribute in DKP-09,
+// so they are version 2. The outbox row keeps version 1 until DKP-15 re-keys it.
+const (
+	schemaVersion       = 2
+	outboxSchemaVersion = 1
 )
 
 // listBuckets is the listing index's bucket scheme. Its count is one; raising
