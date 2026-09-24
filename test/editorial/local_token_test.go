@@ -52,6 +52,7 @@ func newLocalRig(t *testing.T, withLocal bool) *localRig {
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
 		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)

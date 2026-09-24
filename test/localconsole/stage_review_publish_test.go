@@ -27,7 +27,7 @@ func TestThePublishFormsDefaultTimeIsAcceptedByTheRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		review, err := newReviewStage(admission, clock, log, []string{cover}, "cell-local")
+		review, err := newReviewStage(admission, clock, log, []string{cover}, "cell-local", testCursorKeys(t))
 		if err != nil {
 			t.Fatal(err)
 		}

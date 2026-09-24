@@ -584,7 +584,9 @@ func (r *MemoryArticleRepository) Inventory(_ context.Context, scope sk.DataScop
 // on that entry's day, strictly after it, and moves on through later days. So
 // every entry is returned once across a page boundary, including two entries
 // in the same second. The cursor is checked to be a sort key this adapter
-// renders (it is signed in DKP-17). The listing reads index entries only.
+// renders. It is adapter-internal: the inbound adapter seals it before a
+// caller sees it and opens it before it arrives here (DKP-17), so no caller
+// holds a raw key. The listing reads index entries only.
 func (r *MemoryArticleRepository) ListByState(_ context.Context, scope sk.DataScope, state domain.EditorialState, page application.PageRequest) (application.SummaryPage, error) {
 	if err := requireTenant(scope); err != nil {
 		return application.SummaryPage{}, err

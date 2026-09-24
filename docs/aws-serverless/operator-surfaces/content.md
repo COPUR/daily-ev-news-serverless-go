@@ -57,6 +57,7 @@ and no decision can outlive the revision it was made against.
 | The cover-asset gateways: the empty one and the development allowlist | `internal/content/adapters/outbound/developmentmedia.go` |
 | Isolation fixtures | `internal/content/application/tenant_isolation_test.go`, `internal/content/adapters/outbound/tenant_isolation_test.go`, `internal/content/adapters/inbound/tenant_isolation_test.go` |
 | The composition root and its configuration | `cmd/content-editorial-api/main.go` |
+| Sealed page cursors: the key ring port, the development key source, seal and open (DKP-17) | `internal/platform/cursor/{keyring.go,token.go}`; fixtures in `test/editorial/cursor_test.go` |
 | The console's review stage: verbs from the table at request time | `test/localconsole/stage_review.go`; `TestTheReviewStageOffersExactlyTheTransitionTablesVerbs` in `test/localconsole/main_test.go` |
 | Decisions | `docs/adr/ADR-0022-content-editorial-vertical-slice.md` (decisions 1, 3, 4, 6), `docs/adr/ADR-0026-pipeline-seams.md`, `docs/adr/ADR-0029-local-development-principal-source.md`, ADR-0033 |
 | Target operations and dispositions | `docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §6; `docs/api/API_CATALOGUE.md` §4.7 (`articles.*`); `docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md` §3.2 |
@@ -193,7 +194,7 @@ Every answer carries `Content-Type: application/json; charset=utf-8`,
 | Operation | Method and path | Use case | Grant | Success | Request | Response | Refusals | BOM row |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | draft (no catalogue operation) | `POST .../articles` | `Draft` | `editorial:review` | 201 | `articleId`?, `headline`, `body`, `locale`, `model`?{`provider`,`model`,`mode`} | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_already_exists`, `internal_error` | FN-API-16 |
-| `articles.list` | `GET .../articles?state=&limit=&cursor=` | `ListByState` | `news:read` | 200 | `state` (required; one of the five), `limit` (default 25, at most 100), `cursor` (verbatim) | `items[]{articleId, headline, locale, state, version, currentRevision, contentHash}`, `nextCursor`? | `unauthenticated`, `not_admitted`, `invalid_request`, `internal_error` | FN-API-16 (the catalogue's target read is FN-API-01 `query-api`; see below) |
+| `articles.list` | `GET .../articles?state=&limit=&cursor=` | `ListByState` | `news:read` | 200 | `state` (required; one of the five), `limit` (default 25, at most 100), `cursor` (opaque, sealed; bound to the tenant and the `state`) | `items[]{articleId, headline, locale, state, version, currentRevision, contentHash}`, `nextCursor`? | `unauthenticated`, `not_admitted`, `invalid_request`, `internal_error` | FN-API-16 (the catalogue's target read is FN-API-01 `query-api`; see below) |
 | `articles.get` | `GET .../articles/{articleId}` | `GetArticle` | `news:read` | 200 | — | article view | `unauthenticated`, `not_admitted`, `invalid_request`, `article_not_found`, `internal_error` | FN-API-16 (the catalogue's target read is FN-API-01) |
 | revise (no catalogue operation) | `POST .../articles/{articleId}/revisions` | `Revise` | `editorial:review` | 200 | `expectedVersion`, `headline`, `body`, `locale`, `model`? | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `not_editable`, `internal_error` | FN-API-16 |
 | `articles.review` (submit) | `POST .../articles/{articleId}/submit-for-review` | `SubmitForReview` | `editorial:review` | 200 | `expectedVersion`, `reason`? (ignored) | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `illegal_transition`, `internal_error` | FN-API-16 |
@@ -216,9 +217,25 @@ Notes that bind the routes:
 - **`state` is required on the listing.** `ListByState` parses it with
   `ParseEditorialState`, so an absent or unknown state is `invalid_request`,
   not "every state". The console asks for `DRAFT` when no tab is chosen.
-- **The cursor** is the repository's, passed back verbatim and never
-  rendered; it carries no tenant, which is in the partition key derived from
-  the admitted scope. Drop it on tenant switch.
+- **The cursor** is opaque and signed (NFR-CAP-009; data key design slice
+  DKP-17). The repository's own cursor, a state index sort key, never leaves
+  the inbound adapter: `list` seals it with `internal/platform/cursor` into
+  unpadded base64url of a version byte, the signing key's id, the inner
+  cursor and an HMAC-SHA256 over the version, the key id, the admitted scope,
+  the listing name `content.articles.list`, the requested `state` and the
+  inner cursor. An incoming cursor is opened under the admitted scope and the
+  requested `state` before the use case runs. A forged, truncated,
+  non-canonical or garbage cursor, one issued to another tenant, one issued
+  for another `state`, and one signed by a key the ring has retired are all
+  `invalid_request`; the cause is logged, never returned. `limit` is not
+  bound, so a client may change the page size between pages. Pass the cursor
+  back verbatim, never render or parse it, and drop it on tenant switch.
+  Keys come from `CONTENT_API_CURSOR_KEY` (the signing key) and
+  `CONTENT_API_CURSOR_PREVIOUS_KEYS` (keys that still verify during a
+  rotation), each `<keyId>:<hex material>` with at least 32 bytes; neither
+  is ever committed. The deployable does not start without a signing key,
+  and in a deployed runtime it does not start at all until a secret-store key
+  ring exists: the environment is the development key source only.
 - **`articles.review` is six sub-resources here.** The catalogue's one
   `POST /v1/articles/{articleId}/reviews` with a body naming the transition
   is served as one route per transition, so the verb is in the route pattern
@@ -270,7 +287,7 @@ any other `*domain.Error` as `invalid_request`, and anything else as
 | `cover_asset_required` | 422 | a validated cover asset is required before approval | `application.ErrCoverNotValid` when the `MediaGateway` says the correlation is not a validated asset in this scope; `domain.ErrCoverAssetRequired` for a zero cover, which `ParseMediaCorrelationId` pre-empts as `invalid_request` |
 | `publish_time_required` | 422 | publication requires an explicit timestamp at or after the approval | `domain.ErrPublishTimeRequired` from `Publish`: a zero `publishAt`, or one before the approval's decision time |
 | `media_unavailable` | 503 | the media gateway could not be reached | `application.ErrMediaUnavailable` wrapping the gateway's error. Not the operator's to fix; the one refusal that earns a retry affordance |
-| `invalid_request` | 400 | the request is not a valid editorial command | `application.ErrInvalidCommand`: an article id outside the grammar, a headline, body or locale outside the value rules, incomplete model attribution, an enrichment without a model, an approval whose revision number, content hash or cover asset does not parse, an unknown `state` on the listing; and any unmatched `*domain.Error`, such as the aggregate's own actor and approval checks that the use case pre-empts |
+| `invalid_request` | 400 | the request is not a valid editorial command | `application.ErrInvalidCommand`: an article id outside the grammar, a headline, body or locale outside the value rules, incomplete model attribution, an enrichment without a model, an approval whose revision number, content hash or cover asset does not parse, an unknown `state` on the listing, a listing `cursor` that does not open under the admitted scope and requested `state` (forged, truncated, another tenant's, another state's, or signed by a retired key; DKP-17); and any unmatched `*domain.Error`, such as the aggregate's own actor and approval checks that the use case pre-empts |
 | `invalid_request_body` | 400 / 413 | the request body could not be read as this operation's contract | the bounded strict decoder: malformed JSON, an unknown field, a wrong-typed field; a second document carries its own fixed message under the same code; over the bound is 413 |
 | `internal_error` | 500 | the request could not be completed | `application.ErrMisconfigured`; a repository or key failure; anything unmatched |
 

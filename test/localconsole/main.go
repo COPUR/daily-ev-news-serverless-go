@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -30,7 +31,20 @@ type config struct {
 	tenants     []string
 	placement   string
 	coverAssets string
+	// cursorKeys sign the page cursors every mounted route hands out
+	// (NFR-CAP-009, DKP-17).
+	cursorKeys *cursor.StaticKeyRing
 }
+
+// The console's page-cursor key variables, in the development key source's
+// <keyId>:<hex material> form. Unset, the console generates a per-process
+// key, as it does for CONSOLE_LOCAL_KEY: a cursor lives as long as the
+// process, and a key that is never written down cannot be committed.
+const (
+	consoleCursorKeyVariable         = "CONSOLE_CURSOR_KEY"
+	consoleCursorPreviousKeyVariable = "CONSOLE_CURSOR_PREVIOUS_KEYS"
+	consoleGeneratedCursorKeyId      = "console-process"
+)
 
 // loadConfig reads the environment. The signing key is generated per process
 // when none is given: the credential it signs lives as long as the process,
@@ -62,6 +76,25 @@ func loadConfig(getenv func(string) string) (config, error) {
 	} else {
 		cfg.key = make([]byte, 32)
 		if _, err := rand.Read(cfg.key); err != nil {
+			return config{}, err
+		}
+	}
+	if getenv(consoleCursorKeyVariable) != "" || getenv(consoleCursorPreviousKeyVariable) != "" {
+		keys, err := cursor.LoadDevelopmentKeyRing(getenv, consoleCursorKeyVariable, consoleCursorPreviousKeyVariable)
+		if err != nil {
+			return config{}, err
+		}
+		cfg.cursorKeys = keys
+	} else {
+		material := make([]byte, cursor.MinKeyBytes)
+		if _, err := rand.Read(material); err != nil {
+			return config{}, err
+		}
+		key, err := cursor.NewKey(consoleGeneratedCursorKeyId, material)
+		if err != nil {
+			return config{}, err
+		}
+		if cfg.cursorKeys, err = cursor.NewStaticKeyRing(key); err != nil {
 			return config{}, err
 		}
 	}

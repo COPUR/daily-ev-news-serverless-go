@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
@@ -28,6 +29,7 @@ type Handler struct {
 	principals   PrincipalSource
 	admission    AdmissionSource
 	clock        sk.Clock
+	cursors      *cursor.Sealer
 	log          *slog.Logger
 	maxStaleness time.Duration
 	maxBodyBytes int64
@@ -35,10 +37,15 @@ type Handler struct {
 
 // Options configure a Handler. MaxStaleness bounds how long an admission
 // decision may be reused; it is minutes, not a session.
+//
+// CursorKeys is required: the listing hands out no cursor it cannot sign
+// (NFR-CAP-009, DKP-17), so a composition root without a key ring does not
+// start rather than serving raw sort keys.
 type Options struct {
 	MaxStaleness time.Duration
 	MaxBodyBytes int64
 	Logger       *slog.Logger
+	CursorKeys   cursor.KeyRing
 }
 
 // NewHandler wires the transport. Nothing request-, user-, tenant- or
@@ -55,6 +62,12 @@ func NewHandler(svc *application.Service, principals PrincipalSource, admission 
 		return nil, errors.New("inbound: no clock")
 	case opts.MaxStaleness <= 0:
 		return nil, errors.New("inbound: admission staleness bound must be positive")
+	case opts.CursorKeys == nil:
+		return nil, errors.New("inbound: no cursor key ring")
+	}
+	cursors, err := cursor.NewSealer(opts.CursorKeys)
+	if err != nil {
+		return nil, errors.New("inbound: the cursor key ring has no usable signing key")
 	}
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = DefaultMaxBodyBytes
@@ -63,7 +76,7 @@ func NewHandler(svc *application.Service, principals PrincipalSource, admission 
 		opts.Logger = slog.Default()
 	}
 	return &Handler{
-		svc: svc, principals: principals, admission: admission, clock: clock,
+		svc: svc, principals: principals, admission: admission, clock: clock, cursors: cursors,
 		log: opts.Logger, maxStaleness: opts.MaxStaleness, maxBodyBytes: opts.MaxBodyBytes,
 	}, nil
 }
@@ -349,18 +362,53 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	h.write(w, r, http.StatusOK, toArticleViewResponse(view))
 }
 
+// articlesListing names the articles.list query in every cursor it issues, so
+// a cursor from another listing never opens here.
+const articlesListing = "content.articles.list"
+
+// list pages the articles in one editorial state.
+//
+// The cursor a caller sees is sealed (NFR-CAP-009, DKP-17): the repository's
+// own cursor, a sort key, never leaves this adapter as it is. An incoming
+// cursor is opened under the admitted scope and the requested state before
+// the use case is called, so a cursor issued to another tenant, for another
+// state, signed by a retired key, forged or truncated is refused as
+// invalid_request and never reaches the repository. The page size is not
+// bound: a caller may change it between pages.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	tctx, asserted, ok := h.contextFor(w, r)
 	if !ok {
 		return
 	}
-	page, err := h.svc.ListByState(r.Context(), tctx, asserted, r.URL.Query().Get("state"),
-		application.PageRequest{Limit: atoiOrZero(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor")})
+	query := r.URL.Query()
+	state := query.Get("state")
+	binding := cursor.Binding{Listing: articlesListing, Filter: []string{state}}
+	inner := ""
+	if presented := query.Get("cursor"); presented != "" {
+		opened, err := h.cursors.Open(tctx.Scope(), binding, presented)
+		if err != nil {
+			status, p := statusFor(application.ErrInvalidCommand)
+			h.refuse(w, r, status, p.Code, p.Message, err)
+			return
+		}
+		inner = string(opened)
+	}
+	page, err := h.svc.ListByState(r.Context(), tctx, asserted, state,
+		application.PageRequest{Limit: atoiOrZero(query.Get("limit")), Cursor: inner})
 	if err != nil {
 		h.respond(w, r, http.StatusOK, nil, err)
 		return
 	}
-	h.respond(w, r, http.StatusOK, toListResponse(page), nil)
+	next := ""
+	if page.NextCursor != "" {
+		next, err = h.cursors.Seal(tctx.Scope(), binding, []byte(page.NextCursor))
+		if err != nil {
+			status, p := statusFor(application.ErrMisconfigured)
+			h.refuse(w, r, status, p.Code, p.Message, err)
+			return
+		}
+	}
+	h.respond(w, r, http.StatusOK, toListResponse(page, next), nil)
 }
 
 func atoiOrZero(raw string) int {
@@ -390,8 +438,10 @@ type summaryResponse struct {
 	ContentHash     string `json:"contentHash"`
 }
 
-func toListResponse(page application.SummaryPage) listResponse {
-	out := listResponse{Items: make([]summaryResponse, 0, len(page.Items)), NextCursor: page.NextCursor}
+// toListResponse maps a page. nextCursor is the sealed token, never the
+// repository's cursor.
+func toListResponse(page application.SummaryPage, nextCursor string) listResponse {
+	out := listResponse{Items: make([]summaryResponse, 0, len(page.Items)), NextCursor: nextCursor}
 	for _, item := range page.Items {
 		out.Items = append(out.Items, summaryResponse{
 			ArticleId: item.Id.String(), Headline: item.Headline.String(), Locale: item.Locale.String(),
