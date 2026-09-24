@@ -160,7 +160,7 @@ Content goes first as the reference; the other contexts follow its shape.
 
 | Slice | Items | Context | Change | Fixtures |
 | --- | --- | --- | --- | --- |
-| DKP-16 | DKB-09 | Content | Before recreating an article from a raw item, consult the erasure ledger port (DATA-16) and refuse an erased identifier | Tenant A: erase, then replay the same raw item, is refused; Tenant B's identical raw item id is unaffected |
+| DKP-16 | DKB-09 | Content (evidence only) | **Closed by evidence, as the owner decided; no Content code change.** No erasure ledger port is added to Content: erasure is whole-tenant (ADR-0013), and admission refuses a tenant in any state but active, so a raw-item replay for an erased tenant has no admitted context. Article-level erasure is not a capability today and needs a product requirement and an ADR before any code | `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` in `test/pipeline/erasure_replay_test.go`: Tenant A normalizes a raw item, reaches its tombstone through Tenant Management's administration use case and account transitions, and the same envelope (same event id) is refused at admission for the member and the relay at every step, writing nothing; Tenant B's identical raw item id normalizes to the same derived article id in its own scope; the platform scope is refused |
 | DKP-17 | DKB-12 | Content, then Workflow Operations (one slice each) | Cursors are signed and encoded at the inbound adapter; the outbound adapter never returns a raw key | Forged cursor refused; Tenant A's cursor presented under Tenant B's scope refused |
 
 ## 5. Definition of done for every slice
