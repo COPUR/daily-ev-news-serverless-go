@@ -18,7 +18,7 @@ func TestReviseRejectAndResubmitOverHttp(t *testing.T) {
 
 	resp, raw := r.do(http.MethodPost, base+"/revisions", map[string]any{
 		"expectedVersion": created["version"], "headline": "Charging corridor opens early",
-		"body": "It opened a week ahead of schedule.", "locale": "en", "actorId": "editor-17"})
+		"body": "It opened a week ahead of schedule.", "locale": "en"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("revise: %d %s", resp.StatusCode, raw)
 	}
@@ -29,7 +29,7 @@ func TestReviseRejectAndResubmitOverHttp(t *testing.T) {
 	}
 
 	resp, raw = r.do(http.MethodPost, base+"/submit-for-review", map[string]any{
-		"expectedVersion": revised["version"], "actorId": "editor-17"})
+		"expectedVersion": revised["version"]})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("submit: %d %s", resp.StatusCode, raw)
 	}
@@ -37,7 +37,7 @@ func TestReviseRejectAndResubmitOverHttp(t *testing.T) {
 	mustJSON(t, raw, &submitted)
 
 	resp, raw = r.do(http.MethodPost, base+"/rejection", map[string]any{
-		"expectedVersion": submitted["version"], "actorId": "chief-3", "reason": "needs a second source"})
+		"expectedVersion": submitted["version"], "reason": "needs a second source"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("reject: %d %s", resp.StatusCode, raw)
 	}
@@ -54,7 +54,7 @@ func TestWithdrawApprovalAndArchiveOverHttp(t *testing.T) {
 	base := r.articlesPath(tenanttest.TenantARaw) + "/" + created["articleId"].(string)
 
 	resp, raw := r.do(http.MethodPost, base+"/submit-for-review", map[string]any{
-		"expectedVersion": created["version"], "actorId": "editor-17"})
+		"expectedVersion": created["version"]})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("submit: %d %s", resp.StatusCode, raw)
 	}
@@ -63,7 +63,7 @@ func TestWithdrawApprovalAndArchiveOverHttp(t *testing.T) {
 
 	resp, raw = r.do(http.MethodPost, base+"/approval", map[string]any{
 		"expectedVersion": submitted["version"], "revision": submitted["currentRevision"],
-		"contentHash": submitted["contentHash"], "coverAsset": coverRaw, "actorId": "chief-3"})
+		"contentHash": submitted["contentHash"], "coverAsset": coverRaw})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve: %d %s", resp.StatusCode, raw)
 	}
@@ -71,7 +71,7 @@ func TestWithdrawApprovalAndArchiveOverHttp(t *testing.T) {
 	mustJSON(t, raw, &approved)
 
 	resp, raw = r.do(http.MethodDelete, base+"/approval", map[string]any{
-		"expectedVersion": approved["version"], "actorId": "chief-3"})
+		"expectedVersion": approved["version"]})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("withdraw: %d %s", resp.StatusCode, raw)
 	}
@@ -84,13 +84,13 @@ func TestWithdrawApprovalAndArchiveOverHttp(t *testing.T) {
 	// Publication is refused now that the approval is gone.
 	r.clock.Advance(time.Minute)
 	resp, raw = r.do(http.MethodPost, base+"/publication", map[string]any{
-		"expectedVersion": withdrawn["version"], "publishAt": r.clock.Now().Format(time.RFC3339), "actorId": "chief-3"})
+		"expectedVersion": withdrawn["version"], "publishAt": r.clock.Now().Format(time.RFC3339)})
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("publish after withdrawal: %d %s", resp.StatusCode, raw)
 	}
 
 	resp, raw = r.do(http.MethodPost, base+"/archival", map[string]any{
-		"expectedVersion": withdrawn["version"], "actorId": "chief-3"})
+		"expectedVersion": withdrawn["version"]})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("archive: %d %s", resp.StatusCode, raw)
 	}
@@ -121,7 +121,7 @@ func TestEnrichmentOverHttpIsAdvisoryAndStopsAtApproval(t *testing.T) {
 	}
 
 	resp, raw = r.do(http.MethodPost, base+"/submit-for-review", map[string]any{
-		"expectedVersion": enriched["version"], "actorId": "editor-17"})
+		"expectedVersion": enriched["version"]})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("submit: %d %s", resp.StatusCode, raw)
 	}
@@ -130,7 +130,7 @@ func TestEnrichmentOverHttpIsAdvisoryAndStopsAtApproval(t *testing.T) {
 
 	resp, raw = r.do(http.MethodPost, base+"/approval", map[string]any{
 		"expectedVersion": submitted["version"], "revision": submitted["currentRevision"],
-		"contentHash": submitted["contentHash"], "coverAsset": coverRaw, "actorId": "chief-3"})
+		"contentHash": submitted["contentHash"], "coverAsset": coverRaw})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve: %d %s", resp.StatusCode, raw)
 	}
@@ -147,9 +147,10 @@ func TestEnrichmentOverHttpIsAdvisoryAndStopsAtApproval(t *testing.T) {
 	}
 }
 
-// A model draft is accepted; a model cannot be an actor on a transition, because
-// a transition takes an actor and a model attribution is not one.
-func TestAModelMayDraftButTransitionsNameAHuman(t *testing.T) {
+// A model draft is accepted, and every transition is recorded under the admitted
+// subject. A body that names its own actor is refused as an unknown field rather
+// than ignored, so a caller that believes it chose the actor learns it did not.
+func TestAModelMayDraftButNoBodyNamesItsActor(t *testing.T) {
 	r := newRig(t)
 	resp, raw := r.do(http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{
 		"headline": "Model-drafted headline", "body": "Model-drafted body.", "locale": "en",
@@ -161,10 +162,32 @@ func TestAModelMayDraftButTransitionsNameAHuman(t *testing.T) {
 	mustJSON(t, raw, &created)
 	base := r.articlesPath(tenanttest.TenantARaw) + "/" + created["articleId"].(string)
 
+	for _, actor := range []string{"", "chief-editor"} {
+		resp, raw = r.do(http.MethodPost, base+"/submit-for-review", map[string]any{
+			"expectedVersion": created["version"], "actorId": actor})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("a transition naming actor %q: %d %s", actor, resp.StatusCode, raw)
+		}
+		if code := problemCode(t, raw); code != "invalid_request_body" {
+			t.Errorf("a transition naming actor %q: code = %q, want invalid_request_body", actor, code)
+		}
+	}
+
+	// The refused bodies moved nothing: this submit names the version the draft
+	// was created at, and would be a version conflict otherwise.
 	resp, raw = r.do(http.MethodPost, base+"/submit-for-review", map[string]any{
-		"expectedVersion": created["version"], "actorId": ""})
+		"expectedVersion": created["version"]})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("submit: %d %s", resp.StatusCode, raw)
+	}
+	var submitted map[string]any
+	mustJSON(t, raw, &submitted)
+
+	resp, raw = r.do(http.MethodPost, base+"/approval", map[string]any{
+		"expectedVersion": submitted["version"], "revision": submitted["currentRevision"],
+		"contentHash": submitted["contentHash"], "coverAsset": coverRaw, "actorId": "chief-editor"})
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("an anonymous transition: %d %s", resp.StatusCode, raw)
+		t.Fatalf("an approval naming its actor: %d %s", resp.StatusCode, raw)
 	}
 }
 

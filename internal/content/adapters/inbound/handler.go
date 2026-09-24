@@ -105,13 +105,17 @@ func (h *Handler) contextFor(w http.ResponseWriter, r *http.Request) (sk.TenantC
 }
 
 // --- request bodies ------------------------------------------------------------
+//
+// No body names its actor. The actor is the admitted subject the use case takes
+// from the tenant context, and a body carrying an actorId is refused as an
+// unknown field rather than ignored: a caller that believes it chose the actor
+// should learn that it did not.
 
 type draftRequest struct {
 	ArticleId string     `json:"articleId"`
 	Headline  string     `json:"headline"`
 	Body      string     `json:"body"`
 	Locale    string     `json:"locale"`
-	ActorId   string     `json:"actorId"`
 	Model     *modelBody `json:"model"`
 }
 
@@ -120,13 +124,11 @@ type reviseRequest struct {
 	Headline        string     `json:"headline"`
 	Body            string     `json:"body"`
 	Locale          string     `json:"locale"`
-	ActorId         string     `json:"actorId"`
 	Model           *modelBody `json:"model"`
 }
 
-type actorRequest struct {
+type decisionRequest struct {
 	ExpectedVersion uint64 `json:"expectedVersion"`
-	ActorId         string `json:"actorId"`
 	Reason          string `json:"reason"`
 }
 
@@ -135,13 +137,11 @@ type approveRequest struct {
 	Revision        uint64 `json:"revision"`
 	ContentHash     string `json:"contentHash"`
 	CoverAsset      string `json:"coverAsset"`
-	ActorId         string `json:"actorId"`
 }
 
 type publishRequest struct {
 	ExpectedVersion uint64    `json:"expectedVersion"`
 	PublishAt       time.Time `json:"publishAt"`
-	ActorId         string    `json:"actorId"`
 }
 
 type enrichmentRequest struct {
@@ -199,7 +199,7 @@ func (h *Handler) draft(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Draft(r.Context(), tctx, application.DraftCommand{
 		AssertedTenant: asserted, ArticleId: body.ArticleId, Headline: body.Headline,
-		Body: body.Body, Locale: body.Locale, ActorId: body.ActorId, Model: body.Model.attribution(),
+		Body: body.Body, Locale: body.Locale, Model: body.Model.attribution(),
 	})
 	h.respondArticle(w, r, http.StatusCreated, res, err)
 }
@@ -215,7 +215,7 @@ func (h *Handler) revise(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Revise(r.Context(), tctx, application.ReviseCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"), ExpectedVersion: body.ExpectedVersion,
-		Headline: body.Headline, Body: body.Body, Locale: body.Locale, ActorId: body.ActorId,
+		Headline: body.Headline, Body: body.Body, Locale: body.Locale,
 		Model: body.Model.attribution(),
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
@@ -226,13 +226,13 @@ func (h *Handler) submitForReview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.SubmitForReview(r.Context(), tctx, application.SubmitForReviewCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -242,13 +242,13 @@ func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.Reject(r.Context(), tctx, application.RejectCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId, Reason: body.Reason,
+		ExpectedVersion: body.ExpectedVersion, Reason: body.Reason,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -264,7 +264,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Approve(r.Context(), tctx, application.ApproveCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"), ExpectedVersion: body.ExpectedVersion,
-		Revision: body.Revision, ContentHash: body.ContentHash, CoverAsset: body.CoverAsset, ActorId: body.ActorId,
+		Revision: body.Revision, ContentHash: body.ContentHash, CoverAsset: body.CoverAsset,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -274,13 +274,13 @@ func (h *Handler) withdrawApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.WithdrawApproval(r.Context(), tctx, application.WithdrawApprovalCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -296,7 +296,7 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Publish(r.Context(), tctx, application.PublishCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, PublishAt: body.PublishAt, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion, PublishAt: body.PublishAt,
 	})
 	// Publication is an irreversible external effect, so the response is a
 	// receipt of the committed intent rather than a claim about the outside
@@ -309,13 +309,13 @@ func (h *Handler) archive(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.Archive(r.Context(), tctx, application.ArchiveCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }

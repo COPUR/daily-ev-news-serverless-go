@@ -10,6 +10,10 @@ import "time"
 // AssertedTenant is whatever tenant value the transport carried — a path
 // segment, a header, a message attribute. It is checked against the admitted
 // context and can only ever cause a rejection. It never selects a tenant.
+//
+// No command a transport can reach names its actor. The actor of a draft,
+// a revision or a decision is the admitted subject, so one member cannot record
+// work or a decision as another.
 
 // DraftCommand creates a new article in DRAFT.
 type DraftCommand struct {
@@ -18,7 +22,6 @@ type DraftCommand struct {
 	Headline       string
 	Body           string
 	Locale         string
-	ActorId        string
 	Model          ModelAttribution // set when a model produced the draft
 }
 
@@ -37,8 +40,10 @@ type NormalizeRawItemCommand struct {
 	Headline       string
 	Body           string
 	Locale         string
-	ActorId        string
-	Model          ModelAttribution // set when a model performed the normalization
+	// ActorId is the service identity normalization is recorded under. The
+	// composition root configures it; no transport reaches this command.
+	ActorId string
+	Model   ModelAttribution // set when a model performed the normalization
 }
 
 // ReviseCommand appends a new revision to a DRAFT.
@@ -49,7 +54,6 @@ type ReviseCommand struct {
 	Headline        string
 	Body            string
 	Locale          string
-	ActorId         string
 	Model           ModelAttribution
 }
 
@@ -58,7 +62,6 @@ type SubmitForReviewCommand struct {
 	AssertedTenant  string
 	ArticleId       string
 	ExpectedVersion uint64
-	ActorId         string
 }
 
 // RejectCommand sends an article under review back to DRAFT.
@@ -66,7 +69,6 @@ type RejectCommand struct {
 	AssertedTenant  string
 	ArticleId       string
 	ExpectedVersion uint64
-	ActorId         string
 	Reason          string
 }
 
@@ -78,7 +80,6 @@ type ApproveCommand struct {
 	Revision        uint64
 	ContentHash     string
 	CoverAsset      string
-	ActorId         string
 }
 
 // WithdrawApprovalCommand invalidates an approval before it is acted on.
@@ -86,7 +87,6 @@ type WithdrawApprovalCommand struct {
 	AssertedTenant  string
 	ArticleId       string
 	ExpectedVersion uint64
-	ActorId         string
 }
 
 // PublishCommand records the public act.
@@ -95,7 +95,6 @@ type PublishCommand struct {
 	ArticleId       string
 	ExpectedVersion uint64
 	PublishAt       time.Time
-	ActorId         string
 }
 
 // ArchiveCommand takes an article out of circulation.
@@ -103,7 +102,6 @@ type ArchiveCommand struct {
 	AssertedTenant  string
 	ArticleId       string
 	ExpectedVersion uint64
-	ActorId         string
 }
 
 // ProposeEnrichmentCommand records an advisory model proposal.

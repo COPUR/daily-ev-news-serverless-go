@@ -98,11 +98,11 @@ func provenanceFor(actorId string, model ModelAttribution) (domain.Provenance, e
 	}
 	actor, err := domain.ParseActorId(actorId)
 	if err != nil {
-		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the command names no valid actor")
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the author is not a valid actor")
 	}
 	p, err := domain.HumanProvenance(actor)
 	if err != nil {
-		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the command names no valid actor")
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the author is not a valid actor")
 	}
 	return p, nil
 }
@@ -139,7 +139,7 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+	provenance, err := provenanceFor(tctx.Subject(), cmd.Model)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -285,10 +285,26 @@ func (s *Service) mutate(
 	return result(article), nil
 }
 
-func actorOf(rawActor string) (domain.ActorId, error) {
-	actor, err := domain.ParseActorId(rawActor)
+// person returns the admitted subject as the actor of an editorial decision,
+// refusing a service principal.
+//
+// The actor is never a command field. A command that named its own actor would
+// let one member record a decision as another, and the approval and its fact
+// would name someone who never made it (P-07, P-21; ADR-0025 decision 7 states
+// the same rule for Newsletter). Submission, rejection, approval, withdrawal,
+// publication and archival are decisions about what readers receive, so a
+// machine may draft here but may not decide (P-23).
+//
+// A service principal is refused exactly like a failed admission, for the same
+// reason scopeFor collapses its refusals.
+func person(tctx sk.TenantContext) (domain.ActorId, error) {
+	if tctx.IsSystem() {
+		return domain.ActorId{}, newError(CodeNotAdmitted,
+			"an editorial decision is a person's; a service principal cannot make it")
+	}
+	actor, err := domain.ParseActorId(tctx.Subject())
 	if err != nil {
-		return domain.ActorId{}, wrapError(CodeInvalidCommand, err, "the command names no valid actor")
+		return domain.ActorId{}, wrapError(CodeNotAdmitted, err, "the admitted context names nobody who could make this decision")
 	}
 	return actor, nil
 }
@@ -301,7 +317,7 @@ func (s *Service) Revise(ctx context.Context, tctx sk.TenantContext, cmd ReviseC
 			if err != nil {
 				return nil, err
 			}
-			provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+			provenance, err := provenanceFor(tctx.Subject(), cmd.Model)
 			if err != nil {
 				return nil, err
 			}
@@ -313,7 +329,7 @@ func (s *Service) Revise(ctx context.Context, tctx sk.TenantContext, cmd ReviseC
 func (s *Service) SubmitForReview(ctx context.Context, tctx sk.TenantContext, cmd SubmitForReviewCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -325,7 +341,7 @@ func (s *Service) SubmitForReview(ctx context.Context, tctx sk.TenantContext, cm
 func (s *Service) Reject(ctx context.Context, tctx sk.TenantContext, cmd RejectCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -339,7 +355,7 @@ func (s *Service) Reject(ctx context.Context, tctx sk.TenantContext, cmd RejectC
 func (s *Service) Approve(ctx context.Context, tctx sk.TenantContext, cmd ApproveCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, scope sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -371,7 +387,7 @@ func (s *Service) Approve(ctx context.Context, tctx sk.TenantContext, cmd Approv
 func (s *Service) WithdrawApproval(ctx context.Context, tctx sk.TenantContext, cmd WithdrawApprovalCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -383,7 +399,7 @@ func (s *Service) WithdrawApproval(ctx context.Context, tctx sk.TenantContext, c
 func (s *Service) Publish(ctx context.Context, tctx sk.TenantContext, cmd PublishCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -395,7 +411,7 @@ func (s *Service) Publish(ctx context.Context, tctx sk.TenantContext, cmd Publis
 func (s *Service) Archive(ctx context.Context, tctx sk.TenantContext, cmd ArchiveCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}

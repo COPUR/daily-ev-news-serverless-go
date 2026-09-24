@@ -29,7 +29,6 @@ func TestTenantIsolationTheSameArticleIdIsTwoDifferentArticles(t *testing.T) {
 			Headline:  "Headline for " + who.Name,
 			Body:      "Body for " + who.Name,
 			Locale:    "en",
-			ActorId:   "editor-" + who.Name,
 		}); err != nil {
 			t.Fatalf("Draft for %s: %v", who.Name, err)
 		}
@@ -59,7 +58,7 @@ func TestTenantIsolationAnotherTenantsArticleIsNotFound(t *testing.T) {
 
 	// Mutating it must fail the same way: existence is never observable.
 	_, err = f.svc.SubmitForReview(ctx, f.pair.B.Context, application.SubmitForReviewCommand{
-		ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "editor-b"})
+		ArticleId: sharedIdRaw, ExpectedVersion: 1})
 	if !application.IsNotFound(err) {
 		t.Fatalf("tenant B submitted tenant A's article: %v", err)
 	}
@@ -105,14 +104,14 @@ func TestTenantIsolationRefusedContextsNeverReachAStoragePort(t *testing.T) {
 			before := len(f.repo.calls)
 
 			if _, err := f.svc.Draft(ctx, refused, application.DraftCommand{
-				Headline: "h", Body: "b", Locale: "en", ActorId: "e"}); !errors.Is(err, application.ErrNotAdmitted) {
+				Headline: "h", Body: "b", Locale: "en"}); !errors.Is(err, application.ErrNotAdmitted) {
 				t.Errorf("Draft = %v, want ErrNotAdmitted", err)
 			}
 			if _, err := f.svc.GetArticle(ctx, refused, "", sharedIdRaw); !errors.Is(err, application.ErrNotAdmitted) {
 				t.Errorf("GetArticle = %v, want ErrNotAdmitted", err)
 			}
 			if _, err := f.svc.SubmitForReview(ctx, refused, application.SubmitForReviewCommand{
-				ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "e"}); !errors.Is(err, application.ErrNotAdmitted) {
+				ArticleId: sharedIdRaw, ExpectedVersion: 1}); !errors.Is(err, application.ErrNotAdmitted) {
 				t.Errorf("SubmitForReview = %v, want ErrNotAdmitted", err)
 			}
 			if len(f.repo.calls) != before {
@@ -133,7 +132,7 @@ func TestTenantIsolationPlatformContextCannotActOnEditorialWork(t *testing.T) {
 		t.Errorf("platform read = %v, want ErrNotAdmitted", err)
 	}
 	if _, err := f.svc.Draft(ctx, f.pair.Platform.Context, application.DraftCommand{
-		Headline: "h", Body: "b", Locale: "en", ActorId: "operator"}); !errors.Is(err, application.ErrNotAdmitted) {
+		Headline: "h", Body: "b", Locale: "en"}); !errors.Is(err, application.ErrNotAdmitted) {
 		t.Errorf("platform draft = %v, want ErrNotAdmitted", err)
 	}
 	if len(f.repo.calls) != before {
@@ -172,18 +171,18 @@ func TestTenantIsolationEveryPortCallCarriesTheCallersScope(t *testing.T) {
 
 	for _, who := range []tenanttest.Fixture{f.pair.A, f.pair.B} {
 		res, err := f.svc.Draft(ctx, who.Context, application.DraftCommand{
-			ArticleId: sharedIdRaw, Headline: "h", Body: "b", Locale: "en", ActorId: "editor"})
+			ArticleId: sharedIdRaw, Headline: "h", Body: "b", Locale: "en"})
 		if err != nil {
 			t.Fatalf("Draft for %s: %v", who.Name, err)
 		}
 		res, err = f.svc.SubmitForReview(ctx, who.Context, application.SubmitForReviewCommand{
-			ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor"})
+			ArticleId: res.ArticleId, ExpectedVersion: res.Version})
 		if err != nil {
 			t.Fatalf("SubmitForReview for %s: %v", who.Name, err)
 		}
 		if _, err := f.svc.Approve(ctx, who.Context, application.ApproveCommand{
 			ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
-			ContentHash: res.ContentHash, CoverAsset: coverRaw, ActorId: "chief"}); err != nil {
+			ContentHash: res.ContentHash, CoverAsset: coverRaw}); err != nil {
 			t.Fatalf("Approve for %s: %v", who.Name, err)
 		}
 	}
@@ -224,7 +223,7 @@ func TestTenantIsolationAForeignAggregateFromAnAdapterIsRefused(t *testing.T) {
 		t.Errorf("GetArticle served a foreign aggregate: %v", err)
 	}
 	if _, err := svc.SubmitForReview(ctx, p.A.Context, application.SubmitForReviewCommand{
-		ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "editor-a"}); !application.IsNotFound(err) {
+		ArticleId: sharedIdRaw, ExpectedVersion: 1}); !application.IsNotFound(err) {
 		t.Errorf("SubmitForReview acted on a foreign aggregate: %v", err)
 	}
 }
@@ -283,4 +282,194 @@ func mustHumanProvenance(t *testing.T, actor string) domain.Provenance {
 		t.Fatalf("HumanProvenance: %v", err)
 	}
 	return p
+}
+
+// actorsOf returns the actor every decision fact on one article names, in the
+// order the facts were committed.
+func actorsOf(t *testing.T, f *fixture, scope sk.DataScope) []string {
+	t.Helper()
+	id, err := domain.ParseArticleId(sharedIdRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actors []string
+	for _, e := range f.repo.events[key(scope, id)] {
+		switch fact := e.(type) {
+		case domain.ArticleSubmittedForReview:
+			actors = append(actors, fact.Actor.String())
+		case domain.ArticleRevisionApproved:
+			actors = append(actors, fact.Actor.String())
+		case domain.ArticlePublished:
+			actors = append(actors, fact.Actor.String())
+		}
+	}
+	return actors
+}
+
+// The actor of a draft and of every decision is the subject the context
+// admitted. No command carries an actor, so a member holding the editorial
+// grant cannot record an approval or a publication as somebody else.
+func TestTenantIsolationDecisionsAreRecordedUnderTheAdmittedSubject(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	for _, who := range []tenanttest.Fixture{f.pair.A, f.pair.B} {
+		res := f.draft(who, sharedIdRaw)
+		res, err := f.svc.SubmitForReview(ctx, who.Context, application.SubmitForReviewCommand{
+			ArticleId: res.ArticleId, ExpectedVersion: res.Version})
+		if err != nil {
+			t.Fatalf("SubmitForReview for %s: %v", who.Name, err)
+		}
+		res, err = f.svc.Approve(ctx, who.Context, application.ApproveCommand{
+			ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
+			ContentHash: res.ContentHash, CoverAsset: coverRaw})
+		if err != nil {
+			t.Fatalf("Approve for %s: %v", who.Name, err)
+		}
+		if _, err := f.svc.Publish(ctx, who.Context, application.PublishCommand{
+			ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: f.clock.Now()}); err != nil {
+			t.Fatalf("Publish for %s: %v", who.Name, err)
+		}
+	}
+
+	for _, who := range []tenanttest.Fixture{f.pair.A, f.pair.B} {
+		want := who.Principal.Subject
+		id, _ := domain.ParseArticleId(sharedIdRaw)
+		article := f.repo.stored[key(who.Scope, id)]
+
+		if got := article.Revisions()[0].Provenance().Actor().String(); got != want {
+			t.Errorf("%s: the draft is authored by %q, want the admitted subject %q", who.Name, got, want)
+		}
+		approval, ok := article.Approval()
+		if !ok || approval.Actor().String() != want {
+			t.Errorf("%s: the approval names %q, want the admitted subject %q", who.Name, approval.Actor(), want)
+		}
+		publication, ok := article.Publication()
+		if !ok || publication.Actor().String() != want {
+			t.Errorf("%s: the publication names %q, want the admitted subject %q", who.Name, publication.Actor(), want)
+		}
+		actors := actorsOf(t, f, who.Scope)
+		if len(actors) != 3 {
+			t.Fatalf("%s: %d decision facts, want submit, approve and publish", who.Name, len(actors))
+		}
+		for _, got := range actors {
+			if got != want {
+				t.Errorf("%s: a decision fact names %q, want the admitted subject %q", who.Name, got, want)
+			}
+		}
+	}
+	if f.pair.A.Principal.Subject == f.pair.B.Principal.Subject {
+		t.Fatal("the fixture subjects are identical, so this test could not tell them apart")
+	}
+}
+
+// A service principal may read and may draft in the scope it names, but an
+// editorial decision is a person's. Every decision is refused before the
+// aggregate, the Media gateway or the store is asked; B's reconciler cannot
+// even find A's article, and a platform context is not admitted at all.
+func TestTenantIsolationNoServiceOrPlatformPrincipalMakesAnEditorialDecision(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	res := f.draft(f.pair.A, sharedIdRaw)
+	res, err := f.svc.SubmitForReview(ctx, f.pair.A.Context, application.SubmitForReviewCommand{
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version})
+	if err != nil {
+		t.Fatalf("SubmitForReview: %v", err)
+	}
+
+	reconcilerA, err := sk.NewSystemTenantContext(sk.ServiceReconciler, f.pair.A.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcilerB, err := sk.NewSystemTenantContext(sk.ServiceReconciler, f.pair.B.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayA, err := sk.NewSystemTenantContext(sk.ServiceOutboxRelay, f.pair.A.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decisions := map[string]func(sk.TenantContext) error{
+		"submit": func(c sk.TenantContext) error {
+			_, err := f.svc.SubmitForReview(ctx, c, application.SubmitForReviewCommand{
+				ArticleId: sharedIdRaw, ExpectedVersion: res.Version})
+			return err
+		},
+		"reject": func(c sk.TenantContext) error {
+			_, err := f.svc.Reject(ctx, c, application.RejectCommand{
+				ArticleId: sharedIdRaw, ExpectedVersion: res.Version, Reason: "r"})
+			return err
+		},
+		"approve": func(c sk.TenantContext) error {
+			_, err := f.svc.Approve(ctx, c, application.ApproveCommand{
+				ArticleId: sharedIdRaw, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
+				ContentHash: res.ContentHash, CoverAsset: coverRaw})
+			return err
+		},
+		"withdraw": func(c sk.TenantContext) error {
+			_, err := f.svc.WithdrawApproval(ctx, c, application.WithdrawApprovalCommand{
+				ArticleId: sharedIdRaw, ExpectedVersion: res.Version})
+			return err
+		},
+		"publish": func(c sk.TenantContext) error {
+			_, err := f.svc.Publish(ctx, c, application.PublishCommand{
+				ArticleId: sharedIdRaw, ExpectedVersion: res.Version, PublishAt: f.clock.Now()})
+			return err
+		},
+		"archive": func(c sk.TenantContext) error {
+			_, err := f.svc.Archive(ctx, c, application.ArchiveCommand{
+				ArticleId: sharedIdRaw, ExpectedVersion: res.Version})
+			return err
+		},
+	}
+	principals := []struct {
+		name    string
+		context sk.TenantContext
+		want    func(error) bool
+	}{
+		{"reconciler scoped to A", reconcilerA, func(err error) bool { return errors.Is(err, application.ErrNotAdmitted) }},
+		{"outbox relay scoped to A", relayA, func(err error) bool { return errors.Is(err, application.ErrNotAdmitted) }},
+		{"reconciler scoped to B", reconcilerB, application.IsNotFound},
+		{"tenant B member", f.pair.B.Context, application.IsNotFound},
+		{"platform", f.pair.Platform.Context, func(err error) bool { return errors.Is(err, application.ErrNotAdmitted) }},
+	}
+
+	for _, p := range principals {
+		for name, decide := range decisions {
+			t.Run(p.name+"/"+name, func(t *testing.T) {
+				saves := 0
+				for _, c := range f.repo.calls {
+					if c.op == "save" {
+						saves++
+					}
+				}
+				asked := len(f.media.askedWith)
+
+				if err := decide(p.context); !p.want(err) {
+					t.Fatalf("err = %v", err)
+				}
+				for _, c := range f.repo.calls {
+					if c.op == "save" {
+						saves--
+					}
+				}
+				if saves != 0 {
+					t.Error("a refused decision reached the store")
+				}
+				if len(f.media.askedWith) != asked {
+					t.Error("a refused decision asked the Media gateway")
+				}
+			})
+		}
+	}
+
+	id, _ := domain.ParseArticleId(sharedIdRaw)
+	article := f.repo.stored[key(f.pair.A.Scope, id)]
+	if article.State() != domain.StateUnderReview || article.Version().Uint() != res.Version {
+		t.Errorf("A's article moved to %s at version %d; every decision was refused", article.State(), article.Version().Uint())
+	}
+	if _, approved := article.Approval(); approved {
+		t.Error("A's article carries an approval no person made")
+	}
 }
