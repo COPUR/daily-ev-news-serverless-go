@@ -122,6 +122,15 @@ func TestEveryFormRendersItsNamedShape(t *testing.T) {
 		}, "PLATFORM#DUE#000"},
 		{"inventory", func() (string, error) { k, err := kg.InventoryPartition(p.A.Scope, bucket0(t)); return k.String(), err },
 			a + "#INVENTORY#000"},
+		{"pending outbox partition", func() (string, error) {
+			k, err := kg.CellOutboxPartition(mustCell(t, tenanttest.CellPrimary), dayBucket(t, day), bucket0(t))
+			return k.String(), err
+		}, "CELL#" + tenanttest.CellPrimary + "#OUTBOX#2026-09-24#000"},
+		{"pending outbox sort key", func() (string, error) {
+			k, err := kg.CellOutboxSortKey(day, p.A.Scope, id)
+			return k.String(), err
+		}, "2026-09-24T23:30:00.000000000Z#" + a + "#" + tenanttest.SharedAggregateId},
+		{"time bucket", func() (string, error) { return dayBucket(t, day).String(), nil }, "2026-09-24"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
