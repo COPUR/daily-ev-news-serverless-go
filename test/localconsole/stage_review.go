@@ -230,7 +230,7 @@ func (s *reviewStage) draft(w http.ResponseWriter, r *http.Request, c *Console) 
 	}
 	body := map[string]any{
 		"articleId": values.Get("articleId"), "headline": values.Get("headline"), "body": values.Get("body"),
-		"locale": values.Get("locale"), "actorId": c.operators.view(r, c.clock()).Subject,
+		"locale": values.Get("locale"),
 	}
 	rep := c.call(r, http.MethodPost, base, body)
 	if !rep.OK() {
@@ -263,8 +263,9 @@ func (s *reviewStage) act(w http.ResponseWriter, r *http.Request, c *Console) {
 		return
 	}
 	expected, _ := strconv.ParseUint(values.Get("expectedVersion"), 10, 64)
-	actor := c.operators.view(r, c.clock()).Subject
-	body := map[string]any{"expectedVersion": expected, "actorId": actor}
+	// No actorId: the route records the admitted subject and refuses a body
+	// that names one.
+	body := map[string]any{"expectedVersion": expected}
 	switch action {
 	case "reject":
 		body["reason"] = values.Get("reason")

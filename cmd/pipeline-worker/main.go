@@ -543,22 +543,17 @@ func (p *platform) relayContent(ctx context.Context, tctx sk.TenantContext) erro
 
 // approve moves one article from DRAFT to APPROVED through the real use cases.
 //
-// The actor is the admitted subject. Content lets a command name its own
-// actor, so passing anything else here would let this wiring record a decision
-// as somebody who did not make it.
+// Content records the admitted subject as the actor of both decisions and
+// refuses a service principal, so this wiring cannot name anyone else.
 func (p *platform) approve(
 	ctx context.Context, tctx sk.TenantContext, articleId string,
 ) (cntapp.ArticleResult, error) {
-	actor := tctx.Subject()
-	if actor == "" {
-		return cntapp.ArticleResult{}, errors.New("approving an article names the person who decided; this context names nobody")
-	}
 	article, err := p.content.GetArticle(ctx, tctx, "", articleId)
 	if err != nil {
 		return cntapp.ArticleResult{}, fmt.Errorf("reading the article: %w", err)
 	}
 	submitted, err := p.content.SubmitForReview(ctx, tctx, cntapp.SubmitForReviewCommand{
-		ArticleId: articleId, ExpectedVersion: article.Version, ActorId: actor,
+		ArticleId: articleId, ExpectedVersion: article.Version,
 	})
 	if err != nil {
 		return cntapp.ArticleResult{}, fmt.Errorf("submitting the article for review: %w", err)
@@ -568,7 +563,7 @@ func (p *platform) approve(
 	approved, err := p.content.Approve(ctx, tctx, cntapp.ApproveCommand{
 		ArticleId: articleId, ExpectedVersion: submitted.Version,
 		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
-		CoverAsset: p.coverAsset, ActorId: actor,
+		CoverAsset: p.coverAsset,
 	})
 	if err != nil {
 		return cntapp.ArticleResult{}, fmt.Errorf("approving the article: %w", err)

@@ -116,26 +116,26 @@ func TestServiceOverTheRealRepositoryRunsTheWorkflow(t *testing.T) {
 
 	res, err := svc.Draft(ctx, p.A.Context, application.DraftCommand{
 		Headline: "Charging corridor opens", Body: "The corridor spans four provinces.",
-		Locale: "en", ActorId: "editor-17"})
+		Locale: "en"})
 	if err != nil {
 		t.Fatalf("Draft: %v", err)
 	}
 	clock.Advance(time.Minute)
 	res, err = svc.SubmitForReview(ctx, p.A.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
 	clock.Advance(time.Minute)
 	res, err = svc.Approve(ctx, p.A.Context, application.ApproveCommand{
 		ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
-		ContentHash: res.ContentHash, CoverAsset: coverRaw, ActorId: "chief-3"})
+		ContentHash: res.ContentHash, CoverAsset: coverRaw})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 	clock.Advance(time.Minute)
 	res, err = svc.Publish(ctx, p.A.Context, application.PublishCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: clock.Now(), ActorId: "chief-3"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: clock.Now()})
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}

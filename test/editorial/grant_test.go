@@ -37,7 +37,6 @@ func TestTenantIsolationAGrantTheMembershipLacksIsRefused(t *testing.T) {
 		Headline:       "A headline that is long enough",
 		Body:           "A body with enough text in it to be a body.",
 		Locale:         "en",
-		ActorId:        "editor-1",
 	})
 	if err != nil {
 		t.Fatalf("seeding: %v", err)
@@ -53,14 +52,13 @@ func TestTenantIsolationAGrantTheMembershipLacksIsRefused(t *testing.T) {
 			Headline:       "Another headline that is long enough",
 			Body:           "Another body with enough text in it.",
 			Locale:         "en",
-			ActorId:        "editor-1",
 		})
 		if !errors.Is(err, application.ErrNotAdmitted) {
 			t.Fatalf("drafting with only %s was allowed: %v", application.GrantRead, err)
 		}
 		_, err = svc.SubmitForReview(ctx, readOnly, application.SubmitForReviewCommand{
 			AssertedTenant: tenanttest.TenantARaw, ArticleId: seeded.ArticleId,
-			ExpectedVersion: seeded.Version, ActorId: "editor-1",
+			ExpectedVersion: seeded.Version,
 		})
 		if !errors.Is(err, application.ErrNotAdmitted) {
 			t.Fatalf("submitting with only %s was allowed: %v", application.GrantRead, err)
@@ -82,7 +80,7 @@ func TestTenantIsolationAGrantTheMembershipLacksIsRefused(t *testing.T) {
 		}
 		if _, err := svc.Draft(ctx, none, application.DraftCommand{
 			AssertedTenant: tenanttest.TenantARaw, Headline: "Yet another headline here",
-			Body: "Yet another body with text.", Locale: "en", ActorId: "editor-1",
+			Body: "Yet another body with text.", Locale: "en",
 		}); !errors.Is(err, application.ErrNotAdmitted) {
 			t.Fatalf("drafting with no grant was allowed: %v", err)
 		}

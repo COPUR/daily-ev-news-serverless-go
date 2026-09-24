@@ -497,7 +497,7 @@ func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest
 		t.Fatal(err)
 	}
 	submitted, err := p.content.SubmitForReview(ctx, fixture.Context, cntapp.SubmitForReviewCommand{
-		ArticleId: articleId, ExpectedVersion: article.Version, ActorId: "act_editor7",
+		ArticleId: articleId, ExpectedVersion: article.Version,
 	})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
@@ -514,7 +514,7 @@ func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest
 	approved, err := p.content.Approve(ctx, fixture.Context, cntapp.ApproveCommand{
 		ArticleId: articleId, ExpectedVersion: submitted.Version,
 		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
-		CoverAsset: coverRaw, ActorId: "act_editor7",
+		CoverAsset: coverRaw,
 	})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)

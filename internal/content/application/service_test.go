@@ -145,7 +145,6 @@ func (f *fixture) draft(who tenanttest.Fixture, articleId string) application.Ar
 		Headline:  "Charging corridor opens",
 		Body:      "The corridor spans four provinces.",
 		Locale:    "en",
-		ActorId:   "editor-17",
 	})
 	if err != nil {
 		f.t.Fatalf("Draft for %s: %v", who.Name, err)
@@ -189,7 +188,7 @@ func TestEventsAreCommittedWithTheAggregate(t *testing.T) {
 		t.Fatalf("events after draft = %v", names)
 	}
 	if _, err := f.svc.SubmitForReview(f.ctx, f.pair.A.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17",
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version,
 	}); err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
@@ -205,13 +204,13 @@ func TestFullEditorialWorkflowThroughTheService(t *testing.T) {
 	res := f.draft(a, sharedIdRaw)
 
 	res, err := f.svc.SubmitForReview(f.ctx, a.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
 	res, err = f.svc.Approve(f.ctx, a.Context, application.ApproveCommand{
 		ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
-		ContentHash: res.ContentHash, CoverAsset: coverRaw, ActorId: "chief-3"})
+		ContentHash: res.ContentHash, CoverAsset: coverRaw})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
@@ -219,7 +218,7 @@ func TestFullEditorialWorkflowThroughTheService(t *testing.T) {
 		t.Fatalf("state = %s", res.State)
 	}
 	res, err = f.svc.Publish(f.ctx, a.Context, application.PublishCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: f.clock.Now().Add(time.Minute), ActorId: "chief-3"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: f.clock.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -244,14 +243,14 @@ func TestApproveAsksMediaInTheSameScopeAndRefusesAnUnvalidatedCover(t *testing.T
 	a := f.pair.A
 	res := f.draft(a, sharedIdRaw)
 	res, err := f.svc.SubmitForReview(f.ctx, a.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
 
 	approve := application.ApproveCommand{
 		ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
-		ContentHash: res.ContentHash, CoverAsset: coverRaw, ActorId: "chief-3"}
+		ContentHash: res.ContentHash, CoverAsset: coverRaw}
 
 	f.media.validated = false
 	if _, err := f.svc.Approve(f.ctx, a.Context, approve); !errors.Is(err, application.ErrCoverNotValid) {
@@ -272,7 +271,7 @@ func TestExpectedVersionIsCheckedBeforeTheAggregateIsTouched(t *testing.T) {
 	res := f.draft(f.pair.A, sharedIdRaw)
 
 	_, err := f.svc.SubmitForReview(f.ctx, f.pair.A.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version + 1, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version + 1})
 	if !errors.Is(err, application.ErrVersionConflict) {
 		t.Fatalf("err = %v, want ErrVersionConflict", err)
 	}
@@ -326,19 +325,15 @@ func TestInvalidCommandsAreRefusedWithoutTouchingStorage(t *testing.T) {
 
 	cases := map[string]func() error{
 		"bad article id": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{ArticleId: "nope", Headline: "h", Body: "b", Locale: "en", ActorId: "e"})
+			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{ArticleId: "nope", Headline: "h", Body: "b", Locale: "en"})
 			return err
 		},
 		"empty headline": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "", Body: "b", Locale: "en", ActorId: "e"})
+			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "", Body: "b", Locale: "en"})
 			return err
 		},
 		"unsupported locale": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "h", Body: "b", Locale: "de", ActorId: "e"})
-			return err
-		},
-		"no actor": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "h", Body: "b", Locale: "en", ActorId: ""})
+			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "h", Body: "b", Locale: "de"})
 			return err
 		},
 		"partial model attribution": func() error {

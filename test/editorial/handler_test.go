@@ -141,7 +141,7 @@ func (r *rig) draft(tenant string) map[string]any {
 	r.t.Helper()
 	resp, raw := r.do(http.MethodPost, r.articlesPath(tenant), map[string]any{
 		"articleId": "", "headline": "Charging corridor opens",
-		"body": "The corridor spans four provinces.", "locale": "en", "actorId": "editor-17",
+		"body": "The corridor spans four provinces.", "locale": "en",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		r.t.Fatalf("draft: status %d body %s", resp.StatusCode, raw)
@@ -177,7 +177,7 @@ func TestPublishAnswers202AfterTheAtomicCommit(t *testing.T) {
 	id := out["articleId"].(string)
 	base := r.articlesPath(tenanttest.TenantARaw) + "/" + id
 
-	resp, raw := r.do(http.MethodPost, base+"/submit-for-review", map[string]any{"expectedVersion": 1, "actorId": "editor-17"})
+	resp, raw := r.do(http.MethodPost, base+"/submit-for-review", map[string]any{"expectedVersion": 1})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("submit: %d %s", resp.StatusCode, raw)
 	}
@@ -186,7 +186,7 @@ func TestPublishAnswers202AfterTheAtomicCommit(t *testing.T) {
 
 	resp, raw = r.do(http.MethodPost, base+"/approval", map[string]any{
 		"expectedVersion": submitted["version"], "revision": submitted["currentRevision"],
-		"contentHash": submitted["contentHash"], "coverAsset": coverRaw, "actorId": "chief-3"})
+		"contentHash": submitted["contentHash"], "coverAsset": coverRaw})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve: %d %s", resp.StatusCode, raw)
 	}
@@ -195,7 +195,7 @@ func TestPublishAnswers202AfterTheAtomicCommit(t *testing.T) {
 
 	r.clock.Advance(time.Minute)
 	resp, raw = r.do(http.MethodPost, base+"/publication", map[string]any{
-		"expectedVersion": approved["version"], "publishAt": r.clock.Now().Format(time.RFC3339), "actorId": "chief-3"})
+		"expectedVersion": approved["version"], "publishAt": r.clock.Now().Format(time.RFC3339)})
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("publish: %d %s", resp.StatusCode, raw)
 	}
@@ -206,7 +206,7 @@ func TestContractsAreClosedAndBodiesAreBounded(t *testing.T) {
 	path := r.articlesPath(tenanttest.TenantARaw)
 
 	resp, raw := r.do(http.MethodPost, path, map[string]any{
-		"headline": "h", "body": "b", "locale": "en", "actorId": "e", "tenantId": tenanttest.TenantBRaw})
+		"headline": "h", "body": "b", "locale": "en", "tenantId": tenanttest.TenantBRaw})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("an unknown field was accepted: %d %s", resp.StatusCode, raw)
 	}
@@ -215,7 +215,7 @@ func TestContractsAreClosedAndBodiesAreBounded(t *testing.T) {
 	}
 
 	resp, _ = r.do(http.MethodPost, path, map[string]any{
-		"headline": "h", "body": strings.Repeat("a", 8<<10), "locale": "en", "actorId": "e"})
+		"headline": "h", "body": strings.Repeat("a", 8<<10), "locale": "en"})
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized body: status %d, want 413", resp.StatusCode)
 	}
@@ -236,9 +236,9 @@ func TestErrorsMapToStableCodes(t *testing.T) {
 		wantCode   string
 	}{
 		{"unknown article", http.MethodGet, r.articlesPath(tenanttest.TenantARaw) + "/art_9m9q4x7k3b8vn5htgpr61z", nil, http.StatusNotFound, "article_not_found"},
-		{"version conflict", http.MethodPost, base + "/submit-for-review", map[string]any{"expectedVersion": 99, "actorId": "e"}, http.StatusConflict, "version_conflict"},
-		{"illegal transition", http.MethodPost, base + "/publication", map[string]any{"expectedVersion": 1, "publishAt": r.clock.Now().Format(time.RFC3339), "actorId": "e"}, http.StatusConflict, "illegal_transition"},
-		{"invalid command", http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{"articleId": "", "headline": "", "body": "b", "locale": "en", "actorId": "e"}, http.StatusBadRequest, "invalid_request"},
+		{"version conflict", http.MethodPost, base + "/submit-for-review", map[string]any{"expectedVersion": 99}, http.StatusConflict, "version_conflict"},
+		{"illegal transition", http.MethodPost, base + "/publication", map[string]any{"expectedVersion": 1, "publishAt": r.clock.Now().Format(time.RFC3339)}, http.StatusConflict, "illegal_transition"},
+		{"invalid command", http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{"articleId": "", "headline": "", "body": "b", "locale": "en"}, http.StatusBadRequest, "invalid_request"},
 		{"unknown state", http.MethodGet, r.articlesPath(tenanttest.TenantARaw) + "?state=LIVE", nil, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tc := range cases {

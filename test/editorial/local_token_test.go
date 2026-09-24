@@ -125,7 +125,6 @@ func draftBody() map[string]any {
 		"headline": "Charging corridor opens",
 		"body":     "The corridor went live with forty-two fast chargers this morning.",
 		"locale":   "en",
-		"actorId":  "editor-17",
 	}
 }
 
