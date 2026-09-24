@@ -2696,3 +2696,25 @@ where a richer typed cause belongs.
 
 `go test -race ./internal/cpointelligence/...`, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 6: Deduplication adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-21 | **The leak, reproduced and closed** | `TestTheRefusalLogCarriesNoCallerText` posts a field named with caller text to a required body and to an optional one, and a second document carrying it. Against the adapter before this change all three fail: `refuse` logged `cause.Error()`, and for a trailing document the decoder's syntax error. They now log `request_body_unknown_field` or `request_body_second_document` through `causeFor`, `httpjson.Cause` with a hook for Dedup's `application.Error` and `domain.Error` |
+| HJ-22 | Copies deleted | `decode`'s body, `write`'s headers and encoder, and `atoiOrZero`. `allowEmpty` now accepts `httpjson.ErrBodyEmpty`, which is exactly the `io.EOF` it accepted before: an empty or whitespace-only body. The encoding-failure line logs under `cause` rather than `error` |
+| HJ-23 | Page limit | As Acquisition (HJ-8) |
+
+### What this does not change
+
+The closed problem set, `resource`, `statusFor` and every response byte; the
+handler tests and every `TestTenantIsolation…` test pass unchanged. The
+article-normalized event handler (`article.go`) logs nothing and is not
+touched.
+
+### Verification performed
+
+The new test was run against the adapter before this change and failed on
+the caller's field name in the log; `go test -race ./internal/dedup/...`,
+then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.

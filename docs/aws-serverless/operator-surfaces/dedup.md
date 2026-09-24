@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Everything in this document is derived from code written under the owner's
 pre-G0 implementation exception (`docs/gates/G0.md`: `Status: Not held`,
@@ -57,6 +57,10 @@ browser receives):
   bodies, the bounded decoder and its `allowEmpty` rule.
 - `internal/dedup/adapters/inbound/problem.go` — the closed refusal set, the
   `resource` a route names for a not-found or a collision, and `statusFor`.
+- `internal/platform/httpjson` — the bounded strict decoder (whose
+  `ErrBodyEmpty` is what `allowEmpty` accepts), the response headers, the
+  logged-cause rendering (`causeFor` in `problem.go` names this context's
+  typed errors) and the page-limit parser every adapter shares.
 - `internal/dedup/adapters/inbound/response.go` — the wire types.
 - `internal/dedup/adapters/inbound/tenant_isolation_test.go` — the paired
   fixtures through the routes.
@@ -441,8 +445,7 @@ operator; ask Tenant Management) and neither says which check failed.
   says which articles are one story and which is the one to use. No state
   column, no verbs: a cluster is an immutable value record. Page size is a
   bounded choice, not a free-text field, because the service
-  clamps and `atoiOrZero`'s guard is not a size bound (Content
-  `handler.go`).
+  clamps and `httpjson.PageLimit`'s ceiling is not a size bound.
 - **Reads.** `dedup.clusters.list`.
 - **Commands.** None.
 - **Verbs by state.** No states; no verbs.
