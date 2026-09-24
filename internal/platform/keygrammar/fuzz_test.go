@@ -23,6 +23,7 @@ const (
 	formTenantInbox
 	formPlatformInbox
 	formIdempotency
+	formTenantErasure
 	formCount
 )
 
@@ -32,6 +33,7 @@ const (
 var hashCount = map[uint8]int{
 	formAggregate: 3, formPlatform: 2, formTenantOrch: 4, formTenantAuth: 4,
 	formPlatformOrch: 3, formTenantInbox: 5, formPlatformInbox: 4, formIdempotency: 4,
+	formTenantErasure: 4,
 }
 
 // fuzzScope maps a selector and entropy onto the unset scope, the platform,
@@ -79,6 +81,9 @@ func render(scope sk.DataScope, form uint8, token, id string) (string, error) {
 	case formPlatformInbox:
 		k, err := kg.PlatformInboxPartition(scope, kg.Consumer(token), kg.InboxFact, ident)
 		return k.String(), err
+	case formTenantErasure:
+		k, err := kg.TenantErasurePartition(scope, kg.AggregateType(token), ident)
+		return k.String(), err
 	default:
 		k, err := kg.TenantIdempotencyPartition(scope, kg.Operation(token), ident)
 		return k.String(), err
@@ -105,6 +110,10 @@ func FuzzDistinctInputsRenderDistinctKeys(f *testing.F) {
 		{formPlatformInbox, 1, nil, "C", "m", formPlatformOrch, 1, nil, "INBOX", "C"},
 		{formAggregate, 0, nil, "ARTICLE", shared, formAggregate, 2, nil, "ARTICLE", shared},
 		{formAggregate, 2, nil, "article", "x y", formAggregate, 2, nil, "ARTICLE", "x"},
+		{formTenantErasure, 2, nil, "RESERVATION", "a", formTenantAuth, 2, nil, "RESERVATION", "a"},
+		{formTenantErasure, 2, nil, "TOMBSTONE", "a", formTenantOrch, 2, nil, "TOMBSTONE", "a"},
+		{formAggregate, 2, nil, "ERASURE", "RESERVATION#a", formTenantErasure, 2, nil, "RESERVATION", "a"},
+		{formTenantErasure, 1, nil, "RESERVATION", "a", formTenantErasure, 3, []byte{2}, "RESERVATION", "a"},
 	}
 	for _, s := range seeds {
 		f.Add(s.f1, s.s1, s.e1, s.t1, s.i1, s.f2, s.s2, s.e2, s.t2, s.i2)

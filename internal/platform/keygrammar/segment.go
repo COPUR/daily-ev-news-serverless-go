@@ -50,18 +50,18 @@ type (
 )
 
 // Tokens that open a structural form. The generic builders refuse them, so
-// that no generic key is also a prefix of a namespaced, inbox, idempotency or
-// inventory key.
+// that no generic key is also a prefix of a namespaced, erasure-ledger,
+// inbox, idempotency or inventory key.
 var (
 	reservedTypes = map[string]bool{
-		orchNamespace: true, authNamespace: true, inboxSegment: true,
+		orchNamespace: true, authNamespace: true, erasureNamespace: true, inboxSegment: true,
 		idempotencySegment: true, inventorySegment: true,
 	}
 	// OUTBOX is reserved as a query too, so no generic listing renders
 	// PLATFORM#OUTBOX#... or TENANT#<t>#OUTBOX#...: the platform pending
 	// outbox index is PlatformOutboxPartition's alone (DKP-13).
 	reservedQueries = map[string]bool{
-		orchNamespace: true, authNamespace: true, inboxSegment: true,
+		orchNamespace: true, authNamespace: true, erasureNamespace: true, inboxSegment: true,
 		idempotencySegment: true, inventorySegment: true, outboxSegment: true,
 	}
 	reservedLabels = map[string]bool{metaSortKey: true, outboxSegment: true}
@@ -72,6 +72,7 @@ const (
 	platformSegment    = "PLATFORM"
 	orchNamespace      = "ORCH"
 	authNamespace      = "AUTH"
+	erasureNamespace   = "ERASURE"
 	inboxSegment       = "INBOX"
 	idempotencySegment = "IDEMPOTENCY"
 	inventorySegment   = "INVENTORY"

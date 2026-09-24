@@ -24,6 +24,7 @@
 //	platform fact  PLATFORM#<TYPE>#<aggregateId>                       PlatformPartition
 //	DATA-11 ORCH   TENANT#<tenantId>#ORCH#<TYPE>#<aggregateId>         TenantOrchPartition
 //	DATA-11 AUTH   TENANT#<tenantId>#AUTH#<TYPE>#<aggregateId>         TenantAuthPartition
+//	DATA-16 ledger TENANT#<tenantId>#ERASURE#<TYPE>#<id>               TenantErasurePartition
 //	platform ORCH  PLATFORM#ORCH#<TYPE>#<aggregateId>                  PlatformOrchPartition
 //	inbox          TENANT#<tenantId>#INBOX#<CONSUMER>#<KIND>#<msgId>   TenantInboxPartition
 //	               PLATFORM#INBOX#<CONSUMER>#<KIND>#<msgId>            PlatformInboxPartition
@@ -51,14 +52,18 @@
 // is non-empty, bounded, valid UTF-8 and free of '#', control characters and
 // white space. No input can therefore contribute a separator, and each form has
 // a fixed number of segments. The tokens that open a structural form (ORCH,
-// AUTH, INBOX, IDEMPOTENCY, INVENTORY; OUTBOX for listings; META and OUTBOX
-// for sort keys) are reserved, so the generic builders cannot render a prefix of a structural
-// form either. That is what lets a future dynamodb:LeadingKeys condition on
+// AUTH, ERASURE, INBOX, IDEMPOTENCY, INVENTORY; OUTBOX for listings; META and
+// OUTBOX for sort keys) are reserved, so the generic builders cannot render a
+// prefix of a structural form either. That is what lets a future dynamodb:LeadingKeys condition on
 // TENANT#<t>#AUTH# match the protected namespace and nothing else.
 //
 // Each namespace has its own function and its own key type, because clause 2
 // says a builder that renders both ORCH and AUTH from one function does not
 // conform: a writer typed on OrchPartitionKey cannot be handed an AUTH key.
+// The DATA-16 erasure ledger follows the same rule with a third type,
+// ErasurePartitionKey, which is also not a BaseKey, so no inventory entry can
+// name a ledger item (ADR-0013 clause 8: the ledger is excluded from every
+// tenant deletion role and outlives the tenant's data).
 //
 // The tenant prefix is rendered from the scope's TenantId, never from
 // DataScope.String, so the rendering this package pins does not move if the
