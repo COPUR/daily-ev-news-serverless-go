@@ -1,0 +1,107 @@
+[
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "META",
+    "gsi1pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORTS#000",
+    "gsi1sk": "REQUESTED#2026-09-12T08:00:00.000000000Z#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#META",
+    "import": {
+      "schemaVersion": 1,
+      "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "sourceHash": "sha256:018acda0f3f3227f40d3b5853a0828db12cadf0f7b9c129a849c03a8f9aa0f66",
+      "vendor": "Acme Charging",
+      "state": "ACTIVATED",
+      "chunkCount": 2,
+      "chunksRead": 2,
+      "productCount": 3,
+      "requestedBy": "operator-7",
+      "version": 5,
+      "requestedAt": "2026-09-12T08:00:00Z",
+      "updatedAt": "2026-09-12T08:04:00Z"
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "CHUNK#00000000000000000001",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#CHUNK#00000000000000000001",
+    "chunk": {
+      "schemaVersion": 1,
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "number": 1,
+      "digest": "sha256:549ff25a6ed4880497d6cf9f46143c244275dc17a952bdd75c62bf95560248ea",
+      "productCount": 2,
+      "validated": true
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "CHUNK#00000000000000000002",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#CHUNK#00000000000000000002",
+    "chunk": {
+      "schemaVersion": 1,
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "number": 2,
+      "digest": "sha256:4ea0d685f4484c22a864e754f701e2b0baf8fcb83180dbca4e6ebf0a9a02d35b",
+      "productCount": 1,
+      "validated": true
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "PRODUCT#prd_j3nj55smp26h361rg3ppr5",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#PRODUCT#prd_j3nj55smp26h361rg3ppr5",
+    "product": {
+      "schemaVersion": 1,
+      "productId": "prd_j3nj55smp26h361rg3ppr5",
+      "sku": "ev-1",
+      "name": "Wallbox EV-1",
+      "vendor": "Acme Charging",
+      "category": "Chargers",
+      "warehouse": "Rotterdam",
+      "unitCount": 10,
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "chunk": 1
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "PRODUCT#prd_ns133q5kr1rqmj4nqsqk5h",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#PRODUCT#prd_ns133q5kr1rqmj4nqsqk5h",
+    "product": {
+      "schemaVersion": 1,
+      "productId": "prd_ns133q5kr1rqmj4nqsqk5h",
+      "sku": "ev-2",
+      "name": "Wallbox EV-2",
+      "vendor": "Acme Charging",
+      "category": "Chargers",
+      "warehouse": "Rotterdam",
+      "unitCount": 10,
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "chunk": 1
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "PRODUCT#prd_rj41q55njh2g45m1kr32h5",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#PRODUCT#prd_rj41q55njh2g45m1kr32h5",
+    "product": {
+      "schemaVersion": 1,
+      "productId": "prd_rj41q55njh2g45m1kr32h5",
+      "sku": "ev-3",
+      "name": "Wallbox EV-3",
+      "vendor": "Acme Charging",
+      "category": "Home chargers",
+      "warehouse": "Rotterdam",
+      "unitCount": 10,
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "chunk": 2
+    }
+  }
+]

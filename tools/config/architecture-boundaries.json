@@ -214,12 +214,11 @@
         "reason": "outbox.go holds the legacy tenant outbox (TENANT#<t>#OUTBOX, SEQ#<020d>#<event>) and the platform outbox (PLATFORM#SOURCE#OUTBOX) keys, the only hand-built keys left in Acquisition after DKP-05 re-keyed policies, runs and receipts to the clause 2 aggregate partitions and moved platform definitions to their own store under PLATFORM#SOURCE#<definitionId> (DKB-11). DKP-13 co-locates both outboxes in their aggregate partitions as OUTBOX#V#<020d>#<03d> and deletes this entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       },
       {
-        "path": "internal/catalog/adapters/outbound",
+        "path": "internal/catalog/adapters/outbound/outbox.go",
         "removedBy": [
-          "DKP-08",
           "DKP-12"
         ],
-        "reason": "memory.go and repository.go file imports, sources and products under #CATALOG partitions with IMPORT#/PRODUCT#/HASH# sort keys and a SEQ# outbox. DKP-08 re-keys them; DKP-12 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+        "reason": "outbox.go alone still spells a key by hand: the legacy outbox, filed under TENANT#<t>#CATALOG#OUTBOX with a SEQ# sort key from an adapter-held counter. DKP-08 moved every other catalog item (imports with CHUNK# and PRODUCT# children, the IMPORT_SOURCE uniqueness claim, the catalogue with ACTIVATION# children, the listing index and the inventory attribute) to internal/platform/keygrammar, and narrowed this entry from the package to this one file. DKP-12 (DKB-07) moves the outbox into the aggregate partition as OUTBOX#V#<020d version>#<03d ordinal> and deletes the entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       },
       {
         "path": "internal/content/adapters/outbound/outboxkeys.go",
