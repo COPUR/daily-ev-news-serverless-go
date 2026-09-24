@@ -2742,3 +2742,28 @@ handler test and every `TestTenantIsolation…` test pass unchanged.
 
 `go test -race ./internal/newsletter/...`, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 8: Tenant Management adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-29 | **The leak, reproduced and closed, in both families** | `TestTheRefusalLogCarriesNoCallerText` sends a field named with caller text to the admission family's selection route and to the platform administration family's lifecycle route. Against the adapter before this change both fail: each `refuse` logged `cause.Error()`. They now log `request_body_unknown_field` through `causeFor` |
+| HJ-30 | Copies deleted | `decodeStrict`'s body (it remains as the one place both families choose `invalid_request_body`, now over `httpjson.Decode`), `writeJSON`, and the `strconv.Atoi` limit parse in `pageRequestOf` |
+| HJ-31 | **The domain's untyped errors keep their names** | Tenant Management's domain declares 36 errors with `errors.New` and no code. A renderer that logs untyped errors by type would have reduced every one of them to `*errors.errorString`, which would have made an `invalid_request` or `illegal_transition` refusal undiagnosable from its log line. `domainRefusals` names each sentinel by identity — never by text — and the hook renders it as `tenantmanagement_domain: <its constant text>`. `TestEveryDomainRefusalIsRenderedByName` parses the domain's declarations and fails when one is missing from the list; removing one entry was checked to fail it |
+| HJ-32 | Page limit | `pageRequestOf` trimmed spaces and passed a negative through; it is now `httpjson.PageLimit`, so ` 5` and `+5` are the default page rather than 5. A negative was already the default, because the use case replaces any limit at or below 0. `?limit=lots` answers the default page as `TestPlatformTenantsListTreatsANonsenseLimitAsTheDefault` asserts. The cursor is still trimmed |
+| HJ-33 | A second document now names its cause | It was an untyped `errors.New`, logged by its text; it is now `request_body_second_document` |
+
+### What this does not change
+
+The closed refusal register, `refuseWith`, `statusFor` and every response
+byte; the handler, administration and admission tests and every
+`TestTenantIsolation…` test pass unchanged. The rigs gained
+`newRigLogging` and `newAdminRigLogging`, which the existing constructors
+call with `io.Discard`.
+
+### Verification performed
+
+The new log test was run against the adapter before this change and failed
+in both families; `go test -race ./internal/tenantmanagement/...`, then
+`make verify`; `python3 scripts/verify_artifacts.py --write-manifest` was
+run **last**.
