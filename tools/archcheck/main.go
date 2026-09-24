@@ -7,6 +7,11 @@
 // A finding is never resolved by adding the offending file to an allowlist.
 // Either the import is wrong, or the boundary is wrong and the rule changes with
 // an ADR in the same pull request.
+//
+// The key-grammar rule's pending contexts are not such an allowlist: they name
+// whole bounded contexts awaiting a recorded migration, each with its reason,
+// and the analyzer reports an entry that has outlived its reason, so the list
+// can only shrink (keygrammar.go).
 package main
 
 import (
@@ -56,6 +61,7 @@ type rules struct {
 		ForbiddenStructTags []string `json:"forbiddenStructTags"`
 		Reason              string   `json:"reason"`
 	} `json:"domainPurity"`
+	KeyGrammar keyGrammarRules `json:"keyGrammar"`
 }
 
 type finding struct {
@@ -146,6 +152,7 @@ func check(root string, cfg rules) ([]finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	keys := newKeyGrammarState(cfg.KeyGrammar)
 
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -205,9 +212,13 @@ func check(root string, cfg rules) ([]finding, error) {
 			out = append(out, checkContextValues(rel, file, line)...)
 		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
+		out = append(out, checkKeyGrammar(rel, dir, layer, context, cfg.KeyGrammar, keys, file, line)...)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return append(out, staleKeyGrammarPending(cfg.KeyGrammar, keys)...), nil
 }
 
 func checkPackageName(rel, name string, cfg rules, line int) []finding {

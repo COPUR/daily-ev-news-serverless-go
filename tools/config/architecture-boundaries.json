@@ -186,5 +186,49 @@
     ],
     "reason": "P-12, P-14: a serialization tag on a domain type couples the model to a wire or a table. Records and DTOs are separate types with explicit mappers and golden tests."
   },
-  "allowedImportCycles": []
+  "allowedImportCycles": [],
+  "keyGrammar": {
+    "prefixes": [
+      "TENANT#",
+      "PLATFORM#"
+    ],
+    "ownerPackages": [
+      "internal/platform/keygrammar",
+      "internal/sharedkernel"
+    ],
+    "exemptSuffixes": [
+      "_test.go"
+    ],
+    "pendingContexts": [
+      {
+        "context": "acquisition",
+        "reason": "Builds a tenant-wide partition from DataScope.String() and spells PLATFORM#SOURCE inline; re-keyed, with platform definitions moved to their own store, by data key plan slice DKP-05."
+      },
+      {
+        "context": "catalog",
+        "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed by data key plan slice DKP-08."
+      },
+      {
+        "context": "content",
+        "reason": "Builds a tenant-wide partition from DataScope.String() and keys an in-memory index by it; re-keyed with revisions as child items by data key plan slice DKP-02."
+      },
+      {
+        "context": "dedup",
+        "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed by data key plan slice DKP-06."
+      },
+      {
+        "context": "newsletter",
+        "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed with versions as child items by data key plan slice DKP-03."
+      },
+      {
+        "context": "tenantmanagement",
+        "reason": "Renders one bare tenant partition for both DATA-11 namespaces from DataScope.String(); split into ORCH and AUTH by data key plan slice DKP-04."
+      },
+      {
+        "context": "workflowops",
+        "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed by data key plan slice DKP-07."
+      }
+    ],
+    "reason": "ADR-0003 clause 2 and its proposed clause 11 (data key plan DKP-00), P-06, P-16: every DynamoDB key is rendered by internal/platform/keygrammar, which checks the scope and every segment. A key built by hand from a prefix literal or DataScope.String() is how each context drifted from the recorded grammar without anything failing."
+  }
 }
