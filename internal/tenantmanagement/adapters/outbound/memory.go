@@ -17,6 +17,8 @@
 //	AUTH  TENANT#<tenantId>#AUTH#<TYPE>#<id>                            auth.go
 //
 // Each namespace has its own key type, its own item map and its own file.
+// Every tenant-owned AUTH item carries the ADR-0003 clause 9 inventory pair;
+// the index and its worker-side reader are in inventory.go.
 // The orchestration path, accountRegistry, holds only the ORCH namespace and
 // cannot obtain, build or write an AUTH key. MemoryStore is the table itself
 // and the protected writer's path over it: in the proposed deployment that is
@@ -115,9 +117,11 @@ func (s *MemoryStore) PutAccount(scope sk.DataScope, account domain.TenantAccoun
 }
 
 // bootstrapTransition is the harness's TENANT_BOOTSTRAP_TRANSITION. Every key
-// is rendered before anything is written, so a refusal writes nothing. It
-// binds exactly one tenant: the registry entry's identity is the account's
-// own tenant, read from the scope the account was checked against.
+// is rendered before anything is written, the AUTH account's inventory pair
+// included, so a refusal writes nothing. The registry entry is platform scope
+// and carries no inventory pair. It binds exactly one tenant: the registry
+// entry's identity is the account's own tenant, read from the scope the
+// account was checked against.
 //
 // The caller holds the lock.
 func (s *MemoryStore) bootstrapTransition(scope sk.DataScope, pk kg.AuthPartitionKey, account domain.TenantAccount) error {
@@ -129,10 +133,15 @@ func (s *MemoryStore) bootstrapTransition(scope sk.DataScope, pk kg.AuthPartitio
 	if err != nil {
 		return err
 	}
+	staged, err := stageAuth(pk, kg.Meta(), account)
+	if err != nil {
+		return err
+	}
 	if err := s.registry().register(registryPK, registrySK, tenant); err != nil {
 		return err
 	}
-	return s.auth.put(pk, kg.Meta(), account)
+	s.auth.apply(staged)
+	return nil
 }
 
 // PutMembership files the membership under its subject, replacing any
