@@ -221,13 +221,6 @@
         "reason": "outbox.go alone still spells a key by hand: the legacy outbox, filed under TENANT#<t>#CATALOG#OUTBOX with a SEQ# sort key from an adapter-held counter. DKP-08 moved every other catalog item (imports with CHUNK# and PRODUCT# children, the IMPORT_SOURCE uniqueness claim, the catalogue with ACTIVATION# children, the listing index and the inventory attribute) to internal/platform/keygrammar, and narrowed this entry from the package to this one file. DKP-12 (DKB-07) moves the outbox into the aggregate partition as OUTBOX#V#<020d version>#<03d ordinal> and deletes the entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       },
       {
-        "path": "internal/content/adapters/outbound/outboxkeys.go",
-        "removedBy": [
-          "DKP-10"
-        ],
-        "reason": "outboxkeys.go holds the legacy Content outbox layout, PK TENANT#<t>#OUTBOX and SK SEQ#<020d>#<eventName> from a process-local counter (DKB-07), rendered from DataScope.String. DKP-02 re-keyed articles through internal/platform/keygrammar (TENANT#<t>#ARTICLE#<id> with META and REV# children and the day-bucketed state list) and narrowed this entry from the package to this one file. DKP-10 moves the outbox to OUTBOX#V#<020d aggregateVersion>#<03d ordinal> in the article partition and deletes both the file and this entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
-      },
-      {
         "path": "internal/dedup/adapters/outbound/outbox.go",
         "removedBy": [
           "DKP-14"

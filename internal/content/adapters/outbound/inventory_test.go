@@ -20,9 +20,10 @@ import (
 
 const secondArticleRaw = "art_7k3b8vn5htgpr61z2m9q4x"
 
-// articleKeys is the base keys of one article's META and its first n
-// revision children, rendered from the scope, never spelled.
-func articleKeys(t *testing.T, scope sk.DataScope, raw string, revisions uint64) []string {
+// articleKeys is the base keys of one article's META, its first n revision
+// children and the outbox rows of its first v versions (one event each),
+// rendered from the scope, never spelled.
+func articleKeys(t *testing.T, scope sk.DataScope, raw string, revisions, versions uint64) []string {
 	t.Helper()
 	pk, err := outbound.ArticlePartitionKey(scope, mustArticleId(t, raw))
 	if err != nil {
@@ -40,18 +41,25 @@ func articleKeys(t *testing.T, scope sk.DataScope, raw string, revisions uint64)
 		}
 		out = append(out, pk.String()+"|"+sortKey.String())
 	}
+	for v := uint64(1); v <= versions; v++ {
+		sortKey, err := outbound.OutboxSortKey(domain.Version(v), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, pk.String()+"|"+sortKey.String())
+	}
 	return out
 }
 
 // TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnArticleItems gives
 // Tenant A and Tenant B an article under the identical id, with identical
 // revision numbers, and gives Tenant A a second one. Enumerating each
-// tenant's inventory returns exactly its own META and REV items and nothing
-// of the other's; the legacy outbox rows are asserted absent rather than
-// skipped, and the platform and unset scopes have no inventory at all.
+// tenant's inventory returns exactly its own META, REV and OUTBOX items and
+// nothing of the other's (the outbox rows gained the attribute in DKP-10),
+// and the platform and unset scopes have no inventory at all.
 func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnArticleItems(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	draftAndRevise(t, repo, p.A, p.Now)
@@ -62,13 +70,13 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnArticleItems(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Create(ctx, p.A.Scope, second, events); err != nil {
+	if err := repo.Create(ctx, p.A.Scope, testFences, second, events); err != nil {
 		t.Fatal(err)
 	}
 
 	want := map[string][]string{
-		p.A.Name: append(articleKeys(t, p.A.Scope, articleARaw, 2), articleKeys(t, p.A.Scope, secondArticleRaw, 1)...),
-		p.B.Name: articleKeys(t, p.B.Scope, articleARaw, 2),
+		p.A.Name: append(articleKeys(t, p.A.Scope, articleARaw, 2, 2), articleKeys(t, p.A.Scope, secondArticleRaw, 1, 1)...),
+		p.B.Name: articleKeys(t, p.B.Scope, articleARaw, 2, 2),
 	}
 	listedAnywhere := map[string]bool{}
 	for _, fixture := range []tenanttest.Fixture{p.A, p.B} {
@@ -101,23 +109,19 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnArticleItems(t *test
 		}
 	}
 
-	// Every stored row is either listed or a legacy outbox row, which is not.
+	// Every stored row is listed, the outbox rows included.
 	outbox := 0
 	for _, row := range repo.Rows() {
 		key := strings.Replace(row, " | ", "|", 1)
-		if strings.Contains(row, "#OUTBOX | ") {
+		if strings.Contains(row, " | OUTBOX#") {
 			outbox++
-			if listedAnywhere[key] {
-				t.Errorf("a legacy outbox row is inventoried: %s", row)
-			}
-			continue
 		}
 		if !listedAnywhere[key] {
 			t.Errorf("stored row %s is in no inventory", row)
 		}
 	}
 	if outbox == 0 {
-		t.Error("the fixture wrote no outbox row, so their absence was not tested")
+		t.Error("the fixture wrote no outbox row, so their inventory was not tested")
 	}
 
 	for name, scope := range map[string]sk.DataScope{"platform": p.Platform.Scope, "unset": {}} {

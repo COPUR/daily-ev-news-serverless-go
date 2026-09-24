@@ -37,6 +37,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
 
@@ -52,6 +53,8 @@ import (
 
 	nwsout "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/adapters/outbound"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 
@@ -260,7 +263,17 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing acquisition: %w", err)
 	}
 
-	contentRepo := cntout.NewMemoryArticleRepository()
+	// The cell this process runs in is the cell Content's store commits in:
+	// every fact it renders at commit names it, and it keys the pending
+	// outbox index the relay reads.
+	cell, err := keygrammar.ParseCellId(cfg.placement)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline-worker: the placement is not a cell id: %w", err)
+	}
+	contentRepo, err := cntout.NewMemoryArticleRepository(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the article store: %w", err)
+	}
 	media, err := cntout.NewDevelopmentMediaGateway(cfg.coverAssets...)
 	if err != nil {
 		return nil, fmt.Errorf("composing the cover-asset gateway: %w", err)
@@ -334,6 +347,9 @@ func (p *platform) acquire(ctx context.Context, tctx sk.TenantContext, state *pi
 // normalize turns the collected item into an article, through Content's own
 // handler. Normalization stays Content's: this only delivers the fact.
 func (p *platform) normalize(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	if state.normalizedAt.IsZero() {
+		state.normalizedAt = p.clock.Now()
+	}
 	article, err := p.normalizer.Handle(ctx, tctx, state.envelope, state.payload)
 	if err != nil {
 		return err
@@ -349,7 +365,7 @@ func (p *platform) normalize(ctx context.Context, tctx sk.TenantContext, state *
 // tenant's pool holds every article it has been told about, so a count would
 // pass for the wrong reason on the second run of the day.
 func (p *platform) deduplicate(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
-	if err := p.relayContent(ctx, tctx); err != nil {
+	if err := p.relayContent(ctx, tctx, state.normalizedAt); err != nil {
 		return err
 	}
 	candidates, err := p.dedStore.Candidates().Candidates(ctx, tctx.Scope(), 0)
@@ -507,36 +523,111 @@ func (p *platform) collectionFact(tctx sk.TenantContext) (events.Envelope, event
 	return noEnvelope, noPayload, errors.New("acquisition published no collection fact")
 }
 
-// relayContent delivers Content's normalization facts to Duplicate resolution.
+// relayContent is Content's outbox relay, done inline because the relay
+// deployable (FN-EVT-01/FN-EVT-02) does not exist yet, and it follows the
+// relay contract the store defines:
 //
-// This too is the outbox relay's job. Delivery is at least once and the
-// projection is idempotent, so a stage that retried and delivered the same
-// fact again is not a defect.
-func (p *platform) relayContent(ctx context.Context, tctx sk.TenantContext) error {
-	scope := tctx.Scope()
-	pending, err := p.contentRepo.PendingOutbox(scope)
-	if err != nil {
-		return fmt.Errorf("reading the content outbox: %w", err)
+//  1. discover pending facts through the worker-only pending outbox index,
+//     one day bucket and one fixed shard at a time, a bounded page at a time;
+//  2. take only the admitted tenant's entries: this relay acts for one run,
+//     and another tenant's facts are that tenant's relay's to send;
+//  3. reload each row under the tenant its entry names, which is checked
+//     against the admitted context, and deliver the message the commit
+//     rendered, never one re-mapped here;
+//  4. mark the row dispatched, conditional on it still being pending.
+//
+// Normalization facts go to Duplicate resolution. A fact nothing here
+// subscribes to is dispatched to nobody, as a bus with no matching rule
+// would drop it. Delivery is at least once: a delivery whose mark fails is
+// found and sent again, and the projection is idempotent.
+//
+// The horizon is the run's own: the day buckets from the first normalization
+// attempt to now. Facts older than that belong to the reconciler that sweeps
+// the index, which does not exist yet either.
+func (p *platform) relayContent(ctx context.Context, tctx sk.TenantContext, since time.Time) error {
+	tenant, ok := tctx.TenantId()
+	if !ok {
+		return errors.New("a pipeline run is tenant-owned; this context names no tenant")
 	}
-	for _, record := range pending {
-		publication, ok, err := cntout.ToIntegrationEvent(scope, cntout.Origin{
-			Placement:      p.placement,
-			AuthorityEpoch: authorityEpochOf(tctx),
-			TenantEpoch:    tenantEpochOf(tctx),
-		}, p.eventId(), record.Event)
+	now := p.clock.Now()
+	if since.IsZero() || since.After(now) {
+		since = now
+	}
+	bucket, err := cntout.PendingOutboxBucket(since)
+	if err != nil {
+		return err
+	}
+	last, err := cntout.PendingOutboxBucket(now)
+	if err != nil {
+		return err
+	}
+	shards, err := cntout.PendingOutboxShards()
+	if err != nil {
+		return err
+	}
+	for {
+		for _, shard := range shards {
+			if err := p.relayContentPartition(ctx, tctx, tenant, bucket, shard); err != nil {
+				return err
+			}
+		}
+		if bucket == last {
+			return nil
+		}
+		if bucket, err = bucket.Next(); err != nil {
+			return err
+		}
+	}
+}
+
+// relayContentPartition relays one tenant's entries of one index partition.
+func (p *platform) relayContentPartition(ctx context.Context, tctx sk.TenantContext, tenant sk.TenantId, bucket keygrammar.TimeBucket, shard keygrammar.FixedBucket) error {
+	after := ""
+	for {
+		page, err := p.contentRepo.PendingOutbox(ctx, cntout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
 		if err != nil {
-			return fmt.Errorf("mapping %s: %w", record.EventName, err)
+			return fmt.Errorf("reading the pending content outbox: %w", err)
 		}
-		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
-			continue
+		for _, fact := range page.Facts {
+			if !fact.Tenant.Equal(tenant) {
+				continue
+			}
+			if err := tctx.AssertTenant(fact.Tenant.String()); err != nil {
+				return fmt.Errorf("a pending fact names a tenant the relay is not admitted to: %w", err)
+			}
+			if err := p.relayContentFact(ctx, tctx, fact); err != nil {
+				return err
+			}
 		}
-		payload, isNormalization := publication.Payload.(events.ArticleNormalizedV1)
-		if !isNormalization {
-			return errors.New("a normalization fact carried a payload of another shape")
+		if page.NextCursor == "" {
+			return nil
 		}
-		if err := p.projector.Handle(ctx, tctx, publication.Envelope, payload); err != nil {
+		after = page.NextCursor
+	}
+}
+
+// relayContentFact reloads, delivers and marks one row.
+func (p *platform) relayContentFact(ctx context.Context, tctx sk.TenantContext, fact cntout.PendingFact) error {
+	msg, err := p.contentRepo.LoadPending(ctx, tctx.Scope(), fact.Key)
+	if errors.Is(err, cntout.ErrNotPending) {
+		// Another relay sent it between the page and the reload.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reloading %s: %w", fact.EventId, err)
+	}
+	if msg.Envelope.EventType == events.ArticleNormalized {
+		payload, err := events.DecodePayload[events.ArticleNormalizedV1](msg.Envelope)
+		if err != nil {
+			return fmt.Errorf("a normalization fact carried a payload of another shape: %w", err)
+		}
+		if err := p.projector.Handle(ctx, tctx, msg.Envelope, payload); err != nil {
 			return fmt.Errorf("projecting %s: %w", payload.ArticleId, err)
 		}
+	}
+	err = p.contentRepo.MarkDispatched(ctx, tctx.Scope(), fact.Key)
+	if err != nil && !errors.Is(err, cntout.ErrNotPending) {
+		return fmt.Errorf("marking %s dispatched: %w", fact.EventId, err)
 	}
 	return nil
 }

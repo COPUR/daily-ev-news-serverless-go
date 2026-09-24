@@ -12,6 +12,7 @@ import (
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -99,22 +100,111 @@ func TestGoldenStateIndexEntry(t *testing.T) {
 	assertGolden(t, "state_index_entry.golden.json", outbound.ProjectStateIndex(items.Meta))
 }
 
+// The outbox row of a normalized article's drafting: EVT-CNT-001, pending,
+// with its message rendered at commit from the commit's cell and fences.
 func TestGoldenOutboxRecord(t *testing.T) {
 	p := tenanttest.Paired(t)
+	article, events := normalized(t, p.A.Scope, articleARaw, time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC))
+	rows, err := outbound.ToOutboxRecords(p.A.Scope, testCell(t), testFences, article, 0, events)
+	if err != nil {
+		t.Fatalf("ToOutboxRecords: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	assertGolden(t, "outbox_record.golden.json", rows[0])
+	entry, ok := outbound.ProjectPendingIndex(rows[0])
+	if !ok {
+		t.Fatal("the drafting fact of a normalized article is not pending")
+	}
+	assertGolden(t, "pending_index_entry.golden.json", entry)
+}
+
+// Every one of the nine domain events, rendered as the row its commit
+// writes: the two catalogued facts pending with a message, the rest local.
+func TestGoldenOutboxRecordsOfEveryEvent(t *testing.T) {
+	p := tenanttest.Paired(t)
 	at := time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC)
-
-	_, events, err := domain.DraftArticle(p.A.Scope, mustArticleId(t, articleARaw),
-		mustHeadline(t, "Charging corridor opens"), mustBody(t, "The corridor spans four provinces."),
-		mustLocale(t, "en"), mustHumanProvenance(t, "editor-17"), at)
-	if err != nil {
-		t.Fatalf("DraftArticle: %v", err)
+	article, drafted := normalized(t, p.A.Scope, articleARaw, at)
+	var rows []outbound.OutboxRecord
+	commit := func(expected domain.Version, events []domain.Event, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := outbound.ToOutboxRecords(p.A.Scope, testCell(t), testFences, article, expected, events)
+		if err != nil {
+			t.Fatalf("ToOutboxRecords: %v", err)
+		}
+		rows = append(rows, out...)
 	}
-
-	rec, err := outbound.ToOutboxRecord(p.A.Scope, 1, events[0])
+	tick := func() time.Time { at = at.Add(time.Minute); return at }
+	editor, chief := mustActor(t, "editor-17"), mustActor(t, "chief-3")
+	model, err := domain.ModelProvenance("bedrock", "claude-x", "localise")
 	if err != nil {
-		t.Fatalf("ToOutboxRecord: %v", err)
+		t.Fatal(err)
 	}
-	assertGolden(t, "outbox_record.golden.json", rec)
+	commit(0, drafted, nil)
+	v := article.Version()
+	events, err := article.Revise(mustHeadline(t, "Corridor opens early"), mustBody(t, "The corridor opens in February."), mustLocale(t, "en"), model, v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.ProposeEnrichment(model, "Name the operator.", v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.SubmitForReview(editor, v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.Reject(chief, "needs a second source", v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.SubmitForReview(editor, v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	rev := article.CurrentRevision()
+	events, err = article.Approve(chief, rev.Number(), rev.ContentHash(), mustCover(t), v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.WithdrawApproval(chief, v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.SubmitForReview(editor, v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.Approve(chief, rev.Number(), rev.ContentHash(), mustCover(t), v, tick())
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.Publish(chief, tick(), v, at)
+	commit(v, events, err)
+	v = article.Version()
+	events, err = article.Archive(chief, v, tick())
+	commit(v, events, err)
+
+	names := map[string]bool{}
+	for _, row := range rows {
+		names[row.EventName] = true
+	}
+	if len(names) != 9 {
+		t.Fatalf("the fixture renders %d of the nine events: %v", len(names), names)
+	}
+	assertGolden(t, "outbox_records_every_event.golden.json", rows)
+}
+
+// The inbox claim a normalization commits with its article.
+func TestGoldenInboxClaimRecord(t *testing.T) {
+	p := tenanttest.Paired(t)
+	article, _ := normalized(t, p.A.Scope, articleARaw, time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC))
+	rec, err := outbound.ToInboxClaimRecord(p.A.Scope, mustClaim(t, "evt_2m9q4x7k3b8vn5htgpr61z"), article)
+	if err != nil {
+		t.Fatalf("ToInboxClaimRecord: %v", err)
+	}
+	assertGolden(t, "inbox_claim_record.golden.json", rec)
+	if _, err := outbound.ToInboxClaimRecord(p.B.Scope, mustClaim(t, "evt_2m9q4x7k3b8vn5htgpr61z"), article); err == nil {
+		t.Error("tenant A's article was claimed under tenant B's scope")
+	}
+	if _, err := outbound.ToInboxClaimRecord(p.A.Scope, mustClaim(t, "evt_2m9q4x7k3b8vn5htgpr61z"), nil); err == nil {
+		t.Error("a claim was mapped with no effect")
+	}
 }
 
 func assertGolden(t *testing.T, name string, value any) {
@@ -419,4 +509,29 @@ func mustHumanProvenance(t *testing.T, actor string) domain.Provenance {
 		t.Fatalf("HumanProvenance: %v", err)
 	}
 	return p
+}
+
+// testFences are the fences every test commit is admitted under. They are not
+// zero, so a rendered message that dropped them would show in a golden.
+var testFences = sk.Epochs{Lifecycle: 2, Authority: 5}
+
+// testCell is the cell every test store commits in.
+func testCell(t *testing.T) keygrammar.CellId {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatalf("ParseCellId: %v", err)
+	}
+	return cell
+}
+
+// newRepo is the store every test composes, as a composition root would: in
+// one cell, named up front.
+func newRepo(t *testing.T) *outbound.MemoryArticleRepository {
+	t.Helper()
+	repo, err := outbound.NewMemoryArticleRepository(testCell(t))
+	if err != nil {
+		t.Fatalf("NewMemoryArticleRepository: %v", err)
+	}
+	return repo
 }

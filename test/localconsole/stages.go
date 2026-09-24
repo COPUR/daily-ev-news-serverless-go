@@ -8,6 +8,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -54,7 +55,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets))
+	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets), cfg.placement)
 	if err != nil {
 		return nil, err
 	}
@@ -109,9 +110,18 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,
-// the way cmd/content-editorial-api does, minus the process.
-func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string) (*inbound.Handler, *application.Service, error) {
-	articles := outbound.NewMemoryArticleRepository()
+// the way cmd/content-editorial-api does, minus the process. The console's
+// placement is the cell the article store commits in, as CONTENT_API_CELL_ID
+// is the deployable's.
+func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string) (*inbound.Handler, *application.Service, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, nil, err
+	}
+	articles, err := outbound.NewMemoryArticleRepository(cell)
+	if err != nil {
+		return nil, nil, err
+	}
 	var media application.MediaGateway = outbound.NewStaticMediaGateway()
 	if len(coverAssets) > 0 {
 		development, err := outbound.NewDevelopmentMediaGateway(coverAssets...)

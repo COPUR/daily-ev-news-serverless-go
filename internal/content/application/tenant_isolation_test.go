@@ -234,10 +234,13 @@ type leakyRepo struct{ article *domain.Article }
 func (r *leakyRepo) Load(context.Context, sk.DataScope, domain.ArticleId) (*domain.Article, error) {
 	return r.article, nil
 }
-func (r *leakyRepo) Create(context.Context, sk.DataScope, *domain.Article, []domain.Event) error {
+func (r *leakyRepo) Create(context.Context, sk.DataScope, sk.Epochs, *domain.Article, []domain.Event) error {
 	return nil
 }
-func (r *leakyRepo) Save(context.Context, sk.DataScope, *domain.Article, domain.Version, []domain.Event) error {
+func (r *leakyRepo) CreateWithClaim(context.Context, sk.DataScope, sk.Epochs, application.InboxClaim, *domain.Article, []domain.Event) error {
+	return nil
+}
+func (r *leakyRepo) Save(context.Context, sk.DataScope, sk.Epochs, *domain.Article, domain.Version, []domain.Event) error {
 	return nil
 }
 func (r *leakyRepo) ListByState(context.Context, sk.DataScope, domain.EditorialState, application.PageRequest) (application.SummaryPage, error) {
@@ -484,6 +487,7 @@ func TestTenantIsolationNormalizationIsRecordedAsTheServiceNeverAPerson(t *testi
 	const normalizer = "svc_content_normalizer"
 	normalize := func(c sk.TenantContext) (application.ArticleResult, error) {
 		return f.svc.NormalizeRawItem(ctx, c, application.NormalizeRawItemCommand{
+			MessageId: "evt_" + idSeed,
 			RawItemId: "raw_" + idSeed, SourcePolicyId: "src_" + idSeed,
 			SourceHash: sk.ContentHashOf([]byte("collected bytes")).String(),
 			Headline:   "Charging corridor opens", Body: "The corridor spans four provinces.", Locale: "en",
@@ -513,7 +517,7 @@ func TestTenantIsolationNormalizationIsRecordedAsTheServiceNeverAPerson(t *testi
 		t.Errorf("platform normalization = %v, want ErrNotAdmitted", err)
 	}
 	if _, err := f.svc.NormalizeRawItem(ctx, f.pair.A.Context, application.NormalizeRawItemCommand{
-		RawItemId: "raw_" + idSeed, SourcePolicyId: "src_" + idSeed,
+		MessageId: "evt_other", RawItemId: "raw_" + idSeed, SourcePolicyId: "src_" + idSeed,
 		SourceHash: sk.ContentHashOf([]byte("collected bytes")).String(),
 		Headline:   "h", Body: "b", Locale: "en"}); !errors.Is(err, application.ErrInvalidCommand) {
 		t.Errorf("a normalization naming no service = %v, want ErrInvalidCommand", err)

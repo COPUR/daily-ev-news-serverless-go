@@ -24,6 +24,7 @@ const (
 	CodeModelMayNotDecide   Code = "editorial_model_may_not_decide"
 	CodeNotEditable         Code = "editorial_not_editable"
 	CodeVariantRepointed    Code = "editorial_variant_repointed"
+	CodeInvalidProposal     Code = "editorial_invalid_proposal"
 )
 
 // Error carries a stable Code and a detail safe to log: never an article body,
@@ -70,4 +71,5 @@ var (
 	ErrModelMayNotDecide   = &Error{Code: CodeModelMayNotDecide}
 	ErrNotEditable         = &Error{Code: CodeNotEditable}
 	ErrVariantRepointed    = &Error{Code: CodeVariantRepointed}
+	ErrInvalidProposal     = &Error{Code: CodeInvalidProposal}
 )

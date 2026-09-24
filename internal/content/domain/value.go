@@ -27,6 +27,19 @@ const (
 	MaxModelNameBytes     = 128
 	MaxModelModeBytes     = 64
 
+	// MaxProposalBytes bounds one advisory enrichment proposal. The proposal
+	// is model output, and it is stored in the outbox row its
+	// EnrichmentProposed event commits, beside that row's keys and rendered
+	// facts (ADR-0003 clause 11.5, ADR-0026 decision 8). 32,768 bytes was
+	// fixed on 2026-09-24 for data key design slice DKP-10, before the
+	// maximum-size outbox fixture that relies on it was written (P-04). As a
+	// stored attribute a row at the bound stays inside the 262,144-byte item
+	// budget even beside the largest, 65,536-byte, integration message a row
+	// may carry (NFR-CAP-001); rendered as JSON with every byte escaped
+	// sixfold it still fits on its own. Raising it is a clause 7 budget
+	// question, not a local edit.
+	MaxProposalBytes = 32_768
+
 	idAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 	idBodyLen  = 22
 )

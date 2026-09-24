@@ -36,7 +36,7 @@ func draftAndRevise(t *testing.T, repo *outbound.MemoryArticleRepository, who te
 	if err != nil {
 		t.Fatalf("DraftArticle: %v", err)
 	}
-	if err := repo.Create(ctx, who.Scope, article, events); err != nil {
+	if err := repo.Create(ctx, who.Scope, testFences, article, events); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	expected := article.Version()
@@ -45,7 +45,7 @@ func draftAndRevise(t *testing.T, repo *outbound.MemoryArticleRepository, who te
 	if err != nil {
 		t.Fatalf("Revise: %v", err)
 	}
-	if err := repo.Save(ctx, who.Scope, article, expected, events); err != nil {
+	if err := repo.Save(ctx, who.Scope, testFences, article, expected, events); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	return article
@@ -55,7 +55,7 @@ func draftAndRevise(t *testing.T, repo *outbound.MemoryArticleRepository, who te
 // and revision number, before or after Tenant B holds an article with that id.
 func TestTenantIsolationTenantBCannotLoadTenantARevisionByIdenticalId(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	id := mustArticleId(t, articleARaw)
 	draftAndRevise(t, repo, p.A, p.Now)
@@ -84,7 +84,7 @@ func TestTenantIsolationTenantBCannotLoadTenantARevisionByIdenticalId(t *testing
 	if err != nil {
 		t.Fatalf("DraftArticle: %v", err)
 	}
-	if err := repo.Create(ctx, p.B.Scope, article, events); err != nil {
+	if err := repo.Create(ctx, p.B.Scope, testFences, article, events); err != nil {
 		t.Fatalf("Create for B: %v", err)
 	}
 	got, err := repo.LoadRevision(ctx, p.B.Scope, id, domain.FirstRevision())
@@ -111,7 +111,7 @@ func TestTenantIsolationTenantBCannotLoadTenantARevisionByIdenticalId(t *testing
 // A command reload reads META and the REV children of that one article.
 func TestTenantIsolationListingReadsNoRevisionItem(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	for _, who := range []tenanttest.Fixture{p.A, p.B} {
 		draftAndRevise(t, repo, who, p.Now)
@@ -169,7 +169,7 @@ func TestTenantIsolationListingReadsNoRevisionItem(t *testing.T) {
 // and on the child being new; the other children are left as they were.
 func TestSaveWritesOneRevisionChildPerRevisedEvent(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	article := draftAndRevise(t, repo, p.A, p.Now)
 	pk, _ := outbound.ArticlePartitionKey(p.A.Scope, article.Id())
@@ -181,7 +181,9 @@ func TestSaveWritesOneRevisionChildPerRevisedEvent(t *testing.T) {
 	}
 	var got []string
 	for _, row := range repo.Rows() {
-		if strings.HasPrefix(row, pk.String()+" ") {
+		// The outbox rows share the partition (DKP-10); this test is about
+		// META and the revision children.
+		if strings.HasPrefix(row, pk.String()+" ") && !strings.Contains(row, " | OUTBOX#") {
 			got = append(got, row)
 		}
 	}
@@ -197,7 +199,7 @@ func TestSaveWritesOneRevisionChildPerRevisedEvent(t *testing.T) {
 		t.Fatalf("Revise: %v", err)
 	}
 	before := len(repo.Rows())
-	if err := repo.Save(ctx, p.A.Scope, article, expected, nil); !errors.Is(err, outbound.ErrIncompleteChange) {
+	if err := repo.Save(ctx, p.A.Scope, testFences, article, expected, nil); !errors.Is(err, outbound.ErrIncompleteChange) {
 		t.Errorf("a revision without its event = %v, want ErrIncompleteChange", err)
 	}
 	if after := len(repo.Rows()); after != before {
@@ -209,7 +211,7 @@ func TestSaveWritesOneRevisionChildPerRevisedEvent(t *testing.T) {
 // write leaves nothing behind.
 func TestWritesAreHeldToTheTransactionBudget(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	article, events, err := domain.DraftArticle(p.A.Scope, mustArticleId(t, articleARaw),
 		mustHeadline(t, "h"), mustBody(t, "b"), mustLocale(t, "en"), mustHumanProvenance(t, "e"), p.Now)
 	if err != nil {
@@ -220,7 +222,7 @@ func TestWritesAreHeldToTheTransactionBudget(t *testing.T) {
 		many = append(many, events[0])
 	}
 	// META, one revision and fifty outbox rows is fifty-two actions.
-	if err := repo.Create(context.Background(), p.A.Scope, article, many); !errors.Is(err, outbound.ErrOverBudget) {
+	if err := repo.Create(context.Background(), p.A.Scope, testFences, article, many); !errors.Is(err, outbound.ErrOverBudget) {
 		t.Fatalf("an over-budget transaction = %v, want ErrOverBudget", err)
 	}
 	if rows := repo.Rows(); len(rows) != 0 {

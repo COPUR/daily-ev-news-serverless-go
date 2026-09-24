@@ -23,7 +23,7 @@ import (
 // difference tells an unauthorized caller which tenants it belongs to.
 func TestTenantIsolationAGrantTheMembershipLacksIsRefused(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newArticleRepo(t)
 	media := outbound.NewStaticMediaGateway()
 	svc, err := application.NewService(repo, media, p.Clock, p.Ids)
 	if err != nil {
@@ -104,7 +104,7 @@ func TestTenantIsolationAGrantTheMembershipLacksIsRefused(t *testing.T) {
 // authority is the service allowlist, and it stays confined to its scope.
 func TestTenantIsolationASystemContextNeedsNoMembershipGrant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newArticleRepo(t)
 	svc, err := application.NewService(repo, outbound.NewStaticMediaGateway(), p.Clock, p.Ids)
 	if err != nil {
 		t.Fatal(err)

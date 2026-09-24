@@ -36,7 +36,7 @@ func newLocalRig(t *testing.T, withLocal bool) *localRig {
 	t.Helper()
 	p := tenanttest.Paired(t)
 
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
 	clock := sk.NewFixedClock(p.Now)
 	svc, err := application.NewService(repo, gw, clock, sk.NewCountingIdGenerator("2m9q4x7k3b8vn5htgpr61z"))
 	if err != nil {

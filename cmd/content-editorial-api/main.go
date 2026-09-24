@@ -21,6 +21,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -45,6 +46,11 @@ type config struct {
 	localPrincipalKey  []byte
 	localPlacement     string
 	localCoverAssets   []string
+	// cell is the cell this process commits in. Every fact the article store
+	// renders at commit names it as its producer, and it keys the worker-only
+	// pending outbox index (ADR-0003 clause 11.5), so the store cannot be
+	// composed without it.
+	cell keygrammar.CellId
 }
 
 // localPrincipalEnabled is the exact and only spelling that turns the local
@@ -76,6 +82,11 @@ func loadConfig() (config, error) {
 	if cfg.admissionEndpoint == "" {
 		return config{}, errors.New("TENANT_ADMISSION_ENDPOINT is required: there is no local fallback for tenant admission")
 	}
+	cell, err := keygrammar.ParseCellId(os.Getenv("CONTENT_API_CELL_ID"))
+	if err != nil {
+		return config{}, errors.New("CONTENT_API_CELL_ID is required: a committed fact names the cell that produced it, and this process cannot infer one")
+	}
+	cfg.cell = cell
 	// An admission decision may be reused for minutes, never for a session.
 	if cfg.admissionStaleness <= 0 || cfg.admissionStaleness > 5*time.Minute {
 		return config{}, errors.New("TENANT_ADMISSION_MAX_STALENESS must be positive and at most 5m")
@@ -130,7 +141,10 @@ func run(log *slog.Logger) error {
 	// Ports. The repository here is the in-memory implementation, which is the
 	// one this work package owns; the table-backed implementation arrives with
 	// its own IaC, execution role and access-pattern fixtures.
-	articles := outbound.NewMemoryArticleRepository()
+	articles, err := outbound.NewMemoryArticleRepository(cfg.cell)
+	if err != nil {
+		return err
+	}
 
 	// The cover-asset port. Media and Documents does not exist yet, so the
 	// default is the empty gateway that validates nothing and therefore refuses

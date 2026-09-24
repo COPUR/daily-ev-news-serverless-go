@@ -170,7 +170,7 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	if err := s.articles.Create(ctx, scope, article, events); err != nil {
+	if err := s.articles.Create(ctx, scope, tctx.Epochs(), article, events); err != nil {
 		return ArticleResult{}, err
 	}
 	return result(article), nil
@@ -178,13 +178,24 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 
 // NormalizeRawItem turns one collected raw item into an article.
 //
-// It is idempotent on the raw item: delivery of the collection fact is at least
-// once, and an article per delivery would give a tenant three copies of one
-// story. Rather than a de-duplication table, the article's identity is derived
-// from the raw item's, so the second attempt collides on a key that already
-// exists and the existing article is returned.
+// It is idempotent twice over, because delivery of the collection fact is at
+// least once and an article per delivery would give a tenant three copies of
+// one story:
+//
+//   - The message. The inbox claim of the fact that delivered the item commits
+//     in the same transaction as the article (ADR-0003 clause 7, ADR-0004
+//     clause 6). A redelivery of that message loses the claim's conditional
+//     write, writes nothing, and is answered with the article it produced.
+//   - The item. The article's identity is derived from the raw item's
+//     (ADR-0026 decision 3), so the same item arriving in a different message
+//     collides on a key that already exists, and the existing article is
+//     returned if it came from the same place.
 func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, cmd NormalizeRawItemCommand) (ArticleResult, error) {
 	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantEditorial)
+	if err != nil {
+		return ArticleResult{}, err
+	}
+	claim, err := NewInboxClaim(ConsumerRawItemNormalizer, cmd.MessageId)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -217,15 +228,17 @@ func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, c
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	err = s.articles.Create(ctx, scope, article, events)
-	if err == nil {
+	err = s.articles.CreateWithClaim(ctx, scope, tctx.Epochs(), claim, article, events)
+	switch {
+	case err == nil:
 		return result(article), nil
-	}
-	if !errors.Is(err, ErrAlreadyExists) {
+	case errors.Is(err, ErrAlreadyConsumed), errors.Is(err, ErrAlreadyExists):
+		// Either this message was applied before, or this item was normalized
+		// under another message. Nothing was written; the caller asked for
+		// this raw item to be an article, and it is.
+	default:
 		return ArticleResult{}, err
 	}
-	// The item was already normalized. Return what exists rather than a
-	// refusal: the caller asked for this raw item to be an article, and it is.
 	existing, loadErr := s.articles.Load(ctx, scope, id)
 	if loadErr != nil {
 		return ArticleResult{}, loadErr
@@ -316,7 +329,7 @@ func (s *Service) mutate(
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	if err := s.articles.Save(ctx, scope, article, domain.Version(expected), events); err != nil {
+	if err := s.articles.Save(ctx, scope, tctx.Epochs(), article, domain.Version(expected), events); err != nil {
 		return ArticleResult{}, err
 	}
 	return result(article), nil

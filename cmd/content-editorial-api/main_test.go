@@ -14,6 +14,25 @@ const validKeyHex = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d
 func withAdmission(t *testing.T) {
 	t.Helper()
 	t.Setenv("TENANT_ADMISSION_ENDPOINT", "https://tenant-admission.invalid/admission")
+	t.Setenv("CONTENT_API_CELL_ID", "cell-01")
+}
+
+func TestLoadConfigRequiresTheCellThatCommitsAFact(t *testing.T) {
+	t.Setenv("TENANT_ADMISSION_ENDPOINT", "https://tenant-admission.invalid/admission")
+	for _, bad := range []string{"", "cell#01", "cell 01"} {
+		t.Setenv("CONTENT_API_CELL_ID", bad)
+		if _, err := loadConfig(); err == nil {
+			t.Errorf("CONTENT_API_CELL_ID %q was accepted", bad)
+		}
+	}
+	t.Setenv("CONTENT_API_CELL_ID", "cell-01")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if cfg.cell.String() != "cell-01" {
+		t.Fatalf("the configured cell is %q", cfg.cell)
+	}
 }
 
 func TestLoadConfigLeavesTheLocalPrincipalSourceOffByDefault(t *testing.T) {

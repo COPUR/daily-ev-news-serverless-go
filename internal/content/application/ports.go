@@ -24,6 +24,12 @@ import (
 // and the fact that announces it cannot diverge, because there is no second
 // write to fail. Delivery is at least once, and consumers are idempotent — this
 // port never promises exactly once.
+//
+// Every write also takes the fences the command was admitted under. A stored
+// fact names the authority and tenant epochs of the transaction that made it
+// true, and the outbox renders it at commit, so what is sent is decided by the
+// transaction rather than by whichever process relays it later (ADR-0026
+// decision 8). A relay's own fences are not the commit's.
 type ArticleRepository interface {
 	// Load returns the article, or an error satisfying errors.Is(err, ErrNotFound)
 	// when no article with that id exists *in this scope*. An article that
@@ -33,16 +39,71 @@ type ArticleRepository interface {
 
 	// Create stores a new article and its events atomically. It fails with
 	// ErrAlreadyExists if the id is taken in this scope.
-	Create(ctx context.Context, scope sk.DataScope, article *domain.Article, events []domain.Event) error
+	Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, article *domain.Article, events []domain.Event) error
+
+	// CreateWithClaim stores a new article and its events together with the
+	// inbox claim of the message that caused them, in one transaction (ADR-0003
+	// clause 7, ADR-0004 clause 6). It fails with ErrAlreadyConsumed when this
+	// consumer already claimed the message in this scope: the redelivery is a
+	// recorded no-op and nothing was written. It fails with ErrAlreadyExists
+	// when the claim is new but the article is not; nothing was written then
+	// either, the claim included, because the claim records an effect that did
+	// not happen.
+	CreateWithClaim(ctx context.Context, scope sk.DataScope, fences sk.Epochs, claim InboxClaim, article *domain.Article, events []domain.Event) error
 
 	// Save stores a changed article and its events atomically, only if the
 	// stored version still matches expected. It fails with ErrVersionConflict
 	// otherwise; the caller reloads and decides, it never retries blindly.
-	Save(ctx context.Context, scope sk.DataScope, article *domain.Article, expected domain.Version, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, article *domain.Article, expected domain.Version, events []domain.Event) error
 
 	// ListByState returns a page of summaries for one editorial state.
 	ListByState(ctx context.Context, scope sk.DataScope, state domain.EditorialState, page PageRequest) (SummaryPage, error)
 }
+
+// Consumer names one of this context's message handlers. An inbox claim is per
+// consumer, so two handlers of one message claim it independently, and a
+// message one handler applied is not thereby applied by another.
+type Consumer string
+
+// ConsumerRawItemNormalizer is the handler that turns a collected raw item,
+// EVT-ACQ-001, into an article. It is the one message Content consumes today.
+const ConsumerRawItemNormalizer Consumer = "raw-item-normalizer"
+
+// InboxClaim is the durable record that one consumer applied one message in
+// one scope (ADR-0004 clause 6). It commits in the same transaction as the
+// effect, so a second delivery of the message loses the conditional write and
+// performs no second effect. A broker acknowledgement is not idempotency
+// authority; this is.
+//
+// The message id is the envelope's eventId for a fact. It is compared, never
+// trusted for anything else: the scope the claim is written under is the
+// admitted one, so the same message id in two tenants is two claims.
+type InboxClaim struct {
+	consumer  Consumer
+	messageId string
+}
+
+// NewInboxClaim names a claim. It refuses a consumer this context does not
+// have and an empty message id; the storage adapter holds the id to its key
+// grammar.
+func NewInboxClaim(consumer Consumer, messageId string) (InboxClaim, error) {
+	switch {
+	case consumer != ConsumerRawItemNormalizer:
+		return InboxClaim{}, newError(CodeInvalidCommand, "the inbox claim names a consumer this context does not have")
+	case messageId == "":
+		return InboxClaim{}, newError(CodeInvalidCommand, "an inbox claim names the message it consumed")
+	}
+	return InboxClaim{consumer: consumer, messageId: messageId}, nil
+}
+
+// Consumer is the handler that claimed the message.
+func (c InboxClaim) Consumer() Consumer { return c.consumer }
+
+// MessageId is the consumed message's identity.
+func (c InboxClaim) MessageId() string { return c.messageId }
+
+// IsZero reports a claim nobody named.
+func (c InboxClaim) IsZero() bool { return c.consumer == "" && c.messageId == "" }
 
 // MediaGateway is the port to Media and Documents. Content never validates
 // bytes or names an object key: it asks whether a correlation is a validated

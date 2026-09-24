@@ -24,8 +24,8 @@ type reviewStage struct {
 	log     *slog.Logger
 }
 
-func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string) (*reviewStage, error) {
-	handler, _, err := newContentHandler(admission, clock, log, coverAssets)
+func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string) (*reviewStage, error) {
+	handler, _, err := newContentHandler(admission, clock, log, coverAssets, placement)
 	if err != nil {
 		return nil, err
 	}

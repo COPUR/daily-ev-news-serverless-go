@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -26,6 +27,9 @@ type pipelineState struct {
 	articleId string
 	revision  uint64
 	issueId   string
+	// normalizedAt is when normalization was first attempted: the start of
+	// the horizon the inline content relay covers.
+	normalizedAt time.Time
 }
 
 // stageWork does the work one stage names.

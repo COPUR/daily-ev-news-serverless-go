@@ -16,6 +16,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -64,11 +65,26 @@ type rig struct {
 	repo       *outbound.MemoryArticleRepository
 }
 
+// newArticleRepo is Content's article store in the fixtures' primary cell,
+// as a composition root names it.
+func newArticleRepo(t *testing.T) *outbound.MemoryArticleRepository {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatalf("ParseCellId: %v", err)
+	}
+	repo, err := outbound.NewMemoryArticleRepository(cell)
+	if err != nil {
+		t.Fatalf("NewMemoryArticleRepository: %v", err)
+	}
+	return repo
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	p := tenanttest.Paired(t)
 
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
 	cover, err := domain.ParseMediaCorrelationId(coverRaw)
 	if err != nil {
 		t.Fatalf("cover: %v", err)
@@ -297,7 +313,7 @@ func TestListReturnsOnlyThisTenantsSummaries(t *testing.T) {
 
 func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
 	svc, err := application.NewService(repo, gw, sk.NewFixedClock(p.Now), sk.NewCountingIdGenerator("2m9q4x7k3b8vn5htgpr61z"))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
