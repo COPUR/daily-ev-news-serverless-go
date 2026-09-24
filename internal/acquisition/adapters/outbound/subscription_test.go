@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -39,7 +38,7 @@ func (r *rig) putDefinition(enabled bool) *domain.PlatformSourceDefinition {
 			r.t.Fatal(err)
 		}
 	}
-	if err := r.store.PutDefinition(sk.PlatformScope(), def); err != nil {
+	if err := r.refs.PutDefinition(sk.PlatformScope(), def); err != nil {
 		r.t.Fatal(err)
 	}
 	return def
@@ -83,7 +82,7 @@ func TestSubscribingBindsTheVersionTheTenantSaw(t *testing.T) {
 	if _, err := def.ReviseCompliance(revised, def.Version(), r.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.store.PutDefinition(sk.PlatformScope(), def); err != nil {
+	if err := r.refs.PutDefinition(sk.PlatformScope(), def); err != nil {
 		t.Fatal(err)
 	}
 	_, err = r.svc.StartRun(ctx, r.pair.A.Context, application.StartRunCommand{
@@ -242,50 +241,13 @@ func TestWhatIsNotInThisScopeIsNotFound(t *testing.T) {
 	}
 }
 
-// The receipt and definition key builders refuse an unusable scope, like every
-// other key builder here.
-func TestTenantIsolationTheRemainingKeyBuildersRefuseAnUnusableScope(t *testing.T) {
-	p := tenanttest.Paired(t)
-	runId, _ := domain.ParseRunId(runIdRaw)
-	itemId, _ := domain.ParseRawItemId(itemIdRaw)
-	defId, _ := domain.ParsePlatformSourceDefinitionId(definitionIdRaw)
-
-	if _, err := outbound.ReceiptPartitionKey(sk.DataScope{}, runId); !errors.Is(err, outbound.ErrUnscoped) {
-		t.Error("a receipt partition was built from no scope")
-	}
-	if _, err := outbound.ReceiptPartitionKey(sk.PlatformScope(), runId); err == nil {
-		t.Error("a receipt partition was built under the platform scope")
-	}
-	if _, err := outbound.ReceiptPartitionKey(p.A.Scope, domain.RunId{}); err == nil {
-		t.Error("a receipt partition was built with no run")
-	}
-	if _, err := outbound.ReceiptSortKey(domain.RawItemId{}); err == nil {
-		t.Error("a receipt sort key was built with no item")
-	}
-	if key, err := outbound.ReceiptSortKey(itemId); err != nil || key == "" {
-		t.Errorf("a valid receipt sort key was refused: %v", err)
-	}
-	if _, err := outbound.DefinitionPartitionKey(p.A.Scope); err == nil {
-		t.Error("a definition partition was built under a tenant scope")
-	}
-	if _, err := outbound.DefinitionPartitionKey(sk.DataScope{}); !errors.Is(err, outbound.ErrUnscoped) {
-		t.Error("a definition partition was built from no scope")
-	}
-	if _, err := outbound.DefinitionSortKey(domain.PlatformSourceDefinitionId{}); err == nil {
-		t.Error("a definition sort key was built with no id")
-	}
-	if key, err := outbound.DefinitionSortKey(defId); err != nil || key == "" {
-		t.Errorf("a valid definition sort key was refused: %v", err)
-	}
-}
-
 // A definition round-trips through storage, and is never readable as a tenant's.
 func TestTenantIsolationADefinitionIsPlatformOwnedInStorage(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	original := r.putDefinition(true)
 
-	restored, err := r.store.LoadDefinition(ctx, sk.PlatformScope(), original.Id())
+	restored, err := r.refs.LoadDefinition(ctx, sk.PlatformScope(), original.Id())
 	if err != nil {
 		t.Fatalf("LoadDefinition: %v", err)
 	}
@@ -293,10 +255,10 @@ func TestTenantIsolationADefinitionIsPlatformOwnedInStorage(t *testing.T) {
 		restored.Version() != original.Version() || restored.Key().String() != original.Key().String() {
 		t.Error("the restored definition differs from the stored one")
 	}
-	if _, err := r.store.LoadDefinition(ctx, r.pair.A.Scope, original.Id()); err == nil {
+	if _, err := r.refs.LoadDefinition(ctx, r.pair.A.Scope, original.Id()); err == nil {
 		t.Error("a tenant read a platform definition under its own scope")
 	}
-	if err := r.store.PutDefinition(r.pair.A.Scope, original); err == nil {
+	if err := r.refs.PutDefinition(r.pair.A.Scope, original); err == nil {
 		t.Error("a platform definition was written under a tenant scope")
 	}
 }

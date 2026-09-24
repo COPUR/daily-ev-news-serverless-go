@@ -34,7 +34,7 @@ import (
 // The layout is deliberately boring, because a body is addressed and never
 // scanned:
 //
-//	<root>/TENANT#<tenantId>/<rawItemId>.json
+//	<root>/<tenantId>/<rawItemId>.json
 type FileRawItemStore struct {
 	root string
 }
@@ -137,12 +137,19 @@ func (s *FileRawItemStore) Get(_ context.Context, scope sk.DataScope, id domain.
 }
 
 // pathFor renders the one path an item may occupy, refusing anything that is
-// not a single safe segment at either level.
+// not a single safe segment at either level. The tenant directory is the
+// tenant identifier itself: a directory is not a table key, so it is not
+// rendered through the key grammar, and it is never read from the scope's log
+// rendering. The platform scope has no directory here.
 func (s *FileRawItemStore) pathFor(scope sk.DataScope, id domain.RawItemId) (string, error) {
-	partition, err := PolicyPartitionKey(scope)
+	if scope.Validate() != nil {
+		return "", ErrUnscoped
+	}
+	tenant, err := tenantOf(scope)
 	if err != nil {
 		return "", err
 	}
+	partition := tenant.String()
 	if !safeSegment(partition) || !safeSegment(id.String()) {
 		return "", ErrUnsafeIdentifier
 	}

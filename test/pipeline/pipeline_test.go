@@ -78,7 +78,7 @@ func wire(t *testing.T) *platform {
 	objects := &objectStore{bodies: map[string][]byte{}}
 
 	acqStore := acqout.NewStore()
-	acquisition, err := acqapp.NewService(acqStore.Policies(), acqStore.Definitions(), acqStore.Runs(), clock, ids)
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqout.NewReferenceStore().Definitions(), acqStore.Runs(), clock, ids)
 	if err != nil {
 		t.Fatalf("acquisition: %v", err)
 	}
