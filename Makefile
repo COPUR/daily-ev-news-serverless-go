@@ -31,6 +31,8 @@ test-unit: ## Run the unit tests under the race detector
 test-fuzz: ## Run the seeded fuzz targets briefly
 	$(GO) test -run '^$$' -fuzz 'FuzzParseTenantId' -fuzztime 10s ./internal/sharedkernel/
 	$(GO) test -run '^$$' -fuzz 'FuzzTenantIdRoundTrip' -fuzztime 10s ./internal/sharedkernel/
+	$(GO) test -run '^$$' -fuzz 'FuzzPageLimit' -fuzztime 10s ./internal/platform/httpjson/
+	$(GO) test -run '^$$' -fuzz 'FuzzCauseOfAnUnknownFieldIsFixed' -fuzztime 10s ./internal/platform/httpjson/
 
 # The isolation tests live in several packages, so this runs across the module.
 # Pointing it at one directory is how the gate passes while testing nothing.
