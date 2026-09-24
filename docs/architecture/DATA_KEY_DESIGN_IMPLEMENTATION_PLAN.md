@@ -63,17 +63,28 @@ The plan recommends A because it is what the ADR already says, and because B
 cannot be evidenced honestly today. The data architecture owner decides. The
 choice is recorded in a pull request against ADR-0003 on an `adr/` branch.
 Because ADR-0003 is still Proposed, that pull request edits the ADR and does
-not add a new one. It also records the forms the later slices need, so that
-no slice chooses them itself:
+not add a new one. Pool section 6 and ADR-0004 already name the state list
+key (with its day and bucket), the inbox key and the outbox discovery index.
+The amendment records only the forms nobody had written down, so that no
+slice chooses them itself. This is its new clause 11:
 
-- child sort keys `REV#<020d>` and `VER#<020d>`;
-- the outbox sort key `AGG#<aggregateId>#V#<020d aggregateVersion>#<n>` and
-  the ADR-0004 clause 5 sparse pending-index attributes;
-- the fixed-width key time format (`2006-01-02T15:04:05.000000000Z`);
-- the state-index day bucket;
-- the inline-body threshold above which a revision body moves to S3, set
-  before any size fixture runs (P-04);
-- the Tenant Management `ORCH` and `AUTH` namespaces, already in DATA-11.
+- child sort keys `REV#<020d>` and `VER#<020d>`, with count and byte bounds on
+  every list attribute;
+- revision bodies inline in their child item. The 200,000-byte domain bound
+  fits the 256 KiB budget once the model provenance fields gain byte bounds,
+  so no S3 offload is needed;
+- `INCLUDE` projections on tenant-facing GSIs;
+- the fixed-width key time format (`2006-01-02T15:04:05.000000000Z`) and the
+  `YYYY-MM-DD` day bucket;
+- the co-located semantic outbox sort key
+  `OUTBOX#V#<020d aggregateVersion>#<03d ordinal>` and the ADR-0004 clause 5
+  sparse pending-index attributes;
+- every fixed bucket segment present from the first schema version with a
+  count of one;
+- the inventory attribute on every tenant-owned item.
+
+It also writes into clause 2 the Tenant Management `ORCH` and `AUTH`
+namespaces, which DATA-11 already requires.
 
 **Exit evidence:** the ADR-0003 pull request merged with the decision and the
 forms above, and with the named reviewers recorded. Acceptance of the ADR
@@ -98,7 +109,7 @@ before any context slice, because every later slice imports it (see
 
 | Slice | Items | Context | Change | Fixtures | Exit evidence |
 | --- | --- | --- | --- | --- | --- |
-| DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies above the inline threshold recorded in DKP-00 go to an S3 reference by exact version and hash (ADR-0005). The state index projects summary attributes only, uses `KeyTime`, and gains the day bucket. `toSummary` reads `META`, never a revision. Remove Content from the archcheck exemption list | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
+| DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies stay inline in their `REV#` item (ADR-0003 clause 11.2); the model provenance provider, model and mode gain byte bounds in the domain so the maximum-size fixture can pass. The state index projects summary attributes only, uses `KeyTime`, and gains the day bucket. `toSummary` reads `META`, never a revision. Remove Content from the archcheck exemption list | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
 | DKP-03 | DKB-04 | Newsletter | Versions become child items `SK=VER#<020d>` under the document's aggregate partition. Bodies already live under `HASH#` and stay there | Tenant A document at 200 versions × 50 items: each item under 256 KiB; Tenant B and platform-scope negatives | New goldens; `make verify` |
 | DKP-04 | DKB-05 | Tenant Management | Separate typed builders for `TENANT#<id>#ORCH#…` and `TENANT#<id>#AUTH#…`; a platform account registry under `PLATFORM#ORCH#TENANTS#<fixedBucket>` for `List`; `TenantPartitionKey` removed | An ORCH-namespace writer cannot address any AUTH key, for Tenant A or B; account listing returns Tenant A and B through the registry without walking tenants; a platform-scope registry read refuses a tenant scope | `make verify`; the key prefixes a future `LeadingKeys` policy will match are pinned in a golden |
 
@@ -128,7 +139,7 @@ Content goes first as the reference; the other contexts follow its shape.
 
 | Slice | Items | Context | Change |
 | --- | --- | --- | --- |
-| DKP-10 | DKB-07, inbox half of DKB-08 | Content | Outbox rows keyed `AGG#<aggregateId>#V#<020d>#<n>`, written with `attribute_not_exists` in the aggregate's one-scope transaction; sparse pending-index attributes set at commit and removed on dispatch; the adapter-held `sequence` counter and the `Delivered` filter are removed. An inbox builder `TENANT#<t>#INBOX#<consumer>` with a claim key per event id |
+| DKP-10 | DKB-07, inbox half of DKB-08 | Content | Outbox rows co-located in the aggregate partition and keyed `OUTBOX#V#<020d aggregateVersion>#<03d ordinal>`, written with `attribute_not_exists` in the aggregate's one-scope transaction; sparse pending-index attributes set at commit and removed on dispatch; the adapter-held `sequence` counter and the `Delivered` filter are removed. An inbox builder `TENANT#<t>#INBOX#<consumer>` with a claim key per event id |
 | DKP-11 | DKB-07 | Workflow Operations | Same shape, and `appendOutbox` stages every event before writing any (fixes the partial write) |
 | DKP-12 | DKB-07 | Catalog | Same shape |
 | DKP-13 | DKB-07 | Acquisition | Same shape, for tenant and platform outboxes separately |
@@ -209,4 +220,4 @@ the tenant-isolation gate passes with the slice's new negatives in it.
 | DKP-00 is deferred | Every key-changing slice waits; code keeps drifting | DKP-01's archcheck rule can merge with an exemption list for every context before the decision, so no new context adds a raw key literal meanwhile |
 | Golden churn hides a regression | A reviewer accepts a large golden diff unread | Each slice's pull request states the old and new key shape per record type in its description |
 | In-memory semantics diverge from DynamoDB | A slice passes locally but fails on the service in WP-2.1 | Size fixtures measure attribute bytes; conditional-write and one-scope-transaction rules are enforced by the in-memory repositories; WP-2.1 repeats the fixtures against the service |
-| The inline-body threshold (DKP-02) is picked after the size fixture runs | Voids the evidence (P-04) | The threshold is written into ADR-0003 in DKP-00, before DKP-02 starts |
+| The model provenance byte bounds (DKP-02) are picked after the size fixture runs | Voids the evidence (P-04) | The bounds are written into the Content domain and its pull-request description before the fixture is added |
