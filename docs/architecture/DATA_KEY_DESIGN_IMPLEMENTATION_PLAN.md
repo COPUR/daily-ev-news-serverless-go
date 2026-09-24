@@ -116,7 +116,7 @@ seven.
 
 | Slice | Items | Context | Change | Fixtures | Exit evidence |
 | --- | --- | --- | --- | --- | --- |
-| DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies stay inline in their `REV#` item (ADR-0003 clause 11.2); the model provenance provider, model and mode gain byte bounds in the domain so the maximum-size fixture can pass. The state index projects summary attributes only, uses `KeyTime`, and gains the day bucket. `toSummary` reads `META`, never a revision. Remove Content from the archcheck exemption list | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
+| DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies stay inline in their `REV#` item (ADR-0003 clause 11.2); the model provenance provider, model and mode gain byte bounds in the domain so the maximum-size fixture can pass. The state index projects summary attributes only and uses `KeyTime`; its day bucket moved to DKP-19. `toSummary` reads the index projection, never a revision. The repository moves onto `memtable`. Content stays in `keyGrammar.pendingContexts` until DKP-10, because its outbox partition is still hand-built. Draft, stacked on #43 and #44: [COPUR/daily-ev-news-serverless-go#45](https://github.com/COPUR/daily-ev-news-serverless-go/pull/45) | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
 | DKP-03 | DKB-04 | Newsletter | Versions become child items `SK=VER#<020d>` under the document's aggregate partition. Bodies already live under `HASH#` and stay there | Tenant A document at 200 versions × 50 items: each item under 256 KiB; Tenant B and platform-scope negatives | New goldens; `make verify` |
 | DKP-04 | DKB-05 | Tenant Management | Separate typed builders for `TENANT#<id>#ORCH#…` and `TENANT#<id>#AUTH#…`; a platform account registry under `PLATFORM#ORCH#TENANTS#<fixedBucket>` for `List`; `TenantPartitionKey` removed | An ORCH-namespace writer cannot address any AUTH key, for Tenant A or B; account listing returns Tenant A and B through the registry without walking tenants; a platform-scope registry read refuses a tenant scope | `make verify`; the key prefixes a future `LeadingKeys` policy will match are pinned in a golden |
 
@@ -169,6 +169,7 @@ Content goes first as the reference; the other contexts follow its shape.
 | --- | --- | --- | --- | --- |
 | DKP-16 | DKB-09 | Content | Before recreating an article from a raw item, consult the erasure ledger port (DATA-16) and refuse an erased identifier | Tenant A: erase, then replay the same raw item, is refused; Tenant B's identical raw item id is unaffected |
 | DKP-17 | DKB-12 | Content, then Workflow Operations (one slice each) | Cursors are signed and encoded at the inbound adapter; the outbound adapter never returns a raw key | Forged cursor refused; Tenant A's cursor presented under Tenant B's scope refused |
+| DKP-19 | Day-bucket half of DKB-06 | Content | The state index partition gains Pool section 6's `#<day>#<bucket>` (`FixedBucket` at one). That turns "list a state" into a time-windowed query, so `ListByState` gains a named window (for example, the most recent N days walked newest first) and the `/v1` listing contract says so. The window's default and maximum are recorded before the listing fixture that uses them (P-04). Split out of DKP-02 on 2026-09-24 because it changes a port and an API, not only a key | A listing spanning a day boundary returns every row once, in time order; a window beyond the maximum is refused; Tenant A's window never reads Tenant B's day partitions |
 
 ## 5. Definition of done for every slice
 
@@ -207,6 +208,7 @@ flowchart LR
   DKP10 --> P4
   DKP02 --> DKP16[DKP-16 erasure replay]
   DKP02 --> DKP17[DKP-17 cursors]
+  DKP02 --> DKP19[DKP-19 state list by day]
 ```
 
 - **Serialization points:** DKP-00, DKP-01 and DKP-18, then the manifest in
