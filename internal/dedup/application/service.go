@@ -93,8 +93,9 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.G
 //
 // The clustering itself is a pure function of the candidates and the threshold,
 // so two passes over the same inputs produce the same clusters and the same
-// primaries. This method's job is to fix the inputs, bound them, and commit the
-// result with the facts in one write.
+// primaries, and the cluster ids derive from the run id. This method's job is
+// to fix the inputs, bound them, and commit the clusters, the run's completion
+// and the facts in one write.
 func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDedupCommand) (RunResult, error) {
 	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantRun)
 	if err != nil {
@@ -139,22 +140,42 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 		return RunResult{}, s.translate(err, "the pass could not be recorded")
 	}
 
-	clusters, err := domain.Cluster(scope, loaded, threshold, s.clusterIds, now)
+	// Cluster ids are derived from the run rather than drawn from the
+	// generator, so this pass can only ever name these clusters.
+	clusters, err := domain.Cluster(scope, loaded, threshold, domain.ClusterIdsFor(run.Id()), now)
 	if err != nil {
 		return s.abandon(ctx, scope, run, "the candidates could not be compared", now)
-	}
-	if err := s.clusters.SaveAll(ctx, scope, clusters); err != nil {
-		return s.abandon(ctx, scope, run, "the decisions could not be stored", now)
 	}
 
 	completed, err := run.Complete(clusters, now)
 	if err != nil {
 		return RunResult{}, s.translate(err, "the pass could not be closed")
 	}
-	if err := s.runs.Save(ctx, scope, run, run.Version()-1, completed); err != nil {
-		return RunResult{}, s.translate(err, "the pass could not be closed")
+	// The clusters, the completion and its facts are one write. There is no
+	// point between them at which a crash leaves a decision nobody announced.
+	if err := s.runs.SaveCompleted(ctx, scope, run, run.Version()-1, clusters, completed); err != nil {
+		return s.settle(ctx, scope, run.Id(), err, now)
 	}
 	return resultOf(run), nil
+}
+
+// settle closes a pass whose completion commit was refused.
+//
+// The commit is one write, so storage holds either the whole completion or
+// none of it. Which one is read back rather than assumed: a write whose answer
+// was lost may still have landed, and then the pass is complete and reporting
+// it as failed would be the lie. Otherwise the pass is closed as failed from
+// the version storage still holds, never from the completion computed in
+// memory, which is only true once stored.
+func (s *Service) settle(ctx context.Context, scope sk.DataScope, id domain.RunId, cause error, now time.Time) (RunResult, error) {
+	stored, err := s.runs.Load(ctx, scope, id)
+	if err != nil {
+		return RunResult{}, s.translate(cause, "the decisions could not be stored")
+	}
+	if stored.State() == domain.StateCompleted {
+		return resultOf(stored), nil
+	}
+	return s.abandon(ctx, scope, stored, "the decisions could not be stored", now)
 }
 
 // abandon closes a pass that decided nothing, recording why. A pass that simply
@@ -307,18 +328,6 @@ func (s *Service) AnswerProposal(ctx context.Context, tctx sk.TenantContext, cmd
 		return ProposalSummary{}, s.translate(err, "the answer could not be recorded")
 	}
 	return summaryOf(proposal), nil
-}
-
-// clusterIds mints identifiers for the clusters one pass forms. It is a method
-// rather than a closure over the generator so the grammar is asserted in one
-// place: a cluster id that failed its own grammar would be a key nobody can
-// look up.
-func (s *Service) clusterIds() (domain.ClusterId, error) {
-	id, err := domain.ParseClusterId("dcl_" + s.ids.NewId())
-	if err != nil {
-		return domain.ClusterId{}, wrapError(CodeRefused, err, "the id generator produced an identifier outside the grammar")
-	}
-	return id, nil
 }
 
 func clamp(page PageRequest) PageRequest {

@@ -133,7 +133,7 @@ type memStore struct {
 	proposals    map[string]*domain.MergeProposal
 	candidates   map[string][]domain.Candidate
 	candidateErr error
-	saveAllErr   error
+	completeErr  error
 	seenLimit    int
 	seenPage     application.PageRequest
 }
@@ -197,10 +197,10 @@ func (s *memStore) lastLimit() int {
 	return s.seenLimit
 }
 
-func (s *memStore) fail(candidates, saveAll error) {
+func (s *memStore) fail(candidates, complete error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.candidateErr, s.saveAllErr = candidates, saveAll
+	s.candidateErr, s.completeErr = candidates, complete
 }
 
 type memRuns struct{ s *memStore }
@@ -244,20 +244,33 @@ func (m memRuns) Save(_ context.Context, scope sk.DataScope, run *domain.DedupRu
 	return nil
 }
 
+// SaveCompleted commits the completion and the clusters together, or neither:
+// an injected failure stores nothing, as the outbound adapter's refusal does.
+func (m memRuns) SaveCompleted(_ context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64,
+	clusters []domain.DuplicateCluster, _ []domain.Event) error {
+	m.s.mu.Lock()
+	defer m.s.mu.Unlock()
+	if m.s.completeErr != nil {
+		return m.s.completeErr
+	}
+	key := scopedKey(scope, run.Id().String())
+	existing, ok := m.s.runs[key]
+	if !ok {
+		return notFound()
+	}
+	if existing.Version() != expected {
+		return conflict()
+	}
+	cp := *run
+	m.s.runs[key] = &cp
+	m.s.clusters[scope.String()] = append(m.s.clusters[scope.String()], clusters...)
+	return nil
+}
+
 type memClusters struct{ s *memStore }
 
 func (m memClusters) Load(context.Context, sk.DataScope, domain.ClusterId) (domain.DuplicateCluster, error) {
 	return domain.DuplicateCluster{}, notFound()
-}
-
-func (m memClusters) SaveAll(_ context.Context, scope sk.DataScope, clusters []domain.DuplicateCluster) error {
-	m.s.mu.Lock()
-	defer m.s.mu.Unlock()
-	if m.s.saveAllErr != nil {
-		return m.s.saveAllErr
-	}
-	m.s.clusters[scope.String()] = append(m.s.clusters[scope.String()], clusters...)
-	return nil
 }
 
 func (m memClusters) List(_ context.Context, scope sk.DataScope, page application.PageRequest) (application.ClusterPage, error) {

@@ -7,26 +7,38 @@ import (
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// DedupRunRepository is the authority for passes.
+// DedupRunRepository is the authority for passes, and the only writer of the
+// clusters a pass decides.
 //
-// Create and Save take the aggregate together with the events it produced and
-// commit them in one atomic write: the decision and the fact that announces it
+// Every write takes the aggregate together with the events it produced and
+// commits them in one atomic write: the decision and the fact that announces it
 // cannot diverge, because there is no second write to fail. Delivery is at
 // least once and consumers are idempotent; this port never promises otherwise.
+//
+// SaveCompleted is that rule applied to a pass's end. The run's transition to
+// COMPLETED, every cluster it decided with each member's reservation, and the
+// events (each ClusterFormed and the RunCompleted) are one write, checked
+// against the version the run was read at. An implementation validates all of
+// it before it applies any of it: on any refusal nothing is stored, so a
+// cluster never exists without the fact that announces it, and a pass never
+// looks completed without the clusters it names. A cluster is never written any
+// other way.
 type DedupRunRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.RunId) (*domain.DedupRun, error)
 	Create(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, events []domain.Event) error
 	Save(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64, events []domain.Event) error
+	SaveCompleted(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64,
+		clusters []domain.DuplicateCluster, events []domain.Event) error
 }
 
-// ClusterRepository is the authority for recorded decisions.
+// ClusterRepository reads recorded decisions.
 //
-// SaveAll writes a pass's clusters together, because a half-written set of
-// clusters is a state where one article is in a cluster and its duplicate is
-// not: the reader then sees both.
+// It has no write. A pass's clusters are committed by
+// [DedupRunRepository.SaveCompleted] together with the run that decided them
+// and the facts that announce them, because a set of clusters written on its
+// own is a decision that no fact announces and no completed pass explains.
 type ClusterRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.ClusterId) (domain.DuplicateCluster, error)
-	SaveAll(ctx context.Context, scope sk.DataScope, clusters []domain.DuplicateCluster) error
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (ClusterPage, error)
 }
 

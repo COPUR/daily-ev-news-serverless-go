@@ -121,19 +121,13 @@ func TestAStoredClusterIsReadBackThroughTheAggregate(t *testing.T) {
 	first := candidate(t, 1, "https://news.example/corridor", "Corridor opens", "One.", at)
 	second := candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Two.", at.Add(1))
 
-	id, err := domain.ParseClusterId("dcl_2m9q4x7k3b8vn5htgpr61z")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cluster, err := domain.NewCluster(p.A.Scope, id, []domain.Candidate{first, second}, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Clusters().SaveAll(context.Background(), p.A.Scope, []domain.DuplicateCluster{cluster}); err != nil {
-		t.Fatalf("SaveAll: %v", err)
+	run := clustering(t, store, p.A.Scope, firstRun, 2)
+	cluster := formed(t, p.A.Scope, firstRun, 1, first, second)
+	if err := complete(t, store, p.A.Scope, run, cluster); err != nil {
+		t.Fatalf("SaveCompleted: %v", err)
 	}
 
-	back, err := store.Clusters().Load(context.Background(), p.A.Scope, id)
+	back, err := store.Clusters().Load(context.Background(), p.A.Scope, cluster.Id())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -142,31 +136,8 @@ func TestAStoredClusterIsReadBackThroughTheAggregate(t *testing.T) {
 	}
 
 	// Tenant B knows the id and still finds nothing.
-	if _, err := store.Clusters().Load(context.Background(), p.B.Scope, id); !application.IsNotFound(err) {
+	if _, err := store.Clusters().Load(context.Background(), p.B.Scope, cluster.Id()); !application.IsNotFound(err) {
 		t.Errorf("tenant B loaded tenant A's cluster: %v", err)
-	}
-
-	// An article already spoken for cannot be claimed by a second cluster.
-	otherId, err := domain.ParseClusterId("dcl_7h3k9m2q4x8vn5btgpr61z")
-	if err != nil {
-		t.Fatal(err)
-	}
-	third := candidate(t, 3, "https://news.example/corridor?utm_id=y", "Corridor opens", "Three.", at.Add(2))
-	overlapping, err := domain.NewCluster(p.A.Scope, otherId, []domain.Candidate{second, third}, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Clusters().SaveAll(context.Background(), p.A.Scope, []domain.DuplicateCluster{overlapping}); !errors.Is(err, application.ErrAlreadyExists) {
-		t.Errorf("an article was claimed by a second cluster: %v", err)
-	}
-
-	// A cluster from another scope cannot be written here even by a direct call.
-	theirs, err := domain.NewCluster(p.B.Scope, otherId, []domain.Candidate{first, second}, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Clusters().SaveAll(context.Background(), p.A.Scope, []domain.DuplicateCluster{theirs}); err == nil {
-		t.Error("tenant B's cluster was written into tenant A's partition")
 	}
 }
 
