@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
+
 	cntout "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
@@ -683,5 +685,53 @@ func TestTenantIsolationTheContentRelayMarksWhatItDeliveredAndOnlyItsOwnTenants(
 	}
 	if len(candidates) != 0 {
 		t.Errorf("tenant B holds %d candidates it never relayed", len(candidates))
+	}
+}
+
+// The inline acquisition relay (DKP-13) delivers the message Acquisition's
+// commit rendered, from the commit's cell and fences, and marks what it
+// relayed, so a second relay pass for the run finds nothing left to send. It
+// used to re-map the fact under a freshly minted event id on every read, so
+// Content's inbox could not tell a redelivery from a new fact; the event id
+// is now the outbox row's own (test/pipeline pins it against EventIdFor).
+// Delivering the relayed fact twice yields one article and one inbox claim.
+func TestTheAcquisitionRelayDeliversTheCommittedEventIdAndMarksIt(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+
+	state := &pipelineState{}
+	if err := plat.acquire(ctx, p.A.Context, state); err != nil {
+		t.Fatal(err)
+	}
+	if state.envelope.EventType != events.RawItemAccepted || state.envelope.Scope.TenantId != p.A.Tenant.String() ||
+		state.envelope.Routing.ProducerCellId != testPlacement || state.envelope.Authority.Epoch != p.A.Context.Epochs().Authority {
+		t.Fatalf("the relayed fact is not the one the commit rendered: %+v", state.envelope)
+	}
+	if rows := plat.acqStore.PendingIndexRows(); len(rows) != 0 {
+		t.Fatalf("the relay left acquisition facts pending: %v", rows)
+	}
+	if _, _, err := plat.relayCollection(ctx, p.A.Context, state.payload.RunId, at); err == nil {
+		t.Fatal("a second relay pass found a collection fact to send again")
+	}
+
+	var articles []string
+	for delivery := 0; delivery < 2; delivery++ {
+		if err := plat.normalize(ctx, p.A.Context, state); err != nil {
+			t.Fatalf("delivery %d: %v", delivery+1, err)
+		}
+		articles = append(articles, state.articleId)
+	}
+	if articles[0] != articles[1] {
+		t.Fatalf("two deliveries of one fact produced two articles: %v", articles)
+	}
+	claims := 0
+	for _, row := range plat.contentRepo.Rows() {
+		if strings.Contains(row, "#INBOX#") {
+			claims++
+		}
+	}
+	if claims != 1 {
+		t.Fatalf("two deliveries of one fact left %d inbox claims", claims)
 	}
 }

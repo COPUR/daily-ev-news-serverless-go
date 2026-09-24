@@ -18,10 +18,16 @@ func asDomainError(err error, target **domain.Error) bool { return errors.As(err
 // commit them in one atomic write: the intent and the fact that announces it
 // cannot diverge, because there is no second write to fail. Delivery is at
 // least once and consumers are idempotent; this port never promises otherwise.
+//
+// Every write also takes the fences the command was admitted under. A stored
+// fact names the authority and tenant epochs of the transaction that made it
+// true, and the outbox renders it at commit, so what is sent is decided by the
+// transaction rather than by whichever process relays it later (ADR-0026
+// decision 8, DKP-13). A relay's own fences are not the commit's.
 type SourcePolicyRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.SourcePolicyId) (*domain.SourcePolicy, error)
-	Create(ctx context.Context, scope sk.DataScope, policy *domain.SourcePolicy, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, policy *domain.SourcePolicy, expected uint64, events []domain.Event) error
+	Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, policy *domain.SourcePolicy, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, policy *domain.SourcePolicy, expected uint64, events []domain.Event) error
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (PolicyPage, error)
 }
 
@@ -39,11 +45,13 @@ type PlatformSourceRepository interface {
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (DefinitionPage, error)
 }
 
-// AcquisitionRunRepository is the authority for runs and their receipts.
+// AcquisitionRunRepository is the authority for runs and their receipts. Its
+// writes take the admitted fences for the same reason SourcePolicyRepository's
+// do: EVT-ACQ-001, the fact Content normalizes, is rendered at commit.
 type AcquisitionRunRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.RunId) (*domain.AcquisitionRun, error)
-	Create(ctx context.Context, scope sk.DataScope, run *domain.AcquisitionRun, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, run *domain.AcquisitionRun, expected uint64, events []domain.Event) error
+	Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.AcquisitionRun, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.AcquisitionRun, expected uint64, events []domain.Event) error
 }
 
 // PageRequest bounds a listing. The limit is clamped by the service, so a

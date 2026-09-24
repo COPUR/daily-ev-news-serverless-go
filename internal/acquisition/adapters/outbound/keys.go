@@ -36,8 +36,11 @@ import (
 //	platform source PK = PLATFORM#SOURCE#<definitionId>          SK = META
 //	catalogue index GSI1PK = PLATFORM#SOURCE_CATALOGUE#<bucket>  GSI1SK = SOURCE#<definitionId>
 //
-// The tenant and platform outboxes keep their legacy keys until DKP-13
-// (outbox.go).
+// Both outboxes are co-located in their aggregate partitions as
+// SK=OUTBOX#V#<020d version>#<03d ordinal> (DKP-13, outbox.go): the tenant
+// outbox in the policy and run partitions, with a worker-only pending index
+// per cell, and the platform outbox in the definition partitions, with the
+// platform pending index PLATFORM#OUTBOX#<day>#<shard>.
 const (
 	// sourcePolicyType, acquisitionRunType and platformSourceType are the
 	// aggregate TYPE tokens, named after the context's language: a tenant's
@@ -128,8 +131,8 @@ func inventoryEntry(scope sk.DataScope, pk keygrammar.PartitionKey, sortKey keyg
 	return keygrammar.InventoryEntry(scope, bucketScheme, pk, sortKey)
 }
 
-// ErrUnscoped is returned by the legacy outbox key builders and the
-// integration mapper when handed a scope nobody set, so a missing scope
+// ErrUnscoped is returned by the outbox readers and the integration mapper
+// when handed a scope nobody set, so a missing scope
 // surfaces as a refusal at the storage edge rather than as a key that happens
 // to look plausible. The aggregate key builders above fail with keygrammar's
 // ErrScopeMissing instead.

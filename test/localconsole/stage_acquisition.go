@@ -17,6 +17,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpclient"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -80,9 +81,22 @@ type acquireStage struct {
 // client's own and exist so a test can let an httptest server stand in for a
 // real host; the console passes none, so it reads the real internet or
 // nothing.
-func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, connectorOptions ...httpclient.Option) (*acquireStage, error) {
-	store := outbound.NewStore()
-	refs := outbound.NewReferenceStore()
+//
+// The console's placement is the cell both acquisition stores commit in, as it
+// is the article store's: every fact they render at commit names it (DKP-13).
+func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, connectorOptions ...httpclient.Option) (*acquireStage, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, err
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := outbound.NewReferenceStore(cell)
+	if err != nil {
+		return nil, err
+	}
 	// The platform catalogue is seeded from the enablement record the way
 	// platform administration would file it (platform_sources.go): DATA-13
 	// in the target, written only by platform-source-api.

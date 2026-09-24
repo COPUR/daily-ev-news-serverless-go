@@ -40,6 +40,8 @@
 //	day bucket     YYYY-MM-DD (UTC)                                    DayBucket
 //	pending outbox CELL#<cellId>#OUTBOX#<timeBucket>#<fixedShard>      CellOutboxPartition
 //	  (worker-only) <key time>#TENANT#<tenantId>#<eventId>             CellOutboxSortKey
+//	platform       PLATFORM#OUTBOX#<timeBucket>#<fixedShard>           PlatformOutboxPartition
+//	  pending outbox <key time>#<eventId>                              PlatformOutboxSortKey
 //	time bucket    YYYY-MM-DD under TimeBucketSchemeV1 (one UTC day)   TimeBucketScheme.BucketOf
 //
 // # What makes a rendering injective
@@ -49,8 +51,8 @@
 // is non-empty, bounded, valid UTF-8 and free of '#', control characters and
 // white space. No input can therefore contribute a separator, and each form has
 // a fixed number of segments. The tokens that open a structural form (ORCH,
-// AUTH, INBOX, IDEMPOTENCY, INVENTORY; META and OUTBOX for sort keys) are
-// reserved, so the generic builders cannot render a prefix of a structural
+// AUTH, INBOX, IDEMPOTENCY, INVENTORY; OUTBOX for listings; META and OUTBOX
+// for sort keys) are reserved, so the generic builders cannot render a prefix of a structural
 // form either. That is what lets a future dynamodb:LeadingKeys condition on
 // TENANT#<t>#AUTH# match the protected namespace and nothing else.
 //

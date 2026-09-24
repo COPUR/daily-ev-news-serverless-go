@@ -57,8 +57,14 @@ var (
 		orchNamespace: true, authNamespace: true, inboxSegment: true,
 		idempotencySegment: true, inventorySegment: true,
 	}
-	reservedQueries = reservedTypes
-	reservedLabels  = map[string]bool{metaSortKey: true, outboxSegment: true}
+	// OUTBOX is reserved as a query too, so no generic listing renders
+	// PLATFORM#OUTBOX#... or TENANT#<t>#OUTBOX#...: the platform pending
+	// outbox index is PlatformOutboxPartition's alone (DKP-13).
+	reservedQueries = map[string]bool{
+		orchNamespace: true, authNamespace: true, inboxSegment: true,
+		idempotencySegment: true, inventorySegment: true, outboxSegment: true,
+	}
+	reservedLabels = map[string]bool{metaSortKey: true, outboxSegment: true}
 )
 
 const (

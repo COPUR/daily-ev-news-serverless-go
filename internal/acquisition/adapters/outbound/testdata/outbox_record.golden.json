@@ -1,0 +1,31 @@
+{
+  "PK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "SK": "OUTBOX#V#00000000000000000003#000",
+  "INVPK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "INVSK": "ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z#OUTBOX#V#00000000000000000003#000",
+  "OPSPK": "CELL#cell-01#OUTBOX#2026-09-12#000",
+  "OPSSK": "2026-09-12T08:00:30.000000000Z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#evt_7359e8zde8s93b1vmr7d95",
+  "schemaVersion": 2,
+  "bucketScheme": 1,
+  "timeBucketScheme": 1,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "aggregateType": "AcquisitionRun",
+  "aggregateId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "aggregateVersion": 3,
+  "ordinal": 0,
+  "eventId": "evt_7359e8zde8s93b1vmr7d95",
+  "eventName": "acquisition.raw_item.accepted.v1",
+  "occurredAt": "2026-09-12T08:00:30Z",
+  "event": {
+    "name": "acquisition.raw_item.accepted.v1",
+    "policyId": "src_2m9q4x7k3b8vn5htgpr61z",
+    "rawItemId": "raw_2m9q4x7k3b8vn5htgpr61z",
+    "runId": "run_2m9q4x7k3b8vn5htgpr61z",
+    "sourceItemId": "item-1",
+    "contentHash": "sha256:d95a6898f9abcd54eeac33745af437782330ab250fb6aacfc69166ad09bda74f",
+    "objectClass": "raw",
+    "fetchedAt": "2026-09-12T08:00:30Z"
+  },
+  "message": "{\"eventId\":\"evt_7359e8zde8s93b1vmr7d95\",\"eventType\":\"raw.item.accepted.v1\",\"schemaVersion\":1,\"scope\":{\"kind\":\"tenant\",\"tenantId\":\"tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H\",\"tenantEpoch\":2},\"authority\":{\"context\":\"acquisition\",\"epoch\":5},\"routing\":{\"producerCellId\":\"cell-01\"},\"aggregateType\":\"RawItemReceipt\",\"aggregateId\":\"run_2m9q4x7k3b8vn5htgpr61z\",\"aggregateVersion\":3,\"occurredAt\":\"2026-09-12T08:00:30Z\",\"producer\":\"acquisition\",\"correlationId\":\"\",\"causation\":{\"kind\":\"\",\"id\":\"\"},\"idempotencyKey\":\"run_2m9q4x7k3b8vn5htgpr61z#item-1\",\"dataClassification\":\"internal\",\"payload\":{\"rawItemId\":\"raw_2m9q4x7k3b8vn5htgpr61z\",\"runId\":\"run_2m9q4x7k3b8vn5htgpr61z\",\"sourcePolicyId\":\"src_2m9q4x7k3b8vn5htgpr61z\",\"sourceItemId\":\"item-1\",\"contentHash\":\"sha256:d95a6898f9abcd54eeac33745af437782330ab250fb6aacfc69166ad09bda74f\",\"objectClass\":\"raw\",\"fetchedAt\":\"2026-09-12T08:00:30Z\"}}",
+  "nextAttemptAt": "2026-09-12T08:00:30Z"
+}
