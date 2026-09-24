@@ -132,7 +132,7 @@ func (s *Service) RequestImport(ctx context.Context, tctx sk.TenantContext, cmd 
 	if err != nil {
 		return ImportSummary{}, s.translate(err, "the import was refused")
 	}
-	err = s.imports.Create(ctx, scope, imp, events)
+	err = s.imports.Create(ctx, scope, tctx.Epochs(), imp, events)
 	if err == nil {
 		return summaryOf(imp, domain.ImportId{}), nil
 	}
@@ -170,7 +170,7 @@ func (s *Service) ReadChunk(ctx context.Context, tctx sk.TenantContext, cmd Read
 	if err != nil {
 		return ImportSummary{}, s.translate(err, "the chunk was refused")
 	}
-	if err := s.imports.Save(ctx, scope, imp, expected, events); err != nil {
+	if err := s.imports.Save(ctx, scope, tctx.Epochs(), imp, expected, events); err != nil {
 		return ImportSummary{}, s.translate(err, "the chunk could not be recorded")
 	}
 	return summaryOf(imp, domain.ImportId{}), nil
@@ -227,7 +227,7 @@ func (s *Service) ActivateImport(ctx context.Context, tctx sk.TenantContext, cmd
 	if err != nil {
 		return CatalogState{}, s.translate(err, "the activation was refused")
 	}
-	if err := s.catalogs.SaveWithImport(ctx, scope, catalog, expectedCatalog, imp, expectedImport, events); err != nil {
+	if err := s.catalogs.SaveWithImport(ctx, scope, tctx.Epochs(), catalog, expectedCatalog, imp, expectedImport, events); err != nil {
 		return CatalogState{}, s.translate(err, "the activation could not be recorded")
 	}
 	return catalogStateOf(catalog), nil
@@ -277,7 +277,7 @@ func (s *Service) RollBack(ctx context.Context, tctx sk.TenantContext, cmd RollB
 	if err != nil {
 		return preview, CatalogState{}, s.translate(err, "the rollback was refused")
 	}
-	if err := s.catalogs.Save(ctx, scope, catalog, expected, events); err != nil {
+	if err := s.catalogs.Save(ctx, scope, tctx.Epochs(), catalog, expected, events); err != nil {
 		return preview, CatalogState{}, s.translate(err, "the rollback could not be recorded")
 	}
 	return preview, catalogStateOf(catalog), nil
@@ -348,15 +348,16 @@ func (s *Service) Reclassify(ctx context.Context, tctx sk.TenantContext, cmd Rec
 			"no product in the live version is in that category, so this migration would change nothing")
 	}
 
-	_, summary, err := s.deriveReclassified(ctx, scope, live, from, to, cmd.ImportId, actor)
+	_, summary, err := s.deriveReclassified(ctx, scope, tctx.Epochs(), live, from, to, cmd.ImportId, actor)
 	if err != nil {
 		return preview, ImportSummary{}, err
 	}
 	return preview, summary, nil
 }
 
-// deriveReclassified builds the superseding import and stores it validated.
-func (s *Service) deriveReclassified(ctx context.Context, scope sk.DataScope, live *domain.CatalogImport,
+// deriveReclassified builds the superseding import and stores it validated,
+// under the fences the command was admitted with.
+func (s *Service) deriveReclassified(ctx context.Context, scope sk.DataScope, fences sk.Epochs, live *domain.CatalogImport,
 	from, to domain.Reference, rawId, actor string) (*domain.CatalogImport, ImportSummary, error) {
 	now := s.clock.Now()
 	raw := rawId
@@ -411,7 +412,7 @@ func (s *Service) deriveReclassified(ctx context.Context, scope sk.DataScope, li
 		return nil, ImportSummary{}, s.translate(err, "the derived import did not validate")
 	}
 	all := append(append(events, readEvents...), validateEvents...)
-	if err := s.imports.Create(ctx, scope, derived, all); err != nil {
+	if err := s.imports.Create(ctx, scope, fences, derived, all); err != nil {
 		if errors.Is(err, ErrAlreadyExists) {
 			existing, loadErr := s.imports.LoadBySource(ctx, scope, sourceHash)
 			if loadErr != nil {
@@ -517,7 +518,7 @@ func (s *Service) mutateImport(ctx context.Context, tctx sk.TenantContext, cmd I
 	if err != nil {
 		return ImportSummary{}, s.translate(err, "the command was refused")
 	}
-	if err := s.imports.Save(ctx, scope, imp, expected, events); err != nil {
+	if err := s.imports.Save(ctx, scope, tctx.Epochs(), imp, expected, events); err != nil {
 		return ImportSummary{}, s.translate(err, "the change could not be recorded")
 	}
 	return summaryOf(imp, domain.ImportId{}), nil

@@ -199,7 +199,7 @@ func TestTenantIsolationEveryBuilderRefusesThePlatformScope(t *testing.T) {
 // through the adapters, where a missed check would reach storage.
 func TestTenantIsolationEveryPortRefusesThePlatformScope(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	ctx := context.Background()
 	id, product, hash := mustImportId(t), mustProductId(t, "EV-1"), mustHash(t)
 	for _, scope := range []sk.DataScope{p.Platform.Scope, {}} {

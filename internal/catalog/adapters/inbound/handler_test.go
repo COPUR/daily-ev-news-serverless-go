@@ -125,7 +125,7 @@ func (p imports) LoadBySource(_ context.Context, scope sk.DataScope, hash sk.Con
 	return cloneImport(p.m.imports[k+"\x00"+id])
 }
 
-func (p imports) Create(_ context.Context, scope sk.DataScope, imp *domain.CatalogImport, _ []domain.Event) error {
+func (p imports) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, imp *domain.CatalogImport, _ []domain.Event) error {
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
 	if p.m.fail != nil {
@@ -150,7 +150,7 @@ func (p imports) Create(_ context.Context, scope sk.DataScope, imp *domain.Catal
 	return nil
 }
 
-func (p imports) Save(_ context.Context, scope sk.DataScope, imp *domain.CatalogImport, expected uint64, _ []domain.Event) error {
+func (p imports) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, imp *domain.CatalogImport, expected uint64, _ []domain.Event) error {
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
 	if p.m.fail != nil {
@@ -247,7 +247,7 @@ func (p catalogs) checkVersion(k string, expected uint64) error {
 	return nil
 }
 
-func (p catalogs) SaveWithImport(_ context.Context, scope sk.DataScope, catalog *domain.Catalog, expectedCatalog uint64,
+func (p catalogs) SaveWithImport(_ context.Context, scope sk.DataScope, _ sk.Epochs, catalog *domain.Catalog, expectedCatalog uint64,
 	imp *domain.CatalogImport, expectedImport uint64, _ []domain.Event) error {
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
@@ -281,7 +281,7 @@ func (p catalogs) SaveWithImport(_ context.Context, scope sk.DataScope, catalog 
 	return nil
 }
 
-func (p catalogs) Save(_ context.Context, scope sk.DataScope, catalog *domain.Catalog, expected uint64, _ []domain.Event) error {
+func (p catalogs) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, catalog *domain.Catalog, expected uint64, _ []domain.Event) error {
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
 	if p.m.fail != nil {

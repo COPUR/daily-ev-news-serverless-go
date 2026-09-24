@@ -25,7 +25,7 @@ func newCatalogHarness(t *testing.T) *stageHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage, err := newCatalogStage(source, clock, log)
+		stage, err := newCatalogStage(source, clock, log, tenanttest.CellPrimary)
 		if err != nil {
 			t.Fatal(err)
 		}

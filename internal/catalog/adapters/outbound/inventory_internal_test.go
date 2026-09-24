@@ -8,6 +8,7 @@ import (
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -83,7 +84,7 @@ func exercise(t *testing.T, store *Store, tctx sk.TenantContext) {
 // no other, and no item is a platform item.
 func TestTenantIsolationEveryStoredItemIsInItsOwnTenantsInventory(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newTestStore(t)
 	exercise(t, store, p.A.Context)
 	exercise(t, store, p.B.Context)
 	ctx := context.Background()
@@ -136,13 +137,12 @@ func TestTenantIsolationEveryStoredItemIsInItsOwnTenantsInventory(t *testing.T) 
 // a fact.
 func TestARefusedWriteLeavesNothingBehind(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newTestStore(t)
 	exercise(t, store, p.A.Context)
 	ctx := context.Background()
 
-	before := len(store.outbox)
-	count := func() (int, int, int) {
-		i, l, v := 0, 0, 0
+	count := func() (int, int, int, int) {
+		i, l, v, o := 0, 0, 0, 0
 		for _, partition := range store.table.partitions {
 			i += len(partition)
 		}
@@ -152,16 +152,19 @@ func TestARefusedWriteLeavesNothingBehind(t *testing.T) {
 		for _, entries := range store.table.inventory {
 			v += len(entries)
 		}
-		return i, l, v
+		for _, entries := range store.table.pending {
+			o += len(entries)
+		}
+		return i, l, v, o
 	}
-	items, indexed, inventoried := count()
+	items, indexed, inventoried, pending := count()
 
 	catalog, err := store.Catalogs().Load(ctx, p.A.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A stale expected version refuses the write.
-	if err := store.Catalogs().Save(ctx, p.A.Scope, catalog, catalog.Version()+1, nil); err == nil {
+	if err := store.Catalogs().Save(ctx, p.A.Scope, p.A.Context.Epochs(), catalog, catalog.Version()+1, nil); err == nil {
 		t.Fatal("a stale catalogue write was accepted")
 	}
 	// A fact of another scope refuses the whole write, including the items.
@@ -173,12 +176,12 @@ func TestARefusedWriteLeavesNothingBehind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Imports().Save(ctx, p.A.Scope, imp, imp.Version(), foreign); err == nil {
+	if err := store.Imports().Save(ctx, p.A.Scope, p.A.Context.Epochs(), imp, imp.Version(), foreign); err == nil {
 		t.Fatal("a write carrying another tenant's fact was accepted")
 	}
-	if i, l, v := count(); i != items || l != indexed || v != inventoried || len(store.outbox) != before {
-		t.Errorf("a refused write changed the table: items %d->%d, listing %d->%d, inventory %d->%d, outbox %d->%d",
-			items, i, indexed, l, inventoried, v, before, len(store.outbox))
+	if i, l, v, o := count(); i != items || l != indexed || v != inventoried || o != pending {
+		t.Errorf("a refused write changed the table: items %d->%d, listing %d->%d, inventory %d->%d, pending %d->%d",
+			items, i, indexed, l, inventoried, v, pending, o)
 	}
 }
 
@@ -186,7 +189,7 @@ func TestARefusedWriteLeavesNothingBehind(t *testing.T) {
 // refused, because chunks, products and activations are history.
 func TestAStoredChildIsNeverRewritten(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newTestStore(t)
 	exercise(t, store, p.A.Context)
 	ctx := context.Background()
 	catalog, err := store.Catalogs().Load(ctx, p.A.Scope)
@@ -213,6 +216,21 @@ func TestAStoredChildIsNeverRewritten(t *testing.T) {
 		}
 	}
 	t.Fatal("the live import has no product item")
+}
+
+// newTestStore is a store composed with the primary fixture cell, as a
+// composition root composes it with its configured one.
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cell)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 func mustImportIdFor(t *testing.T, raw string) domain.ImportId {
