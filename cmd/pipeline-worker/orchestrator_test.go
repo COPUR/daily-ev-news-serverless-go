@@ -76,6 +76,54 @@ func failsTimes(count int, wrapped stageWork) stageWork {
 	}
 }
 
+// personApproves is the decision the worker does not make: the admitted person
+// submits the article and approves its current revision through Content.
+func personApproves(t *testing.T, ctx context.Context, plat *platform, tctx sk.TenantContext, articleId string) {
+	t.Helper()
+	article, err := plat.content.GetArticle(ctx, tctx, "", articleId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := plat.content.SubmitForReview(ctx, tctx, cntapp.SubmitForReviewCommand{
+		ArticleId: articleId, ExpectedVersion: article.Version,
+	})
+	if err != nil {
+		t.Fatalf("the person submitting the article: %v", err)
+	}
+	if _, err := plat.content.Approve(ctx, tctx, cntapp.ApproveCommand{
+		ArticleId: articleId, ExpectedVersion: submitted.Version,
+		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash, CoverAsset: testCoverAsset,
+	}); err != nil {
+		t.Fatalf("the person approving the article: %v", err)
+	}
+}
+
+// driveThroughReview starts a run, which rests at REVIEW; the person approves
+// the article and resumes the run through their own commands; the worker then
+// continues it to a terminal state.
+func driveThroughReview(
+	t *testing.T, ctx context.Context, o *orchestrator, plat *platform, tctx sk.TenantContext, cmd wflapp.StartRunCommand,
+) (wflapp.RunResult, *pipelineState) {
+	t.Helper()
+	rested, state, err := o.startAndDrive(ctx, tctx, cmd)
+	if err != nil {
+		t.Fatalf("driving the run: %v", err)
+	}
+	if rested.State != wflapp.StateAwaitingReview {
+		t.Fatalf("the run ended its first drive as %s at %s, not resting for a person: %s", rested.State, rested.Stage, rested.Reason)
+	}
+	personApproves(t, ctx, plat, tctx, state.articleId)
+	resumed, err := plat.workflow.ResumeRun(ctx, tctx, runCommandFor(rested))
+	if err != nil {
+		t.Fatalf("the person resuming the run: %v", err)
+	}
+	final, err := o.continueRun(ctx, tctx, resumed.RunId, state)
+	if err != nil {
+		t.Fatalf("continuing the run: %v", err)
+	}
+	return final, state
+}
+
 // The process manager drives the whole pipeline, and the run it records is an
 // account of what actually happened.
 func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
@@ -84,12 +132,9 @@ func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
 	plat := newTestPlatform(t)
 	o := newTestOrchestrator(t, plat, nil)
 
-	final, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{
+	final, state := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{
 		AssertedTenant: p.A.Tenant.String(), IdempotencyKey: "nightly-2026-03-01",
 	})
-	if err != nil {
-		t.Fatalf("driving the run: %v", err)
-	}
 	if final.State != wflapp.StateCompleted {
 		t.Fatalf("the run ended as %s at %s: %s", final.State, final.Stage, final.Reason)
 	}
@@ -97,12 +142,13 @@ func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
 		t.Fatalf("the run completed without producing an issue: %+v", state)
 	}
 
-	// The issue exists, names one article, and was approved by a person.
+	// The issue exists and names one article. Nobody has approved it: that is
+	// a person's own decision through Newsletter, not the run's.
 	issue, err := plat.newsletter.GetNewsletter(ctx, p.A.Context, "", state.issueId)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if issue.ApprovedBy != p.A.Context.Subject() || issue.LatestVersion != 1 {
+	if issue.ApprovedBy != "" || issue.ApprovedVersion != 0 || issue.LatestVersion != 1 {
 		t.Errorf("the issue is %+v", issue)
 	}
 
@@ -115,6 +161,75 @@ func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
 		back.Stage != wflapp.StageAssemble ||
 		back.IdempotencyKey != "nightly-2026-03-01" {
 		t.Errorf("the recorded run is %+v", back)
+	}
+}
+
+// The worker drives to the review rest and stops there. Starting a run approves
+// nothing: the article is still a draft nobody decided on, no issue exists, and
+// the run waits for a person even though the driver's context is one.
+func TestTenantIsolationTheWorkerStopsForAPersonAndApprovesNothing(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+	o := newTestOrchestrator(t, plat, nil)
+
+	for _, who := range []tenanttest.Fixture{p.A, p.B} {
+		rested, state, err := o.startAndDrive(ctx, who.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
+		if err != nil {
+			t.Fatalf("driving %s's run: %v", who.Name, err)
+		}
+		if rested.State != wflapp.StateAwaitingReview || rested.Stage != wflapp.StageReview {
+			t.Fatalf("%s's run ended its drive as %s at %s, not resting for a person", who.Name, rested.State, rested.Stage)
+		}
+		article, err := plat.content.GetArticle(ctx, who.Context, "", state.articleId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if article.Approved || article.State != "DRAFT" {
+			t.Errorf("%s's article is %s (approved %v) after a drive nobody reviewed", who.Name, article.State, article.Approved)
+		}
+		issues, err := plat.newsletter.ListNewsletters(ctx, who.Context, "", nwsapp.PageRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(issues.Items) != 0 || state.issueId != "" {
+			t.Errorf("%s has an issue before anyone reviewed the article", who.Name)
+		}
+	}
+}
+
+// Resuming a run is not approving its article. A person who resumes without
+// approving gets a run that fails at REVIEW, and no issue is assembled.
+func TestAResumedRunWhoseArticleNobodyApprovedFailsAtReview(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+	o := newTestOrchestrator(t, plat, nil)
+
+	rested, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
+	if err != nil || rested.State != wflapp.StateAwaitingReview {
+		t.Fatalf("driving the run: %v (%s)", err, rested.State)
+	}
+	resumed, err := plat.workflow.ResumeRun(ctx, p.A.Context, runCommandFor(rested))
+	if err != nil {
+		t.Fatalf("resuming the run: %v", err)
+	}
+	final, err := o.continueRun(ctx, p.A.Context, resumed.RunId, state)
+	if err != nil {
+		t.Fatalf("continuing the run: %v", err)
+	}
+	if final.State != wflapp.StateFailed || final.Stage != wflapp.StageReview {
+		t.Fatalf("a run whose article nobody approved ended as %s at %s", final.State, final.Stage)
+	}
+	if state.issueId != "" {
+		t.Error("an issue was assembled around an article nobody approved")
+	}
+	article, err := plat.content.GetArticle(ctx, p.A.Context, "", state.articleId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if article.Approved {
+		t.Error("the worker approved the article itself")
 	}
 }
 
@@ -159,10 +274,7 @@ func TestAStageThatFailsOnceIsRetriedAndTheRunCompletes(t *testing.T) {
 		wflapp.StageNormalize: failsTimes(1, plat.normalize),
 	})
 
-	final, _, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
-	if err != nil {
-		t.Fatalf("driving the run: %v", err)
-	}
+	final, _ := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
 	if final.State != wflapp.StateCompleted {
 		t.Fatalf("a run that recovered from one failure ended as %s: %s", final.State, final.Reason)
 	}
@@ -209,12 +321,16 @@ func TestTenantIsolationARunDrivesOnlyItsOwnTenantsPipeline(t *testing.T) {
 	plat := newTestPlatform(t)
 	o := newTestOrchestrator(t, plat, nil)
 
-	final, _, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
-	if err != nil {
-		t.Fatalf("driving the run: %v", err)
-	}
+	final, state := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
 	if final.State != wflapp.StateCompleted {
 		t.Fatalf("the run ended as %s: %s", final.State, final.Reason)
+	}
+	// Neither tenant B nor the platform can pick up tenant A's run.
+	if _, err := o.continueRun(ctx, p.B.Context, final.RunId, state); !wflapp.IsNotFound(err) {
+		t.Errorf("tenant B continued tenant A's run: %v", err)
+	}
+	if _, err := o.continueRun(ctx, p.Platform.Context, final.RunId, state); err == nil {
+		t.Error("the platform context continued tenant A's run")
 	}
 
 	// Tenant B has an empty platform: no articles, no clusters, no issues, and
@@ -411,11 +527,11 @@ func TestArticleTextsRefusesARevisionThatIsNotCurrent(t *testing.T) {
 	plat := newTestPlatform(t)
 	o := newTestOrchestrator(t, plat, nil)
 
-	final, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{
+	final, state := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{
 		AssertedTenant: p.A.Tenant.String(), IdempotencyKey: "texts-revision",
 	})
-	if err != nil || final.State != wflapp.StateCompleted {
-		t.Fatalf("driving the run: %v (%s)", err, final.State)
+	if final.State != wflapp.StateCompleted {
+		t.Fatalf("driving the run: %s", final.State)
 	}
 	texts := &articleTexts{content: plat.content}
 
