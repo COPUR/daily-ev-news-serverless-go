@@ -169,6 +169,20 @@ func TestProvenanceDistinguishesHumanFromModel(t *testing.T) {
 	if _, err := domain.ModelProvenance("", "claude-x", "summarise"); err == nil {
 		t.Error("a model provenance without a provider was accepted")
 	}
+
+	service, err := domain.ServiceProvenance(mustActor(t, "svc_content_normalizer"))
+	if err != nil {
+		t.Fatalf("ServiceProvenance: %v", err)
+	}
+	if service.IsHuman() || service.IsModel() || !service.IsService() || service.Kind() != domain.ProvenanceService {
+		t.Error("service provenance misreports, or reads as a person's or a model's")
+	}
+	if service.Actor().String() != "svc_content_normalizer" {
+		t.Errorf("service provenance names %q", service.Actor())
+	}
+	if _, err := domain.ServiceProvenance(domain.ActorId{}); err == nil {
+		t.Error("a service provenance naming no service was accepted")
+	}
 }
 
 func TestParseActorIdRejectsEmptyAndOversized(t *testing.T) {

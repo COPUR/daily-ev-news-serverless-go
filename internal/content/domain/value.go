@@ -197,13 +197,18 @@ type Version uint64
 func (v Version) Uint() uint64  { return uint64(v) }
 func (v Version) Next() Version { return v + 1 }
 
-// ProvenanceKind distinguishes a human decision from a model proposal.
+// ProvenanceKind distinguishes a person's work, a model's output and a
+// platform service's translation from one another.
 type ProvenanceKind uint8
 
 const (
 	provenanceUnset ProvenanceKind = iota
 	ProvenanceHuman
 	ProvenanceModel
+	// ProvenanceService is text a platform service produced without a person
+	// writing it and without a model generating it, such as the normalization
+	// of a collected item. It names the service, never a person.
+	ProvenanceService
 )
 
 // Provenance records where content came from.
@@ -227,6 +232,15 @@ func HumanProvenance(actor ActorId) (Provenance, error) {
 	return Provenance{kind: ProvenanceHuman, actor: actor}, nil
 }
 
+// ServiceProvenance records that a named platform service produced the text.
+// It is not a person's authorship, so it can never be read as one (P-23).
+func ServiceProvenance(service ActorId) (Provenance, error) {
+	if service.IsZero() {
+		return Provenance{}, newError(CodeInvalidActor, "service provenance needs the service's identity")
+	}
+	return Provenance{kind: ProvenanceService, actor: service}, nil
+}
+
 func ModelProvenance(provider, model, mode string) (Provenance, error) {
 	if provider == "" || model == "" || mode == "" {
 		return Provenance{}, newError(CodeInvalidActor, "model provenance needs a provider, a model and a mode")
@@ -237,6 +251,7 @@ func ModelProvenance(provider, model, mode string) (Provenance, error) {
 func (p Provenance) Kind() ProvenanceKind { return p.kind }
 func (p Provenance) IsHuman() bool        { return p.kind == ProvenanceHuman }
 func (p Provenance) IsModel() bool        { return p.kind == ProvenanceModel }
+func (p Provenance) IsService() bool      { return p.kind == ProvenanceService }
 func (p Provenance) Actor() ActorId       { return p.actor }
 func (p Provenance) Provider() string     { return p.provider }
 func (p Provenance) Model() string        { return p.model }

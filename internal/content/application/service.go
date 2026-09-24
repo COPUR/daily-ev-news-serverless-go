@@ -88,21 +88,43 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.G
 	return scope, nil
 }
 
-func provenanceFor(actorId string, model ModelAttribution) (domain.Provenance, error) {
+// provenanceFor records who wrote a draft or a revision.
+//
+// A model attribution records model provenance. Otherwise the author is the
+// admitted subject, and whether that subject is a person or a platform service
+// is read from the context, never declared by the caller: a service principal
+// is recorded as a service, so its text can never be mistaken for a person's
+// (P-23).
+func provenanceFor(tctx sk.TenantContext, model ModelAttribution) (domain.Provenance, error) {
 	if model.IsSet() {
-		p, err := domain.ModelProvenance(model.Provider, model.Model, model.Mode)
-		if err != nil {
-			return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "model attribution is incomplete")
-		}
-		return p, nil
+		return modelProvenance(model)
 	}
-	actor, err := domain.ParseActorId(actorId)
+	actor, err := domain.ParseActorId(tctx.Subject())
 	if err != nil {
-		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the author is not a valid actor")
+		return domain.Provenance{}, wrapError(CodeNotAdmitted, err, "the admitted context names no author")
+	}
+	if tctx.IsSystem() {
+		return serviceProvenance(actor)
 	}
 	p, err := domain.HumanProvenance(actor)
 	if err != nil {
-		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the author is not a valid actor")
+		return domain.Provenance{}, wrapError(CodeNotAdmitted, err, "the admitted context names no author")
+	}
+	return p, nil
+}
+
+func modelProvenance(model ModelAttribution) (domain.Provenance, error) {
+	p, err := domain.ModelProvenance(model.Provider, model.Model, model.Mode)
+	if err != nil {
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "model attribution is incomplete")
+	}
+	return p, nil
+}
+
+func serviceProvenance(service domain.ActorId) (domain.Provenance, error) {
+	p, err := domain.ServiceProvenance(service)
+	if err != nil {
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the service identity is not a valid actor")
 	}
 	return p, nil
 }
@@ -139,7 +161,7 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	provenance, err := provenanceFor(tctx.Subject(), cmd.Model)
+	provenance, err := provenanceFor(tctx, cmd.Model)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -182,7 +204,11 @@ func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, c
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+	// Normalization is a platform service translating what was collected; no
+	// person wrote the result, whoever's context the run was admitted under. So
+	// the provenance is the service's by construction of this use case, not by
+	// what the caller declares.
+	provenance, err := normalizationProvenance(cmd)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -212,6 +238,17 @@ func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, c
 			"an article already exists at the identity this raw item derives, with a different origin")
 	}
 	return result(existing), nil
+}
+
+func normalizationProvenance(cmd NormalizeRawItemCommand) (domain.Provenance, error) {
+	if cmd.Model.IsSet() {
+		return modelProvenance(cmd.Model)
+	}
+	service, err := domain.ParseActorId(cmd.NormalizedBy)
+	if err != nil {
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the command names no normalizing service")
+	}
+	return serviceProvenance(service)
 }
 
 // articleIdFor derives an article identity from a raw item identity.
@@ -317,7 +354,7 @@ func (s *Service) Revise(ctx context.Context, tctx sk.TenantContext, cmd ReviseC
 			if err != nil {
 				return nil, err
 			}
-			provenance, err := provenanceFor(tctx.Subject(), cmd.Model)
+			provenance, err := provenanceFor(tctx, cmd.Model)
 			if err != nil {
 				return nil, err
 			}

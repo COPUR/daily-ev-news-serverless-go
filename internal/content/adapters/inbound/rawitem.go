@@ -45,25 +45,25 @@ var ErrUntrustedBody = errors.New("content: the fetched raw item does not match 
 
 // RawItemNormalizer turns EVT-ACQ-001 into an article.
 type RawItemNormalizer struct {
-	service *application.Service
-	bodies  RawItemBodies
-	// actorId is the identity the normalization is recorded under. It is a
-	// service identity, not a person: a person did not write this article, and
-	// recording one would be a lie in the provenance field.
-	actorId string
+	editorial *application.Service
+	bodies    RawItemBodies
+	// service is the identity the normalization's service provenance names. A
+	// person did not write this article, and recording one would be a lie in
+	// the provenance field.
+	service string
 }
 
 // NewRawItemNormalizer wires the adapter.
-func NewRawItemNormalizer(service *application.Service, bodies RawItemBodies, actorId string) (*RawItemNormalizer, error) {
+func NewRawItemNormalizer(svc *application.Service, bodies RawItemBodies, service string) (*RawItemNormalizer, error) {
 	switch {
-	case service == nil:
+	case svc == nil:
 		return nil, errors.New("content: the editorial service is not wired")
 	case bodies == nil:
 		return nil, errors.New("content: the raw item body port is not wired")
-	case actorId == "":
+	case service == "":
 		return nil, errors.New("content: normalization records the service identity it ran under")
 	}
-	return &RawItemNormalizer{service: service, bodies: bodies, actorId: actorId}, nil
+	return &RawItemNormalizer{editorial: svc, bodies: bodies, service: service}, nil
 }
 
 // Handle normalizes one collected item.
@@ -103,7 +103,7 @@ func (n *RawItemNormalizer) Handle(ctx context.Context, tctx sk.TenantContext, e
 		return application.ArticleResult{}, fmt.Errorf("content: the collected item is not in a shape this platform normalizes: %w", err)
 	}
 
-	return n.service.NormalizeRawItem(ctx, tctx, application.NormalizeRawItemCommand{
+	return n.editorial.NormalizeRawItem(ctx, tctx, application.NormalizeRawItemCommand{
 		AssertedTenant: envelope.Scope.TenantId,
 		RawItemId:      payload.RawItemId,
 		SourcePolicyId: payload.SourcePolicyId,
@@ -111,6 +111,6 @@ func (n *RawItemNormalizer) Handle(ctx context.Context, tctx sk.TenantContext, e
 		Headline:       item.Headline,
 		Body:           item.Body,
 		Locale:         item.Locale,
-		ActorId:        n.actorId,
+		NormalizedBy:   n.service,
 	})
 }

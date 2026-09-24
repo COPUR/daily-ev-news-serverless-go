@@ -189,6 +189,43 @@ func TestArticleRecordRoundTripsThroughStorage(t *testing.T) {
 }
 
 // Bytes are untrusted until validated, including our own.
+// A service-produced revision stays a service's through storage: were it read
+// back as "human", a normalizer would become an author.
+func TestServiceProvenanceRoundTripsThroughStorage(t *testing.T) {
+	p := tenanttest.Paired(t)
+	service, err := domain.ServiceProvenance(mustActor(t, "svc_content_normalizer"))
+	if err != nil {
+		t.Fatalf("ServiceProvenance: %v", err)
+	}
+	original, _, err := domain.DraftArticle(p.A.Scope, mustArticleId(t, articleARaw),
+		mustHeadline(t, "Charging corridor opens"), mustBody(t, "The corridor spans four provinces."),
+		mustLocale(t, "en"), service, time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("DraftArticle: %v", err)
+	}
+	rec, err := outbound.ToArticleRecord(p.A.Scope, original)
+	if err != nil {
+		t.Fatalf("ToArticleRecord: %v", err)
+	}
+	if rec.Revisions[0].ProvenanceKind != "service" || rec.Revisions[0].Actor != "svc_content_normalizer" {
+		t.Fatalf("stored provenance = %q/%q, want service/svc_content_normalizer",
+			rec.Revisions[0].ProvenanceKind, rec.Revisions[0].Actor)
+	}
+	got, err := outbound.FromArticleRecord(p.A.Scope, rec)
+	if err != nil {
+		t.Fatalf("FromArticleRecord: %v", err)
+	}
+	prov := got.Revisions()[0].Provenance()
+	if !prov.IsService() || prov.Actor().String() != "svc_content_normalizer" {
+		t.Errorf("rehydrated provenance = kind %d actor %q, want the service", prov.Kind(), prov.Actor())
+	}
+
+	rec.Revisions[0].Actor = ""
+	if _, err := outbound.FromArticleRecord(p.A.Scope, rec); err == nil {
+		t.Error("a stored service revision naming no service was accepted")
+	}
+}
+
 func TestFromArticleRecordRefusesCorruptStorage(t *testing.T) {
 	p := tenanttest.Paired(t)
 	good, err := outbound.ToArticleRecord(p.A.Scope, buildArticle(t, p.A.Scope))
