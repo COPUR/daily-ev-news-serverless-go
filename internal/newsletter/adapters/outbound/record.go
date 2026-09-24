@@ -26,6 +26,8 @@ type documentRecord struct {
 	SK            string          `json:"sk"`
 	GSI1PK        string          `json:"gsi1pk"`
 	GSI1SK        string          `json:"gsi1sk"`
+	InvPK         string          `json:"invpk"`
+	InvSK         string          `json:"invsk"`
 	SchemaVersion int             `json:"schemaVersion"`
 	TenantId      string          `json:"tenantId"`
 	NewsletterId  string          `json:"newsletterId"`
@@ -53,6 +55,8 @@ type approvalRecord struct {
 type versionRecord struct {
 	PK            string       `json:"pk"`
 	SK            string       `json:"sk"`
+	InvPK         string       `json:"invpk"`
+	InvSK         string       `json:"invsk"`
 	SchemaVersion int          `json:"schemaVersion"`
 	TenantId      string       `json:"tenantId"`
 	NewsletterId  string       `json:"newsletterId"`
@@ -77,10 +81,13 @@ type itemRecord struct {
 // be application.MaxBodyBytes long, which is the whole of the 256 KiB item
 // budget before any key is added, so a durable ContentStore keeps bodies in
 // object storage under ADR-0005 and this record is not held to the item
-// budget.
+// budget. While it is modelled as an item it is a tenant-owned base item, so
+// it carries the inventory attribute like every other.
 type bodyRecord struct {
 	PK            string `json:"pk"`
 	SK            string `json:"sk"`
+	InvPK         string `json:"invpk"`
+	InvSK         string `json:"invsk"`
 	SchemaVersion int    `json:"schemaVersion"`
 	TenantId      string `json:"tenantId"`
 	ContentHash   string `json:"contentHash"`
@@ -108,8 +115,13 @@ func toDocumentRecord(scope sk.DataScope, doc *domain.NewsletterDocument) (docum
 	if err != nil {
 		return documentRecord{}, err
 	}
+	invPK, invSK, err := inventoryKeys(scope, pk, DocumentSortKey())
+	if err != nil {
+		return documentRecord{}, err
+	}
 	record := documentRecord{
 		PK: pk.String(), SK: DocumentSortKey().String(), GSI1PK: listPK.String(), GSI1SK: listSK.String(),
+		InvPK: invPK, InvSK: invSK,
 		SchemaVersion: schemaVersion, TenantId: tenant, NewsletterId: doc.Id().String(),
 		Title: doc.Title().String(), State: doc.State().String(), Version: doc.Version(),
 		LatestVersion: doc.Latest().Number(), LatestHash: doc.Latest().ContentHash().String(),
@@ -140,12 +152,16 @@ func toVersionRecord(scope sk.DataScope, id domain.NewsletterId, v domain.Versio
 	if err != nil {
 		return versionRecord{}, err
 	}
+	invPK, invSK, err := inventoryKeys(scope, pk, sortKey)
+	if err != nil {
+		return versionRecord{}, err
+	}
 	items := make([]itemRecord, 0, v.ItemCount())
 	for _, item := range v.Items() {
 		items = append(items, itemRecord{ArticleId: item.ArticleId(), Revision: item.Revision()})
 	}
 	return versionRecord{
-		PK: pk.String(), SK: sortKey.String(), SchemaVersion: schemaVersion,
+		PK: pk.String(), SK: sortKey.String(), InvPK: invPK, InvSK: invSK, SchemaVersion: schemaVersion,
 		TenantId: tenant, NewsletterId: id.String(),
 		Number: v.Number(), ContentHash: v.ContentHash().String(), Items: items,
 		Actor: v.Authorship().Actor(), Model: v.Authorship().Model(), ByModel: v.Authorship().ByModel(),
@@ -162,8 +178,12 @@ func toBodyRecord(scope sk.DataScope, hash sk.ContentHash, body []byte) (bodyRec
 	if err != nil {
 		return bodyRecord{}, err
 	}
+	invPK, invSK, err := inventoryKeys(scope, pk, BodySortKey())
+	if err != nil {
+		return bodyRecord{}, err
+	}
 	return bodyRecord{
-		PK: pk.String(), SK: BodySortKey().String(), SchemaVersion: schemaVersion,
+		PK: pk.String(), SK: BodySortKey().String(), InvPK: invPK, InvSK: invSK, SchemaVersion: schemaVersion,
 		TenantId: tenant, ContentHash: hash.String(), Body: append([]byte{}, body...),
 	}, nil
 }
