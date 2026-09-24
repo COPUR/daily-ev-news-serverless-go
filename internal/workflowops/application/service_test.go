@@ -181,13 +181,13 @@ func (s stubRuns) LoadByKey(context.Context, sk.DataScope, domain.IdempotencyKey
 	}
 	return application.KeyClaim{}, application.ErrNotFound
 }
-func (s stubRuns) Create(context.Context, sk.DataScope, *domain.PipelineRun, domain.RequestFingerprint, []domain.Event) error {
+func (s stubRuns) Create(context.Context, sk.DataScope, sk.Epochs, *domain.PipelineRun, domain.RequestFingerprint, []domain.Event) error {
 	if s.created != nil {
 		*s.created = true
 	}
 	return s.createErr
 }
-func (s stubRuns) Save(context.Context, sk.DataScope, *domain.PipelineRun, uint64, []domain.Event) error {
+func (s stubRuns) Save(context.Context, sk.DataScope, sk.Epochs, *domain.PipelineRun, uint64, []domain.Event) error {
 	return nil
 }
 func (s stubRuns) List(context.Context, sk.DataScope, application.PageRequest) (application.RunPage, error) {

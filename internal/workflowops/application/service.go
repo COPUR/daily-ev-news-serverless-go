@@ -139,7 +139,7 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 	if err != nil {
 		return RunResult{}, s.translate(err, "the run was not admitted")
 	}
-	err = s.runs.Create(ctx, scope, run, fingerprint, events)
+	err = s.runs.Create(ctx, scope, tctx.Epochs(), run, fingerprint, events)
 	if err == nil {
 		return resultOf(run), nil
 	}
@@ -286,7 +286,7 @@ func (s *Service) act(ctx context.Context, tctx sk.TenantContext, cmd RunCommand
 	if err != nil {
 		return RunResult{}, s.translate(err, "the command was refused")
 	}
-	if err := s.runs.Save(ctx, scope, run, expected, events); err != nil {
+	if err := s.runs.Save(ctx, scope, tctx.Epochs(), run, expected, events); err != nil {
 		return RunResult{}, s.translate(err, "the change could not be recorded")
 	}
 	return resultOf(run), nil

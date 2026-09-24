@@ -287,27 +287,24 @@ func TestAStageThatFailsOnceIsRetriedAndTheRunCompletes(t *testing.T) {
 
 	// The retry is visible: a progress fact reports the stage being attempted
 	// again, not silently the first time.
-	pending, err := plat.wflStore.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var secondAttempt bool
-	for _, record := range pending {
-		publication, ok, err := wflout.ToIntegrationEvent(p.A.Scope,
-			wflout.Origin{Placement: testPlacement, AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok || publication.Envelope.EventType != events.PipelineRunProgressed {
+	for _, envelope := range relayWorkflowFacts(t, plat.wflStore, p.A.Tenant) {
+		if envelope.EventType != events.PipelineRunProgressed {
 			continue
 		}
-		payload, isProgress := publication.Payload.(events.PipelineRunProgressedV1)
-		if !isProgress {
-			t.Fatalf("a progress fact carried a payload of another shape: %T", publication.Payload)
+		if envelope.Routing.ProducerCellId != testPlacement {
+			t.Errorf("a progress fact names cell %q, not the one its commit ran in", envelope.Routing.ProducerCellId)
+		}
+		payload, err := events.DecodePayload[events.PipelineRunProgressedV1](envelope)
+		if err != nil {
+			t.Fatalf("a progress fact carried a payload of another shape: %v", err)
 		}
 		if payload.To == wflapp.StageNormalize && payload.Retry && payload.Attempt > 1 {
 			secondAttempt = true
 		}
+	}
+	if again := relayWorkflowFacts(t, plat.wflStore, p.A.Tenant); len(again) != 0 {
+		t.Errorf("a second relay pass sent %d workflow facts; the first marked them dispatched", len(again))
 	}
 	if !secondAttempt {
 		t.Error("the retry is not visible in the published facts")
@@ -560,6 +557,51 @@ func TestArticleTextsRefusesARevisionThatIsNotCurrent(t *testing.T) {
 	if _, _, _, err := texts.Text(ctx, sk.PlatformScope(), state.articleId, state.revision); err == nil {
 		t.Error("the platform scope read tenant A's article text")
 	}
+}
+
+// relayWorkflowFacts is Workflow operations' relay contract, as a test
+// follows it: discover the tenant's pending facts through the pending outbox
+// index for the test clock's day, reload each row under the tenant its entry
+// names, collect the message the commit rendered, and mark it dispatched.
+func relayWorkflowFacts(t *testing.T, store *wflout.Store, tenant sk.TenantId) []events.Envelope {
+	t.Helper()
+	ctx := context.Background()
+	bucket, err := wflout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := wflout.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent []events.Envelope
+	for _, shard := range shards {
+		after := ""
+		for {
+			page, err := store.PendingOutbox(ctx, wflout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fact := range page.Facts {
+				if !fact.Tenant.Equal(tenant) {
+					continue
+				}
+				msg, err := store.LoadPending(ctx, fact.Scope(), fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s: %v", fact.EventId, err)
+				}
+				sent = append(sent, msg.Envelope)
+				if err := store.MarkDispatched(ctx, fact.Scope(), fact.Key); err != nil {
+					t.Fatalf("marking %s dispatched: %v", fact.EventId, err)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			after = page.NextCursor
+		}
+	}
+	return sent
 }
 
 // pendingContentFacts counts the pending content facts of each tenant in the
