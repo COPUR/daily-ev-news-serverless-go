@@ -83,29 +83,29 @@ func TestAnApprovalBindsOneExactVersionAndItsExactRevisions(t *testing.T) {
 	items := []domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}
 
 	// A model cannot approve, because there is no actor to name.
-	if _, err := d.Approve("", 1, hash, items, t0); !errors.Is(err, domain.ErrModelMayNotApprove) {
+	if _, err := d.Approve("", current(t, d), 1, hash, items, t0); !errors.Is(err, domain.ErrModelMayNotApprove) {
 		t.Errorf("an issue was approved by nobody: %v", err)
 	}
 	// Wrong bytes, wrong items and wrong revisions are each refused.
 	for name, call := range map[string]func() error{
 		"different content": func() error {
-			_, err := d.Approve("editor-7", 1, sk.ContentHashOf([]byte("something else")), items, t0)
+			_, err := d.Approve("editor-7", current(t, d), 1, sk.ContentHashOf([]byte("something else")), items, t0)
 			return err
 		},
 		"no content hash": func() error {
-			_, err := d.Approve("editor-7", 1, sk.ContentHash{}, items, t0)
+			_, err := d.Approve("editor-7", current(t, d), 1, sk.ContentHash{}, items, t0)
 			return err
 		},
 		"an item that is not there": func() error {
-			_, err := d.Approve("editor-7", 1, hash, []domain.ItemRef{item(t, 1, 1), item(t, 9, 1)}, t0)
+			_, err := d.Approve("editor-7", current(t, d), 1, hash, []domain.ItemRef{item(t, 1, 1), item(t, 9, 1)}, t0)
 			return err
 		},
 		"a revision that moved on": func() error {
-			_, err := d.Approve("editor-7", 1, hash, []domain.ItemRef{item(t, 1, 2), item(t, 2, 1)}, t0)
+			_, err := d.Approve("editor-7", current(t, d), 1, hash, []domain.ItemRef{item(t, 1, 2), item(t, 2, 1)}, t0)
 			return err
 		},
 		"fewer items than the version holds": func() error {
-			_, err := d.Approve("editor-7", 1, hash, []domain.ItemRef{item(t, 1, 1)}, t0)
+			_, err := d.Approve("editor-7", current(t, d), 1, hash, []domain.ItemRef{item(t, 1, 1)}, t0)
 			return err
 		},
 	} {
@@ -117,7 +117,7 @@ func TestAnApprovalBindsOneExactVersionAndItsExactRevisions(t *testing.T) {
 		t.Fatalf("a refused approval moved the document to %s", d.State())
 	}
 
-	events, err := d.Approve("editor-7", 1, hash, items, t0.Add(time.Hour))
+	events, err := d.Approve("editor-7", current(t, d), 1, hash, items, t0.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestANewVersionAfterApprovalDropsTheApproval(t *testing.T) {
 	d := draft(t, p.A.Scope)
 	hash := sk.ContentHashOf([]byte("issue twelve"))
 	items := []domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}
-	if _, err := d.Approve("editor-7", 1, hash, items, t0); err != nil {
+	if _, err := d.Approve("editor-7", current(t, d), 1, hash, items, t0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +158,7 @@ func TestANewVersionAfterApprovalDropsTheApproval(t *testing.T) {
 	}
 
 	// Approving the old version now is refused: a newer draft exists.
-	if _, err := d.Approve("editor-7", 1, hash, items, t0); !errors.Is(err, domain.ErrApprovalStale) {
+	if _, err := d.Approve("editor-7", current(t, d), 1, hash, items, t0); !errors.Is(err, domain.ErrApprovalStale) {
 		t.Errorf("a superseded version was approved: %v", err)
 	}
 	// An unapproved document is never sent.
@@ -172,7 +172,7 @@ func TestANewVersionAfterApprovalDropsTheApproval(t *testing.T) {
 func TestARollbackAddsHistoryRatherThanRemovingIt(t *testing.T) {
 	p := tenanttest.Paired(t)
 	d := draft(t, p.A.Scope)
-	first := d.Latest()
+	first := current(t, d)
 
 	if _, err := d.AddVersion(sk.ContentHashOf([]byte("a worse draft")),
 		[]domain.ItemRef{item(t, 5, 1)}, person(t, "editor-9"), t0.Add(time.Hour)); err != nil {
@@ -182,33 +182,41 @@ func TestARollbackAddsHistoryRatherThanRemovingIt(t *testing.T) {
 		t.Fatalf("the document holds %d versions", d.VersionCount())
 	}
 
-	if _, err := d.RollBackTo(2, person(t, "editor-7"), t0); !errors.Is(err, domain.ErrInvalidVersion) {
+	if _, err := d.RollBackTo(version(t, d, 2), person(t, "editor-7"), t0); !errors.Is(err, domain.ErrInvalidVersion) {
 		t.Error("rolling back to the latest version was accepted")
 	}
-	if _, err := d.RollBackTo(9, person(t, "editor-7"), t0); !errors.Is(err, domain.ErrInvalidVersion) {
-		t.Error("rolling back to a version that does not exist was accepted")
+	beyond, err := domain.NewVersion(9, first.ContentHash(), first.Items(), person(t, "editor-7"), 0, t0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := d.RollBackTo(1, domain.Authorship{}, t0); !errors.Is(err, domain.ErrInvalidActor) {
+	for name, source := range map[string]domain.Version{"a number the document does not have": beyond, "no version at all": {}} {
+		if _, err := d.RollBackTo(source, person(t, "editor-7"), t0); !errors.Is(err, domain.ErrInvalidVersion) {
+			t.Errorf("rolling back to %s was accepted", name)
+		}
+	}
+	if _, err := d.RollBackTo(version(t, d, 1), domain.Authorship{}, t0); !errors.Is(err, domain.ErrInvalidActor) {
 		t.Error("a rollback by nobody was accepted")
 	}
 
-	if _, err := d.RollBackTo(1, person(t, "editor-7"), t0.Add(2*time.Hour)); err != nil {
+	if _, err := d.RollBackTo(version(t, d, 1), person(t, "editor-7"), t0.Add(2*time.Hour)); err != nil {
 		t.Fatalf("RollBackTo: %v", err)
 	}
 	if d.VersionCount() != 3 {
 		t.Fatalf("a rollback changed the history to %d versions", d.VersionCount())
 	}
-	restored := d.Latest()
+	restored := current(t, d)
 	if restored.Number() != 3 || restored.DerivedFrom() != 1 {
 		t.Errorf("the rolled-back version is %+v", restored)
 	}
 	if !restored.ContentHash().Equal(first.ContentHash()) || !restored.HoldsExactly(first.Items()) {
 		t.Error("the rolled-back version does not hold what the version it names held")
 	}
-	// The version it replaced is still readable.
-	worse, err := d.VersionNumbered(2)
-	if err != nil || worse.ItemCount() != 1 {
-		t.Errorf("the superseded version is no longer readable: %+v %v", worse, err)
+	// The version it replaced is still part of the history.
+	if err := d.RequireVersion(2); err != nil || version(t, d, 2).ItemCount() != 1 || len(d.NewVersions()) != 3 {
+		t.Errorf("the superseded version is no longer part of the history: %v", err)
+	}
+	if !d.Latest().ContentHash().Equal(restored.ContentHash()) || d.Latest().Number() != 3 {
+		t.Errorf("the head does not name the rolled-back version: %+v", d.Latest())
 	}
 }
 
@@ -219,7 +227,7 @@ func TestWhatReadersReceivedCannotBeUnsent(t *testing.T) {
 	d := draft(t, p.A.Scope)
 	hash := sk.ContentHashOf([]byte("issue twelve"))
 	items := []domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}
-	if _, err := d.Approve("editor-7", 1, hash, items, t0); err != nil {
+	if _, err := d.Approve("editor-7", current(t, d), 1, hash, items, t0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -242,7 +250,7 @@ func TestWhatReadersReceivedCannotBeUnsent(t *testing.T) {
 	if _, err := d.AddVersion(hash, items, person(t, "editor-7"), t0); !errors.Is(err, domain.ErrVersionImmutable) {
 		t.Errorf("a sent issue took a new version: %v", err)
 	}
-	if _, err := d.RollBackTo(1, person(t, "editor-7"), t0); !errors.Is(err, domain.ErrVersionImmutable) {
+	if _, err := d.RollBackTo(version(t, d, 1), person(t, "editor-7"), t0); !errors.Is(err, domain.ErrVersionImmutable) {
 		t.Errorf("a sent issue was rolled back: %v", err)
 	}
 	if _, err := d.MarkSent("editor-7", t0); !errors.Is(err, domain.ErrIllegalTransition) {
@@ -300,11 +308,11 @@ func TestAStoredDocumentIsRecheckedWhenItIsReadBack(t *testing.T) {
 	p := tenanttest.Paired(t)
 	d := draft(t, p.A.Scope)
 	hash := sk.ContentHashOf([]byte("issue twelve"))
-	if _, err := d.Approve("editor-7", 1, hash, []domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}, t0); err != nil {
+	if _, err := d.Approve("editor-7", current(t, d), 1, hash, []domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}, t0); err != nil {
 		t.Fatal(err)
 	}
 
-	back, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), d.State(), d.Versions(), d.Approval(),
+	back, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), d.State(), d.Latest(), d.Approval(),
 		time.Time{}, d.Version(), d.CreatedAt(), d.UpdatedAt())
 	if err != nil {
 		t.Fatalf("Rehydrate: %v", err)
@@ -313,47 +321,69 @@ func TestAStoredDocumentIsRecheckedWhenItIsReadBack(t *testing.T) {
 		t.Errorf("a stored document did not rebuild: %+v", back)
 	}
 
-	// An approval naming a version the document does not have, or naming a hash
-	// that is not that version's, is refused rather than returned.
-	otherVersion, err := domain.NewVersion(1, sk.ContentHashOf([]byte("different")),
-		[]domain.ItemRef{item(t, 1, 1)}, person(t, "editor-9"), 0, t0)
+	// An approval naming a version that is not the head, or naming a hash that
+	// is not the head's, is refused rather than returned.
+	otherHead, err := domain.NewVersionHead(1, sk.ContentHashOf([]byte("different")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateApproved,
-		[]domain.Version{otherVersion}, d.Approval(), time.Time{}, 2, t0, t0); !errors.Is(err, domain.ErrApprovalStale) {
+		otherHead, d.Approval(), time.Time{}, 2, t0, t0); !errors.Is(err, domain.ErrApprovalStale) {
 		t.Error("a stored approval whose hash does not match its version was accepted")
+	}
+	laterHead, err := domain.NewVersionHead(2, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateApproved,
+		laterHead, d.Approval(), time.Time{}, 3, t0, t0); !errors.Is(err, domain.ErrApprovalStale) {
+		t.Error("a stored approval naming a version older than the head was accepted")
+	}
+	for name, head := range map[string]func() (domain.VersionHead, error){
+		"version zero": func() (domain.VersionHead, error) { return domain.NewVersionHead(0, hash) },
+		"beyond the bound": func() (domain.VersionHead, error) {
+			return domain.NewVersionHead(domain.MaxVersionsPerDocument+1, hash)
+		},
+		"with no content hash": func() (domain.VersionHead, error) { return domain.NewVersionHead(1, sk.ContentHash{}) },
+	} {
+		if _, err := head(); !errors.Is(err, domain.ErrInvalidVersion) {
+			t.Errorf("a stored head %s was accepted: %v", name, err)
+		}
 	}
 
 	for name, call := range map[string]func() error{
 		"platform scope": func() error {
-			_, err := domain.Rehydrate(sk.PlatformScope(), d.Id(), d.Title(), domain.StateDraft, d.Versions(), domain.Approval{}, time.Time{}, 1, t0, t0)
+			_, err := domain.Rehydrate(sk.PlatformScope(), d.Id(), d.Title(), domain.StateDraft, d.Latest(), domain.Approval{}, time.Time{}, 1, t0, t0)
 			return err
 		},
 		"no versions": func() error {
-			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateDraft, nil, domain.Approval{}, time.Time{}, 1, t0, t0)
+			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateDraft, domain.VersionHead{}, domain.Approval{}, time.Time{}, 1, t0, t0)
 			return err
 		},
 		"no aggregate version": func() error {
-			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateDraft, d.Versions(), domain.Approval{}, time.Time{}, 0, t0, t0)
+			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateDraft, d.Latest(), domain.Approval{}, time.Time{}, 0, t0, t0)
 			return err
 		},
 		"unknown state": func() error {
-			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.DocumentState("DELETED"), d.Versions(), domain.Approval{}, time.Time{}, 1, t0, t0)
+			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.DocumentState("DELETED"), d.Latest(), domain.Approval{}, time.Time{}, 1, t0, t0)
 			return err
 		},
 		"approved with no approval": func() error {
-			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateApproved, d.Versions(), domain.Approval{}, time.Time{}, 1, t0, t0)
+			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateApproved, d.Latest(), domain.Approval{}, time.Time{}, 1, t0, t0)
 			return err
 		},
 		"sent with no timestamp": func() error {
-			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateSent, d.Versions(), d.Approval(), time.Time{}, 1, t0, t0)
+			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateSent, d.Latest(), d.Approval(), time.Time{}, 1, t0, t0)
 			return err
 		},
-		"a gap in the version sequence": func() error {
-			second, _ := domain.NewVersion(3, hash, []domain.ItemRef{item(t, 1, 1)}, person(t, "editor-7"), 0, t0)
+		"a version behind its own history": func() error {
+			third, _ := domain.NewVersionHead(3, hash)
 			_, err := domain.Rehydrate(p.A.Scope, d.Id(), d.Title(), domain.StateDraft,
-				append(d.Versions(), second), domain.Approval{}, time.Time{}, 1, t0, t0)
+				third, domain.Approval{}, time.Time{}, 2, t0, t0)
+			return err
+		},
+		"an approval by a name beyond its bound": func() error {
+			_, err := domain.RehydrateApproval(1, hash, strings.Repeat("a", domain.MaxActorBytes+1), t0)
 			return err
 		},
 	} {
@@ -377,7 +407,7 @@ func TestTenantIsolationANewsletterIsOwnedByOneTenant(t *testing.T) {
 	}
 
 	mine := draft(t, p.A.Scope)
-	if _, err := mine.Approve("editor-7", 1, sk.ContentHashOf([]byte("issue twelve")),
+	if _, err := mine.Approve("editor-7", current(t, mine), 1, sk.ContentHashOf([]byte("issue twelve")),
 		[]domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -475,12 +505,12 @@ func TestAModelMayWriteAVersionAndTheVersionSaysSo(t *testing.T) {
 	if !ok || !created.Version.ByModel || created.Version.Model != "local/qwen" || created.Version.Actor != "editor-7" {
 		t.Fatalf("the version fact is %+v", events[len(events)-1])
 	}
-	if !d.Latest().Authorship().ByModel() {
+	if !current(t, d).Authorship().ByModel() {
 		t.Error("the stored version does not record that a model wrote it")
 	}
 
 	// A model still cannot approve its own draft: approval needs a person.
-	if _, err := d.Approve("", 2, refined, []domain.ItemRef{item(t, 1, 1)}, t0); !errors.Is(err, domain.ErrModelMayNotApprove) {
+	if _, err := d.Approve("", current(t, d), 2, refined, []domain.ItemRef{item(t, 1, 1)}, t0); !errors.Is(err, domain.ErrModelMayNotApprove) {
 		t.Errorf("a model-written version approved itself: %v", err)
 	}
 	if _, err := domain.ByModel("local/qwen", ""); !errors.Is(err, domain.ErrInvalidActor) {
@@ -498,10 +528,126 @@ func TestAModelMayWriteAVersionAndTheVersionSaysSo(t *testing.T) {
 	}
 }
 
+// current is the latest version of a document drafted in this test, whose
+// whole history is still unsaved and so still held by the document.
+func current(t *testing.T, d *domain.NewsletterDocument) domain.Version {
+	t.Helper()
+	created := d.NewVersions()
+	if len(created) == 0 {
+		t.Fatal("the document created no version in this test")
+	}
+	return created[len(created)-1]
+}
+
+// version is one version of a document drafted in this test.
+func version(t *testing.T, d *domain.NewsletterDocument, number uint64) domain.Version {
+	t.Helper()
+	created := d.NewVersions()
+	if number == 0 || number > uint64(len(created)) {
+		t.Fatalf("the document created no version %d in this test", number)
+	}
+	return created[number-1]
+}
+
 func names(events []domain.Event) []string {
 	out := make([]string, 0, len(events))
 	for _, e := range events {
 		out = append(out, e.EventName())
 	}
 	return out
+}
+
+// Every field a stored version or document carries is bounded in bytes, so the
+// size fixture in the outbound adapter can prove each item fits its budget
+// (ADR-0003 clause 11.1, NFR-CAP-001). Each bound is inclusive.
+func TestEveryStoredFieldIsBoundedInBytes(t *testing.T) {
+	p := tenanttest.Paired(t)
+	long := strings.Repeat("a", domain.MaxActorBytes)
+	tooLong := long + "a"
+
+	if _, err := domain.ByPerson(long); err != nil {
+		t.Errorf("a name at the bound was refused: %v", err)
+	}
+	if _, err := domain.ByModel(strings.Repeat("m", domain.MaxModelBytes), long); err != nil {
+		t.Errorf("a model and a name at their bounds were refused: %v", err)
+	}
+	for name, call := range map[string]func() error{
+		"a person":             func() error { _, err := domain.ByPerson(tooLong); return err },
+		"the person who asked": func() error { _, err := domain.ByModel("local/qwen", tooLong); return err },
+		"a model": func() error {
+			_, err := domain.ByModel(strings.Repeat("m", domain.MaxModelBytes+1), "editor-7")
+			return err
+		},
+		"an approver": func() error {
+			d := draft(t, p.A.Scope)
+			_, err := d.Approve(tooLong, current(t, d), 1, current(t, d).ContentHash(), current(t, d).Items(), t0)
+			return err
+		},
+		"an article id": func() error {
+			_, err := domain.NewItemRef("art_"+strings.Repeat("a", domain.MaxItemFieldBytes), 1)
+			return err
+		},
+	} {
+		if err := call(); err == nil {
+			t.Errorf("%s one byte beyond the bound was accepted", name)
+		}
+	}
+
+	// A full version renders well inside its item-list bound; the bound is what
+	// the size budget relies on, not today's article id grammar.
+	many := make([]domain.ItemRef, 0, domain.MaxItemsPerVersion)
+	for i := 1; i <= domain.MaxItemsPerVersion; i++ {
+		many = append(many, item(t, i, ^uint64(0)))
+	}
+	full, err := domain.NewVersion(1, sk.ContentHashOf([]byte("full")), many, person(t, long), 0, t0)
+	if err != nil {
+		t.Fatalf("a version at the item count bound was refused: %v", err)
+	}
+	if got := full.ItemsBytes(); got <= 0 || got > domain.MaxItemsBytes {
+		t.Errorf("a full version renders %d item bytes, bound %d", got, domain.MaxItemsBytes)
+	}
+}
+
+// A document holds at most MaxVersionsPerDocument versions, and a rollback is
+// held to that bound as much as a revision is: both add a version.
+func TestADocumentStopsAtItsVersionBound(t *testing.T) {
+	p := tenanttest.Paired(t)
+	d := draft(t, p.A.Scope)
+	one := []domain.ItemRef{item(t, 1, 1)}
+	for n := 2; n <= domain.MaxVersionsPerDocument; n++ {
+		if _, err := d.AddVersion(sk.ContentHashOf([]byte{byte(n), byte(n >> 8)}), one, person(t, "editor-7"), t0); err != nil {
+			t.Fatalf("version %d: %v", n, err)
+		}
+	}
+	if d.VersionCount() != domain.MaxVersionsPerDocument {
+		t.Fatalf("the document holds %d versions", d.VersionCount())
+	}
+	if _, err := d.AddVersion(sk.ContentHashOf([]byte("one more")), one, person(t, "editor-7"), t0); !errors.Is(err, domain.ErrInvalidVersion) {
+		t.Errorf("a version beyond the bound was added: %v", err)
+	}
+	if _, err := d.RollBackTo(version(t, d, 1), person(t, "editor-7"), t0); !errors.Is(err, domain.ErrInvalidVersion) {
+		t.Errorf("a rollback beyond the bound was added: %v", err)
+	}
+}
+
+// The version handed to Approve is checked against the document's own head
+// before anything is compared with it, so a store that answered with another
+// version cannot have an approval bound to it.
+func TestAnApprovalIsCheckedAgainstTheHeadNotTheVersionItWasHanded(t *testing.T) {
+	p := tenanttest.Paired(t)
+	d := draft(t, p.A.Scope)
+	impostor, err := domain.NewVersion(1, sk.ContentHashOf([]byte("not what was drafted")),
+		[]domain.ItemRef{item(t, 1, 1), item(t, 2, 1)}, person(t, "editor-7"), 0, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Approve("editor-7", impostor, 1, impostor.ContentHash(), impostor.Items(), t0); !errors.Is(err, domain.ErrApprovalStale) {
+		t.Errorf("an approval was bound to a version that is not the head: %v", err)
+	}
+	if _, err := d.Approve("editor-7", domain.Version{}, 1, current(t, d).ContentHash(), current(t, d).Items(), t0); !errors.Is(err, domain.ErrApprovalStale) {
+		t.Errorf("an approval was bound to no version at all: %v", err)
+	}
+	if d.State() != domain.StateDraft {
+		t.Errorf("a refused approval moved the document to %s", d.State())
+	}
 }

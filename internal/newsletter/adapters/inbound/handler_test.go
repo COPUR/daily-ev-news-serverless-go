@@ -121,22 +121,39 @@ func (b *lockedBuffer) String() string {
 
 // --- in-test store ----------------------------------------------------------------
 
-// memStore keeps documents and bodies per scope. Its refusals mirror the
-// outbound adapter's: a missing row is not found, a second create is
+// memStore keeps documents, their versions and bodies per scope. Its refusals
+// mirror the outbound adapter's: a missing row is not found, a second create is
 // already-exists, and a stale save is a version conflict. Load hands back a
 // rehydrated copy, so a use case that mutates what it loaded cannot move the
-// stored version before Save compares it.
+// stored version before Save compares it; versions are kept apart from the
+// document, as the outbound adapter keeps them.
 type memStore struct {
-	mu      sync.Mutex
-	docs    map[string]*domain.NewsletterDocument
-	bodies  map[string][]byte
-	facts   map[string]int
-	listErr error
-	putErr  error
+	mu       sync.Mutex
+	docs     map[string]*domain.NewsletterDocument
+	versions map[string]domain.Version
+	bodies   map[string][]byte
+	facts    map[string]int
+	listErr  error
+	putErr   error
 }
 
 func newMemStore() *memStore {
-	return &memStore{docs: map[string]*domain.NewsletterDocument{}, bodies: map[string][]byte{}, facts: map[string]int{}}
+	return &memStore{
+		docs: map[string]*domain.NewsletterDocument{}, versions: map[string]domain.Version{},
+		bodies: map[string][]byte{}, facts: map[string]int{},
+	}
+}
+
+func versionKey(scope sk.DataScope, id string, number uint64) string {
+	return storeKey(scope, id) + "|" + strconv.FormatUint(number, 10)
+}
+
+// keepVersions stores the versions a document created. The caller holds the
+// lock.
+func (m *memStore) keepVersions(scope sk.DataScope, doc *domain.NewsletterDocument) {
+	for _, v := range doc.NewVersions() {
+		m.versions[versionKey(scope, doc.Id().String(), v.Number())] = v
+	}
 }
 
 func storeKey(scope sk.DataScope, id string) string { return scope.String() + "|" + id }
@@ -146,7 +163,7 @@ func refusal(code application.Code, detail string) error {
 }
 
 func copyOf(d *domain.NewsletterDocument) (*domain.NewsletterDocument, error) {
-	return domain.Rehydrate(d.Scope(), d.Id(), d.Title(), d.State(), d.Versions(), d.Approval(),
+	return domain.Rehydrate(d.Scope(), d.Id(), d.Title(), d.State(), d.Latest(), d.Approval(),
 		d.SentAt(), d.Version(), d.CreatedAt(), d.UpdatedAt())
 }
 
@@ -161,6 +178,19 @@ func (m *memStore) Load(_ context.Context, scope sk.DataScope, id domain.Newslet
 		return nil, refusal(application.CodeNotFound, "no newsletter with that id in this scope")
 	}
 	return copyOf(stored)
+}
+
+func (m *memStore) LoadVersion(_ context.Context, scope sk.DataScope, id domain.NewsletterId, number uint64) (domain.Version, error) {
+	if err := scope.Validate(); err != nil {
+		return domain.Version{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.versions[versionKey(scope, id.String(), number)]
+	if !ok {
+		return domain.Version{}, refusal(application.CodeNotFound, "no newsletter version with that id in this scope")
+	}
+	return v, nil
 }
 
 func (m *memStore) Create(_ context.Context, scope sk.DataScope, doc *domain.NewsletterDocument, events []domain.Event) error {
@@ -178,6 +208,7 @@ func (m *memStore) Create(_ context.Context, scope sk.DataScope, doc *domain.New
 		return err
 	}
 	m.docs[key] = stored
+	m.keepVersions(scope, doc)
 	m.facts[scope.String()] += len(events)
 	return nil
 }
@@ -201,6 +232,7 @@ func (m *memStore) Save(_ context.Context, scope sk.DataScope, doc *domain.Newsl
 		return err
 	}
 	m.docs[key] = stored
+	m.keepVersions(scope, doc)
 	m.facts[scope.String()] += len(events)
 	return nil
 }

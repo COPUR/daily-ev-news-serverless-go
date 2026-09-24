@@ -37,22 +37,35 @@ func RehydrateApproval(number uint64, hash sk.ContentHash, approvedBy string, at
 	if approvedBy == "" {
 		return Approval{}, newError(CodeModelMayNotApprove, "a stored approval names the person who gave it")
 	}
+	if len(approvedBy) > MaxActorBytes {
+		return Approval{}, newError(CodeInvalidActor, "the person named on an approval is at most %d bytes", MaxActorBytes)
+	}
 	if at.IsZero() {
 		return Approval{}, newError(CodeApprovalStale, "a stored approval records when it was given")
 	}
 	return Approval{versionNumber: number, contentHash: hash, approvedBy: approvedBy, approvedAt: at.UTC()}, nil
 }
 
-// NewsletterDocument is one tenant's newsletter and its whole version history.
+// NewsletterDocument is one tenant's newsletter: its state, its approval and
+// the head of its version history.
 //
 // Versions are append-only. There is no method that edits one, because the
 // thing an approval binds has to be unable to change underneath it.
+//
+// The document does not hold its history. It holds the head (the number and
+// hash of its current version) and the versions created since it was loaded,
+// which a repository writes as new items and never over an existing one. A
+// command that needs a version's items is handed that version by its caller,
+// and the document checks it against its own head. That is what lets a command
+// reload read one small item rather than up to MaxVersionsPerDocument of them
+// (ADR-0003 clause 11.1).
 type NewsletterDocument struct {
 	scope     sk.DataScope
 	id        NewsletterId
 	title     Title
 	state     DocumentState
-	versions  []Version
+	latest    VersionHead
+	created   []Version
 	approval  Approval
 	sentAt    time.Time
 	version   uint64
@@ -81,7 +94,7 @@ func Draft(scope sk.DataScope, id NewsletterId, title Title, hash sk.ContentHash
 	at := now.UTC()
 	d := &NewsletterDocument{
 		scope: scope, id: id, title: title, state: StateDraft,
-		versions: []Version{first}, version: 1, createdAt: at, updatedAt: at,
+		latest: first.Head(), created: []Version{first}, version: 1, createdAt: at, updatedAt: at,
 	}
 	return d, []Event{
 		Drafted{eventBase: d.base(EventDrafted, at), Title: title.String()},
@@ -91,9 +104,12 @@ func Draft(scope sk.DataScope, id NewsletterId, title Title, hash sk.ContentHash
 
 // Rehydrate rebuilds a document from storage, re-checking what the constructors
 // guaranteed. Storage is not trusted to have preserved them.
+//
+// It takes the head of the history, never the history: a reload reads the
+// document's own item and nothing else.
 func Rehydrate(
 	scope sk.DataScope, id NewsletterId, title Title, state DocumentState,
-	versions []Version, approval Approval, sentAt time.Time, version uint64, createdAt, updatedAt time.Time,
+	latest VersionHead, approval Approval, sentAt time.Time, version uint64, createdAt, updatedAt time.Time,
 ) (*NewsletterDocument, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, err
@@ -107,20 +123,21 @@ func Rehydrate(
 	if version == 0 {
 		return nil, newError(CodeVersionConflict, "a stored newsletter has a version")
 	}
-	if len(versions) == 0 {
+	if latest.IsZero() {
 		return nil, newError(CodeEmptyVersion, "a stored newsletter has at least one version")
 	}
-	if len(versions) > MaxVersionsPerDocument {
+	if latest.Number() > MaxVersionsPerDocument {
 		return nil, newError(CodeInvalidVersion, "a stored newsletter holds more versions than one document may accumulate")
 	}
-	for i, v := range versions {
-		if v.Number() != uint64(i+1) {
-			return nil, newError(CodeInvalidVersion, "a stored newsletter's versions are not a gapless sequence from one")
-		}
+	// Every version is created by a change that also moves the document's own
+	// version, so a document whose version is behind its history was not
+	// written by this aggregate.
+	if version < latest.Number() {
+		return nil, newError(CodeInvalidVersion, "a stored newsletter's version is behind its own history")
 	}
 	d := &NewsletterDocument{
 		scope: scope, id: id, title: title, state: state,
-		versions: append([]Version{}, versions...), approval: approval, sentAt: sentAt.UTC(),
+		latest: latest, approval: approval, sentAt: sentAt.UTC(),
 		version: version, createdAt: createdAt.UTC(), updatedAt: updatedAt.UTC(),
 	}
 	if state == StateApproved || state == StateSent {
@@ -146,20 +163,25 @@ func (d *NewsletterDocument) SentAt() time.Time    { return d.sentAt }
 func (d *NewsletterDocument) Version() uint64      { return d.version }
 func (d *NewsletterDocument) CreatedAt() time.Time { return d.createdAt }
 func (d *NewsletterDocument) UpdatedAt() time.Time { return d.updatedAt }
-func (d *NewsletterDocument) VersionCount() int    { return len(d.versions) }
 
-// Versions returns a copy of the history.
-func (d *NewsletterDocument) Versions() []Version { return append([]Version{}, d.versions...) }
+// Latest is the head of the most recent version. A document always has one.
+func (d *NewsletterDocument) Latest() VersionHead { return d.latest }
 
-// Latest is the most recent version. A document always has one.
-func (d *NewsletterDocument) Latest() Version { return d.versions[len(d.versions)-1] }
+// VersionCount is how many versions the document holds. Versions are numbered
+// without gaps from one, so it is the latest version's number.
+func (d *NewsletterDocument) VersionCount() int { return int(d.latest.number) }
 
-// VersionNumbered returns one version of the history.
-func (d *NewsletterDocument) VersionNumbered(number uint64) (Version, error) {
-	if number == 0 || number > uint64(len(d.versions)) {
-		return Version{}, newError(CodeInvalidVersion, "this newsletter has no such version")
+// NewVersions returns, in order, the versions created since the document was
+// drafted or loaded. A repository writes each as a new item and refuses to
+// write one over a version that already exists.
+func (d *NewsletterDocument) NewVersions() []Version { return append([]Version{}, d.created...) }
+
+// RequireVersion refuses a number that names no version of this document.
+func (d *NewsletterDocument) RequireVersion(number uint64) error {
+	if number == 0 || number > d.latest.number {
+		return newError(CodeInvalidVersion, "this newsletter has no such version")
 	}
-	return d.versions[number-1], nil
+	return nil
 }
 
 // AddVersion appends a new draft.
@@ -168,15 +190,10 @@ func (d *NewsletterDocument) VersionNumbered(number uint64) (Version, error) {
 // given for content that is no longer the latest. That is the rule the whole
 // aggregate exists to keep: an approval names one version and never migrates.
 func (d *NewsletterDocument) AddVersion(hash sk.ContentHash, items []ItemRef, by Authorship, now time.Time) ([]Event, error) {
-	if d.state == StateSent || d.state == StateArchived {
-		return nil, newError(CodeVersionImmutable,
-			"a newsletter that was %s takes no new versions; a correction is a new issue", d.state)
+	if err := d.checkCanGrow(); err != nil {
+		return nil, err
 	}
-	if len(d.versions) >= MaxVersionsPerDocument {
-		return nil, newError(CodeInvalidVersion,
-			"a newsletter holds at most %d versions; beyond that it is a new document", MaxVersionsPerDocument)
-	}
-	next, err := NewVersion(uint64(len(d.versions))+1, hash, items, by, 0, now)
+	next, err := NewVersion(d.latest.number+1, hash, items, by, 0, now)
 	if err != nil {
 		return nil, err
 	}
@@ -185,33 +202,52 @@ func (d *NewsletterDocument) AddVersion(hash sk.ContentHash, items []ItemRef, by
 
 // RollBackTo creates a new version holding what an earlier one held.
 //
-// It does not remove anything. Rolling back by deleting versions would destroy
+// The caller hands over the earlier version, read from this document's
+// history; a zero Version stands for a number the document does not have. It
+// does not remove anything. Rolling back by deleting versions would destroy
 // the record of what was approved and when, which is the evidence an editor
 // needs when asked why readers got what they got.
-func (d *NewsletterDocument) RollBackTo(number uint64, by Authorship, now time.Time) ([]Event, error) {
-	if d.state == StateSent || d.state == StateArchived {
-		return nil, newError(CodeVersionImmutable,
-			"a newsletter that was %s takes no new versions; a correction is a new issue", d.state)
-	}
-	source, err := d.VersionNumbered(number)
-	if err != nil {
+func (d *NewsletterDocument) RollBackTo(source Version, by Authorship, now time.Time) ([]Event, error) {
+	if err := d.checkCanGrow(); err != nil {
 		return nil, err
 	}
-	if number == uint64(len(d.versions)) {
+	if source.IsZero() {
+		return nil, newError(CodeInvalidVersion, "this newsletter has no such version")
+	}
+	if err := d.RequireVersion(source.Number()); err != nil {
+		return nil, err
+	}
+	if source.Number() == d.latest.number {
 		return nil, newError(CodeInvalidVersion, "rolling back to the latest version would change nothing")
 	}
 	if by.IsZero() {
 		return nil, newError(CodeInvalidActor, "a rollback names who performed it")
 	}
-	next, err := NewVersion(uint64(len(d.versions))+1, source.ContentHash(), source.Items(), by, number, now)
+	next, err := NewVersion(d.latest.number+1, source.ContentHash(), source.Items(), by, source.Number(), now)
 	if err != nil {
 		return nil, err
 	}
 	return d.append(next, now), nil
 }
 
+// checkCanGrow refuses a new version on a document that takes none, and on one
+// that has reached its bound. A revision and a rollback both add a version, so
+// both are held to it.
+func (d *NewsletterDocument) checkCanGrow() error {
+	if d.state == StateSent || d.state == StateArchived {
+		return newError(CodeVersionImmutable,
+			"a newsletter that was %s takes no new versions; a correction is a new issue", d.state)
+	}
+	if d.latest.number >= MaxVersionsPerDocument {
+		return newError(CodeInvalidVersion,
+			"a newsletter holds at most %d versions; beyond that it is a new document", MaxVersionsPerDocument)
+	}
+	return nil
+}
+
 func (d *NewsletterDocument) append(next Version, now time.Time) []Event {
-	d.versions = append(d.versions, next)
+	d.created = append(d.created, next)
+	d.latest = next.Head()
 	events := []Event{}
 	if d.state == StateApproved {
 		// The approval is dropped rather than kept: content nobody approved
@@ -233,28 +269,37 @@ func (d *NewsletterDocument) append(next Version, now time.Time) []Event {
 //
 // The caller states the version number, its content hash and the item revisions
 // it expects. All three are checked, so an approval given against a stale view
-// of the document is refused rather than applied to whatever is there now.
-func (d *NewsletterDocument) Approve(actor string, number uint64, hash sk.ContentHash, items []ItemRef, now time.Time) ([]Event, error) {
+// of the document is refused rather than applied to whatever is there now. The
+// caller also hands over the current version as read from storage, because the
+// items live there; it is checked against the document's own head before
+// anything is compared with it.
+func (d *NewsletterDocument) Approve(actor string, current Version, number uint64, hash sk.ContentHash, items []ItemRef, now time.Time) ([]Event, error) {
 	if actor == "" {
 		return nil, newError(CodeModelMayNotApprove,
 			"approving an issue names the person who approved it; without one this is a model deciding what readers receive")
 	}
+	if len(actor) > MaxActorBytes {
+		return nil, newError(CodeInvalidActor, "the person named on an approval is at most %d bytes", MaxActorBytes)
+	}
 	if err := CheckTransition(d.state, StateApproved); err != nil {
 		return nil, err
 	}
-	target, err := d.VersionNumbered(number)
-	if err != nil {
+	if err := d.RequireVersion(number); err != nil {
 		return nil, err
 	}
-	if number != uint64(len(d.versions)) {
+	if number != d.latest.number {
 		return nil, newError(CodeApprovalStale,
 			"only the latest version can be approved; a newer draft exists that this approval did not see")
 	}
-	if hash.IsZero() || !target.ContentHash().Equal(hash) {
+	if current.Number() != d.latest.number || !current.ContentHash().Equal(d.latest.contentHash) {
+		return nil, newError(CodeApprovalStale,
+			"the version offered for approval is not this newsletter's current version")
+	}
+	if hash.IsZero() || !current.ContentHash().Equal(hash) {
 		return nil, newError(CodeApprovalStale,
 			"the content approved is not the content stored for that version")
 	}
-	if !target.HoldsExactly(items) {
+	if !current.HoldsExactly(items) {
 		return nil, newError(CodeApprovalStale,
 			"the articles and revisions approved are not the ones this version holds")
 	}
@@ -314,13 +359,14 @@ func (d *NewsletterDocument) Archive(actor, reason string, now time.Time) ([]Eve
 	}}, nil
 }
 
-// checkApprovalStillBinds re-derives the binding rather than trusting it.
+// checkApprovalStillBinds re-derives the binding rather than trusting it. Only
+// the latest version can be approved and any new version drops the approval,
+// so an approval that still binds names the head, by number and by hash.
 func (d *NewsletterDocument) checkApprovalStillBinds() error {
-	target, err := d.VersionNumbered(d.approval.VersionNumber())
-	if err != nil {
-		return newError(CodeApprovalStale, "the approval names a version this newsletter does not have")
+	if d.approval.VersionNumber() != d.latest.number {
+		return newError(CodeApprovalStale, "the approval names a version that is not this newsletter's current one")
 	}
-	if !target.ContentHash().Equal(d.approval.ContentHash()) {
+	if !d.latest.contentHash.Equal(d.approval.ContentHash()) {
 		return newError(CodeApprovalStale, "the approved content hash is not the hash of the version it names")
 	}
 	return nil

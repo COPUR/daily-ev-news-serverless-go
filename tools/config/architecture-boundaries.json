@@ -231,12 +231,11 @@
         "reason": "keys.go and candidates.go file runs, clusters, members, proposals and candidates under #DEDUP partitions, with a SEQ# outbox. DKP-06 re-keys them and adds the ARTICLE# pointer item (DKB-10); DKP-14 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
       },
       {
-        "path": "internal/newsletter/adapters/outbound",
+        "path": "internal/newsletter/adapters/outbound/outbox.go",
         "removedBy": [
-          "DKP-03",
           "DKP-15"
         ],
-        "reason": "keys.go files documents and bodies under #NEWSLETTER partitions with DOC#/HASH# sort keys and a SEQ# outbox. DKP-03 re-keys documents with VER# children; DKP-15 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+        "reason": "DKP-03 re-keyed documents, their VER# versions, the listing index and bodies onto internal/platform/keygrammar; outbox.go alone still spells the legacy TENANT#<t>#NEWSLETTER#OUTBOX partition and SEQ# sort key. DKP-15 moves the outbox into the document's partition as OUTBOX#V#<020d>#<03d> (ADR-0003 clause 11.5, ADR-0004 clause 5) and deletes this entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       },
       {
         "path": "internal/workflowops/adapters/outbound",
