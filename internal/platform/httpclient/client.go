@@ -417,7 +417,12 @@ func classifyTransportError(ctx context.Context, err error) error {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return &Error{Class: ClassTimeout, Op: "transport", cause: safeNetError(err)}
+		// Every transport timer here (dial, TLS handshake, response header) is
+		// the policy timeout, the same bound as the request's context deadline.
+		// When one of them fires a moment before the context does, the call
+		// still ended because the policy deadline elapsed, so the cause says
+		// so rather than depending on which timer won the race.
+		return &Error{Class: ClassTimeout, Op: "transport", cause: errors.Join(context.DeadlineExceeded, safeNetError(err))}
 	}
 	if strings.Contains(strings.ToLower(err.Error()), "tls") {
 		return &Error{Class: ClassTLSError, Op: "tls"}

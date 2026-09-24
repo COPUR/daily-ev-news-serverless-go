@@ -233,6 +233,32 @@ func TestDoTimesOut(t *testing.T) {
 	}
 }
 
+// headerTimeout is the error the transport returns when its response-header
+// timer fires: a net.Error that reports a timeout.
+type headerTimeout struct{}
+
+func (headerTimeout) Error() string   { return "net/http: timeout awaiting response headers" }
+func (headerTimeout) Timeout() bool   { return true }
+func (headerTimeout) Temporary() bool { return true }
+
+// The transport's response-header timer and the request's context deadline are
+// the same policy timeout. When the timer fires first the context is still
+// live, and the timeout must carry the deadline cause all the same; before,
+// that depended on which timer won, and TestDoTimesOut failed intermittently.
+func TestATransportTimerThatBeatsTheContextStillReportsTheDeadline(t *testing.T) {
+	ctx := context.Background()
+	err := classifyTransportError(ctx, headerTimeout{})
+	if ClassOf(err) != ClassTimeout {
+		t.Fatalf("class = %q, want timeout", ClassOf(err))
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline cause not preserved: %v", err)
+	}
+	if strings.Contains(err.Error(), "awaiting response headers") {
+		t.Errorf("the transport's own text reached the error string: %v", err)
+	}
+}
+
 func TestDoCancelledContext(t *testing.T) {
 	_, policy, pool := loopbackServer(t, jsonHandler(http.StatusOK, `{}`))
 	client := newLoopbackClient(t, policy, pool)
