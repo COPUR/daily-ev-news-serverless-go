@@ -2567,3 +2567,41 @@ correct it.
 
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**.
+
+## 2026-09-24 — Application architecture review: the findings fixed without an ADR
+
+An application-architecture review of the whole implementation at `bf57f43`
+reported one blocking finding and nine that should be fixed. The blocking one
+and the four that need no new decision are fixed here; the rest need an ADR
+first and are listed below with the reason.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AAR-1 | **Content recorded whichever actor the request body named** | Every Content command carried `actorId`, and nothing compared it with the admitted subject, so a member holding `editorial:review` could record an approval or a publication as someone else. A system context could also approve or publish. The actor is now the admitted subject; `person(tctx)` refuses a service principal on every transition; a body naming `actorId` is refused as `invalid_request_body` (P-07, P-21, P-23; the rule ADR-0025 decision 7 set for Newsletter) |
+| AAR-2 | **Normalization was recorded as human authorship** | A normalized article carried human provenance under `svc_content_normalizer`, and whether text was a person's was whatever the caller declared. Content gains `ProvenanceService`; normalization records it by construction of the use case, and a service principal's draft records it from the context (P-23) |
+| AAR-5 | **The pipeline worker approved its own output** | One run resumed its own review rest, approved the article and approved the issue under the context that started it. The drive now stops at `AWAITING_REVIEW`; REVIEW only reads that a person approved the article through Content; ASSEMBLE drafts the issue and leaves its approval to a person (P-21; ADR-0025 decisions 5 and 6) |
+| AAR-7 | **Dedup wrote clusters and their facts in separate writes** | A failure between `SaveAll` and the run's completion left clusters no fact announced and a run stuck in `STARTED`; a retry minted a second primary decision. `SaveCompleted` now commits the clusters, the completion and its events in one validated write, and cluster ids derive from the run (P-15) |
+| AAR-10 | **archcheck missed violations of rules the documents state** | A planted `net/http` import in a domain, an aliased `context` import, a port method without a context, a case or concatenation variant of a tenant sentinel, `.Value` on a context field or `r.Context()`, and shipped code importing `tenanttest` all reported clean. Each now fires, with a positive and a negative test; the real tree stayed clean, so no code needed changing and no waiver was added. The documents now call the analyzer syntax-only and say which listed checks are still Proposed |
+
+### What this does not change, and why
+
+- **AAR-3, a system context built from a bare scope in the worker's
+  article-text port**, and **AAR-4, Dedup reading Content synchronously**:
+  the fix is to replace that port with a Dedup-owned projection over a
+  versioned Content read contract, which amends ADR-0026 decision 6.
+- **AAR-6, five contexts in one deployable and one execution role**: turning
+  `pipeline-worker` into a test harness or into per-context workers driven by
+  `contracts/commands` is a choice between two shapes and needs an ADR.
+- **AAR-8, Newsletter accepting articles Content never approved**: it needs a
+  new seam, a Newsletter projection over `article.review.state.changed.v1`, and
+  the store it keeps.
+- **AAR-9, tenant authority forgeable by construction in the shared kernel**:
+  sealing `Principal` and `AdmissionDecision`, narrowing a system context to one
+  command family and confining `NewSystemTenantContext` revisit ADR-0022.
+- The archcheck rules that police those constructors, and the unimplemented
+  checks for business behaviour in `cmd`, raw keys and bus calls outside
+  adapters, belong with the same decisions.
+
+### Verification performed
+
+`make verify` passes and the manifest was regenerated **last**.
