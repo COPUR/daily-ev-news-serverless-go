@@ -2597,3 +2597,28 @@ rather than defaulted, is a different contract and is not a copy of
 
 `go test -race` and both fuzz targets for the new package, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 2: Acquisition adopts httpjson
+
+Acquisition is the context whose `causeFor` the shared renderer generalises,
+so it moves first: its behaviour is the reference the other seven are moved
+towards.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-6 | Copies deleted | `decode`, both `write` methods (`Handler` and `PlatformHandler`), `atoiOrZero` and the body of `causeFor` are gone from `internal/acquisition/adapters/inbound`. `causeFor` remains as a one-line call to `httpjson.Cause` with a hook naming `application.Error` and `domain.Error`, the two types the platform package cannot import |
+| HJ-7 | What a log line now says for a decode refusal | The refusal's typed code and a fixed detail (for example `request_body_unknown_field: the body names a field this contract does not have`) where it said `*errors.errorString` or `json: unknown field`. A second document is `request_body_second_document` rather than the untyped `errSecondDocument`, which is deleted |
+| HJ-8 | Page limit | Unchanged for every value up to 1,000,000; a limit of eight or more digits is now the ceiling, which the use case clamps to `MaxPageLimit`, where it was 0, which the use case read as the default page |
+
+### What this does not change
+
+The closed problem set, `statusFor`, `resource`, `sourceProblem` and every
+response byte. `TestRefusalsCarryNoCallerText`, the handler tests and every
+`TestTenantIsolation…` test pass unchanged; the first already sends an
+unknown field named with caller text and asserts that neither the body nor
+the captured log repeats it.
+
+### Verification performed
+
+`go test -race ./internal/acquisition/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.

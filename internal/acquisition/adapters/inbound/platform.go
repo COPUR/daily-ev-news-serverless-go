@@ -1,13 +1,13 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -118,7 +118,7 @@ func (h *PlatformHandler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := h.svc.ListPlatformSourcesForPlatform(r.Context(), tctx, application.PageRequest{
-		Limit: atoiOrZero(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
+		Limit: httpjson.PageLimit(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
 	})
 	if err != nil {
 		status, p := statusFor(err, subscriptionResource)
@@ -129,11 +129,7 @@ func (h *PlatformHandler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
+	if err := httpjson.Write(w, status, payload); err != nil {
 		h.log.ErrorContext(r.Context(), "acquisition: writing the response failed", slog.String("cause", causeFor(err)))
 	}
 }
