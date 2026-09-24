@@ -125,9 +125,16 @@ func (b *lockedBuffer) String() string {
 type memStore struct {
 	mu       sync.Mutex
 	runs     map[string]*domain.PipelineRun
-	keys     map[string]string
+	keys     map[string]keyClaim
 	seenPage application.PageRequest
 	failures storeFailures
+}
+
+// keyClaim is what the in-test store remembers about an idempotency key: the
+// run it started and the fingerprint of the request that started it.
+type keyClaim struct {
+	runId       string
+	fingerprint domain.RequestFingerprint
 }
 
 // storeFailures are the port failures a test can inject, one per method.
@@ -136,7 +143,7 @@ type storeFailures struct {
 }
 
 func newMemStore() *memStore {
-	return &memStore{runs: map[string]*domain.PipelineRun{}, keys: map[string]string{}}
+	return &memStore{runs: map[string]*domain.PipelineRun{}, keys: map[string]keyClaim{}}
 }
 
 func scopedKey(scope sk.DataScope, id string) string { return scope.String() + "|" + id }
@@ -173,24 +180,28 @@ func (s *memStore) Load(_ context.Context, scope sk.DataScope, id domain.RunId) 
 	return clone(run)
 }
 
-func (s *memStore) LoadByKey(_ context.Context, scope sk.DataScope, key domain.IdempotencyKey) (*domain.PipelineRun, error) {
+func (s *memStore) LoadByKey(_ context.Context, scope sk.DataScope, key domain.IdempotencyKey) (application.KeyClaim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.loadByKey != nil {
-		return nil, s.failures.loadByKey
+		return application.KeyClaim{}, s.failures.loadByKey
 	}
-	id, ok := s.keys[scopedKey(scope, key.String())]
+	claim, ok := s.keys[scopedKey(scope, key.String())]
 	if !ok {
-		return nil, notFound()
+		return application.KeyClaim{}, notFound()
 	}
-	run, ok := s.runs[scopedKey(scope, id)]
+	run, ok := s.runs[scopedKey(scope, claim.runId)]
 	if !ok {
-		return nil, notFound()
+		return application.KeyClaim{}, notFound()
 	}
-	return clone(run)
+	cp, err := clone(run)
+	if err != nil {
+		return application.KeyClaim{}, err
+	}
+	return application.KeyClaim{Run: cp, Fingerprint: claim.fingerprint}, nil
 }
 
-func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.PipelineRun, _ []domain.Event) error {
+func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.PipelineRun, fingerprint domain.RequestFingerprint, _ []domain.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.create != nil {
@@ -208,7 +219,7 @@ func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.Pip
 		return err
 	}
 	s.runs[runKey] = cp
-	s.keys[keyKey] = run.Id().String()
+	s.keys[keyKey] = keyClaim{runId: run.Id().String(), fingerprint: fingerprint}
 	return nil
 }
 
@@ -303,7 +314,7 @@ func (s *memStore) seed(t *testing.T, run *domain.PipelineRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runs[scopedKey(run.Scope(), run.Id().String())] = cp
-	s.keys[scopedKey(run.Scope(), run.Key().String())] = run.Id().String()
+	s.keys[scopedKey(run.Scope(), run.Key().String())] = keyClaim{runId: run.Id().String(), fingerprint: domain.StartRunFingerprint(domain.RunId{})}
 }
 
 // storedRun builds a run in a given state through the domain's rehydration
@@ -906,6 +917,10 @@ func TestEveryRefusalCodeIsReachable(t *testing.T) {
 		}},
 		{"invalid_request_body: over the bound", http.StatusRequestEntityTooLarge, "invalid_request_body", func(t *testing.T, r *rig) request {
 			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": strings.Repeat("k", 8<<10)}}
+		}},
+		{"idempotency_conflict: the key already names a run a different request started", http.StatusConflict, "idempotency_conflict", func(t *testing.T, r *rig) request {
+			r.startRun(a, startBody(nightlyKey))
+			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun}}
 		}},
 		{"run_not_found: a read", http.StatusNotFound, "run_not_found", func(t *testing.T, r *rig) request {
 			return request{http.MethodGet, runPath(a, unknownRun), nil}

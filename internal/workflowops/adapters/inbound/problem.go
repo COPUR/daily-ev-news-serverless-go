@@ -26,25 +26,27 @@ type problem struct {
 // two admission codes and their messages are httpauth's and are not restated
 // here: contextFor writes the Refusal it is handed.
 const (
-	codeNotAdmitted        = "not_admitted"
-	codeRunNotFound        = "run_not_found"
-	codeVersionConflict    = "version_conflict"
-	codeIllegalTransition  = "illegal_transition"
-	codeRetryExhausted     = "retry_exhausted"
-	codeReasonRequired     = "reason_required"
-	codeInvalidRequest     = "invalid_request"
-	codeInvalidRequestBody = "invalid_request_body"
-	codeInternalError      = "internal_error"
+	codeNotAdmitted         = "not_admitted"
+	codeRunNotFound         = "run_not_found"
+	codeVersionConflict     = "version_conflict"
+	codeIllegalTransition   = "illegal_transition"
+	codeRetryExhausted      = "retry_exhausted"
+	codeIdempotencyConflict = "idempotency_conflict"
+	codeReasonRequired      = "reason_required"
+	codeInvalidRequest      = "invalid_request"
+	codeInvalidRequestBody  = "invalid_request_body"
+	codeInternalError       = "internal_error"
 
-	messageNotAdmitted        = "the principal is not admitted to act on this resource"
-	messageRunNotFound        = "no such run"
-	messageVersionConflict    = "the run has changed since the version this request names"
-	messageIllegalTransition  = "the run's state does not allow this operation"
-	messageRetryExhausted     = "the stage has used its attempt budget; end the run"
-	messageReasonRequired     = "failing a stage or a run records why"
-	messageInvalidRequest     = "the request is not a valid pipeline command"
-	messageInvalidRequestBody = "the request body could not be read as this operation's contract"
-	messageInternalError      = "the request could not be completed"
+	messageNotAdmitted         = "the principal is not admitted to act on this resource"
+	messageRunNotFound         = "no such run"
+	messageVersionConflict     = "the run has changed since the version this request names"
+	messageIllegalTransition   = "the run's state does not allow this operation"
+	messageRetryExhausted      = "the stage has used its attempt budget; end the run"
+	messageIdempotencyConflict = "the idempotency key was already used for a different request"
+	messageReasonRequired      = "failing a stage or a run records why"
+	messageInvalidRequest      = "the request is not a valid pipeline command"
+	messageInvalidRequestBody  = "the request body could not be read as this operation's contract"
+	messageInternalError       = "the request could not be completed"
 )
 
 // statusFor maps a use-case or domain error to a status and a stable code.
@@ -77,6 +79,13 @@ func statusFor(err error) (int, problem) {
 
 	case errors.Is(err, domain.ErrRetryExhausted):
 		return http.StatusConflict, problem{codeRetryExhausted, messageRetryExhausted}
+
+	// A key reused for a different request is the caller's conflict, not a
+	// malformed command: the request was valid, the key already names another
+	// intent. The API catalogue's idempotency convention answers it 409
+	// idempotency_conflict.
+	case errors.Is(err, application.ErrIdempotencyMismatch), errors.Is(err, domain.ErrIdempotencyMismatch):
+		return http.StatusConflict, problem{codeIdempotencyConflict, messageIdempotencyConflict}
 
 	case errors.Is(err, domain.ErrInvalidReason):
 		return http.StatusUnprocessableEntity, problem{codeReasonRequired, messageReasonRequired}
