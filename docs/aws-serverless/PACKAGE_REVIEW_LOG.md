@@ -2800,3 +2800,28 @@ by hand.
 
 `make verify` passes on the integrated branch and the manifest was
 regenerated **last**.
+
+## 2026-09-24 — A tenant id is never reused (ADR-0013 clause 8)
+
+DKP-16 found that nothing enforced ADR-0013 clause 8: `PutAccount` replaced an
+existing account, `TenantErasureRecord` had no store, admission did not read
+it, and `ReserveTenantId` recorded a check nobody performed. A tombstoned
+tenant id could be provisioned and activated again.
+
+| # | Action | Result |
+| --- | --- | --- |
+| NR-1 | **A DATA-16 ledger namespace** | `TENANT#<t>#ERASURE#<TYPE>#<id>` is its own key type from its own builder, is not a `BaseKey` (so no inventory entry can be made for it), and `ERASURE` is a reserved token the generic, ORCH, AUTH and index builders refuse |
+| NR-2 | **Reservation at bootstrap, tombstone at the end** | The existing `TENANT_BOOTSTRAP_TRANSITION` now writes the never-reuse reservation with the account and the registry entry, create-only; an id with a reservation, a tombstone or an account is refused as `tenantmanagement_tenant_id_not_reusable` and nothing is written. The terminal use case writes the tombstoned account and the `TenantErasureRecord` together, once. The ledger has `create` and `get` and nothing else |
+| NR-3 | **Admission reads the ledger** | An account under a tombstoned or never-reserved id is refused even when an account record is present |
+| NR-4 | **The ledger is outside the inventory** | Erasure, export and restore workers enumerate the clause 9 inventory, and clause 8 excludes the ledger from every deletion role; recorded as a dated, Proposed exception to ADR-0003 clause 11.7 |
+
+A simulated erasure worker that deletes everything in Tenant A's inventory
+removes the account and leaves the reservation and tombstone, and re-provisioning
+stays refused. `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` now
+also asserts that. Disabling the bootstrap's three reuse checks fails four
+ledger tests and the DKP-16 pipeline test. This is the in-memory harness only;
+the real-credential negatives of ADR-0013 stay with WP-2.5A.
+
+### Verification performed
+
+`make verify` passes and the manifest was regenerated **last**.
