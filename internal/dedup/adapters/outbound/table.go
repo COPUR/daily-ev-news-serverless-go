@@ -18,11 +18,12 @@ import (
 // every test that touches it:
 //
 //   - a base table addressed by exact (PK, SK), read with GetItem;
-//   - two indexes read with Query: the overloaded tenant-leading listing index
-//     (GSI1) and the clause 9 inventory index;
-//   - TransactWriteItems: every condition is checked before any write is
-//     applied, one transaction never touches an item twice, and it never
-//     mixes two scopes (ADR-0003 clause 7);
+//   - three indexes read with Query: the overloaded tenant-leading listing
+//     index (GSI1), the clause 9 inventory index, and the worker-only sparse
+//     pending outbox index keyed by cell (outbox.go);
+//   - TransactWriteItems: every condition, a ConditionCheck action included,
+//     is checked before any write is applied, one transaction never touches
+//     an item twice, and it never mixes two scopes (ADR-0003 clause 7);
 //   - an opt-in access log, so a test can prove which operations a use case
 //     needed (for example that Offer finds an article by exact key, not by a
 //     Query). It is off unless StartAccessLog is called, so a composition
@@ -39,12 +40,15 @@ type item struct {
 	// to write two.
 	scope sk.DataScope
 	// invPK and invSK are the clause 9 inventory attributes. Every
-	// tenant-owned item carries them from its first write, except the legacy
-	// outbox rows (outbox.go, until DKP-14).
+	// tenant-owned item carries them from its first write: outbox rows and
+	// inbox claims included (DKP-14).
 	invPK, invSK string
 	// idxPK and idxSK are the listing-index attributes, empty for an item in
 	// no listing.
 	idxPK, idxSK string
+	// opsPK and opsSK are the sparse pending outbox index attributes, set
+	// only on an outbox row with a message from commit until dispatch.
+	opsPK, opsSK string
 
 	run         *runRecord
 	cluster     *clusterRecord
@@ -53,6 +57,7 @@ type item struct {
 	pointer     *pointerRecord
 	candidate   *domain.Candidate
 	outbox      *OutboxRecord
+	claim       *InboxClaimRecord
 }
 
 func itemKey(pk, sortKey string) string { return pk + "\x00" + sortKey }
@@ -82,16 +87,20 @@ const (
 	OperationGetItem  = "GetItem"
 	OperationQuery    = "Query"
 	OperationTransact = "TransactWriteItems"
+	OperationUpdate   = "UpdateItem"
 
 	// IndexListing is the overloaded tenant-leading listing index (GSI1).
 	IndexListing = "GSI1"
 	// IndexInventory is the clause 9 inventory index.
 	IndexInventory = "INVENTORY"
+	// IndexPending is the worker-only sparse pending outbox index, keyed by
+	// cell rather than by tenant (ADR-0004 clause 5).
+	IndexPending = "PENDING_OUTBOX"
 )
 
-// Access is one storage operation the store served. A GetItem names the key
-// it read; a Query the index and partition it read; a transaction how many
-// items it wrote.
+// Access is one storage operation the store served. A GetItem or an
+// UpdateItem names the key it addressed; a Query the index and partition it
+// read; a transaction how many actions it held, a ConditionCheck included.
 type Access struct {
 	Operation    string
 	Index        string
@@ -101,16 +110,30 @@ type Access struct {
 }
 
 // Store is an in-memory implementation of every Duplicate resolution port.
+//
+// It is composed with the cell it commits in, which every rendered message
+// names as its producer and which keys the pending outbox index. The cell
+// comes from the composition root, never from a request.
 type Store struct {
+	cell     keygrammar.CellId
 	mu       sync.Mutex
 	items    map[string]item
-	sequence uint64
 	logging  bool
 	accesses []Access
 }
 
-// NewStore returns an empty store.
-func NewStore() *Store { return &Store{items: map[string]item{}} }
+// NewStore returns an empty store for one cell. It refuses the zero cell: a
+// fact the store renders names the cell that committed it, and this store
+// cannot infer one.
+func NewStore(cell keygrammar.CellId) (*Store, error) {
+	if cell.IsZero() {
+		return nil, refuseKey("the dedup store names the cell it commits in; the composition root supplies it")
+	}
+	return &Store{cell: cell, items: map[string]item{}}, nil
+}
+
+// Cell is the cell the store commits in.
+func (s *Store) Cell() keygrammar.CellId { return s.cell }
 
 // StartAccessLog clears the access log and records every operation from now
 // on.
@@ -145,7 +168,7 @@ func (s *Store) get(pk, sortKey string) (item, bool) {
 }
 
 // queryBase is a Query of one base-table partition, in sort-key order. Only
-// the legacy outbox needs it. The caller holds the lock.
+// OutboxOf needs it. The caller holds the lock.
 func (s *Store) queryBase(pk string) []item {
 	s.record(Access{Operation: OperationQuery, PartitionKey: pk})
 	out := make([]item, 0)
@@ -182,19 +205,25 @@ func (s *Store) queryIndex(index string, partitions []string, after string) []it
 }
 
 func indexKeys(index string, it item) (string, string) {
-	if index == IndexInventory {
+	switch index {
+	case IndexInventory:
 		return it.invPK, it.invSK
+	case IndexPending:
+		return it.opsPK, it.opsSK
+	default:
+		return it.idxPK, it.idxSK
 	}
-	return it.idxPK, it.idxSK
 }
 
-// write is one action of a transaction: a put, or a delete when put is nil,
-// with the condition it is written under.
+// write is one action of a transaction: a put, a delete when put is nil, or
+// a ConditionCheck that writes nothing, with the condition it is checked
+// under.
 type write struct {
-	pk, sk string
-	scope  sk.DataScope
-	put    *item
-	check  func(existing item, found bool) error
+	pk, sk        string
+	scope         sk.DataScope
+	put           *item
+	conditionOnly bool
+	check         func(existing item, found bool) error
 }
 
 func put(it item, check func(existing item, found bool) error) write {
@@ -204,6 +233,24 @@ func put(it item, check func(existing item, found bool) error) write {
 
 func remove(it item, check func(existing item, found bool) error) write {
 	return write{pk: it.pk, sk: it.sk, scope: it.scope, check: check}
+}
+
+// conditionCheck is a ConditionCheck action: the item is not written, but
+// the transaction lands only if its condition holds.
+func conditionCheck(it item, check func(existing item, found bool) error) write {
+	return write{pk: it.pk, sk: it.sk, scope: it.scope, conditionOnly: true, check: check}
+}
+
+// precheck evaluates one action condition against the stored item without
+// writing and without recording a read. It lets a commit report the
+// condition a caller cares about first (a stale version) before it renders
+// anything else; the transaction checks it again. The caller holds the lock.
+func (s *Store) precheck(w write) error {
+	if w.check == nil {
+		return nil
+	}
+	existing, found := s.items[itemKey(w.pk, w.sk)]
+	return w.check(existing, found)
 }
 
 // mustNotExist is attribute_not_exists(PK).
@@ -242,13 +289,12 @@ func (s *Store) transact(scope sk.DataScope, writes []write) error {
 	}
 	for _, w := range writes {
 		key := itemKey(w.pk, w.sk)
-		if w.put == nil {
+		switch {
+		case w.conditionOnly:
+		case w.put == nil:
 			delete(s.items, key)
-			continue
-		}
-		s.items[key] = *w.put
-		if w.put.outbox != nil && w.put.outbox.Sequence > s.sequence {
-			s.sequence = w.put.outbox.Sequence
+		default:
+			s.items[key] = *w.put
 		}
 	}
 	s.record(Access{Operation: OperationTransact, Writes: len(writes)})

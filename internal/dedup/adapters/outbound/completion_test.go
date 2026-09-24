@@ -43,14 +43,14 @@ func clustering(t *testing.T, store *outbound.Store, scope sk.DataScope, raw str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Runs().Create(ctx, scope, run, accepted); err != nil {
+	if err := store.Runs().Create(ctx, scope, testFences, run, accepted); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	started, err := run.Start(candidates, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Runs().Save(ctx, scope, run, run.Version()-1, started); err != nil {
+	if err := store.Runs().Save(ctx, scope, testFences, run, run.Version()-1, started); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	return run
@@ -77,7 +77,7 @@ func complete(t *testing.T, store *outbound.Store, scope sk.DataScope, run *doma
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store.Runs().SaveCompleted(context.Background(), scope, run, run.Version()-1, clusters, events)
+	return store.Runs().SaveCompleted(context.Background(), scope, testFences, run, run.Version()-1, clusters, events)
 }
 
 // completedAs rebuilds a completed pass that records the given clusters,
@@ -111,11 +111,7 @@ func observe(t *testing.T, store *outbound.Store, scope sk.DataScope, runRaw str
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts, err := store.PendingFacts(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := observed{clusters: len(page.Items), facts: len(facts)}
+	out := observed{clusters: len(page.Items), facts: len(outboxRows(t, store, scope))}
 	run, err := store.Runs().Load(ctx, scope, runIdOf(t, runRaw))
 	switch {
 	case application.IsNotFound(err):
@@ -128,11 +124,11 @@ func observe(t *testing.T, store *outbound.Store, scope sk.DataScope, runRaw str
 }
 
 // A completion lands whole: the run is completed, every cluster is readable,
-// and each cluster's ClusterFormed sits in the outbox with the RunCompleted,
-// all from the one call.
+// each cluster's ClusterFormed sits in that cluster's own partition and the
+// RunCompleted in the run's, all from the one call.
 func TestACompletionIsCommittedWholeWithItsFacts(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	a1 := candidate(t, 1, "https://news.example/corridor", "Corridor opens", "One.", at)
 	a2 := candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Two.", at.Add(1))
 	a3 := candidate(t, 3, "https://news.example/battery", "Battery plant", "Three.", at)
@@ -153,26 +149,25 @@ func TestACompletionIsCommittedWholeWithItsFacts(t *testing.T) {
 	if got, want := after.facts-before.facts, 3; got != want {
 		t.Errorf("the completion recorded %d facts, want %d (two ClusterFormed and the RunCompleted)", got, want)
 	}
-	facts, err := store.PendingFacts(p.A.Scope)
+	ctx := context.Background()
+	for _, c := range []domain.DuplicateCluster{c1, c2} {
+		if _, err := store.Clusters().Load(ctx, p.A.Scope, c.Id()); err != nil {
+			t.Errorf("cluster %s was not stored: %v", c.Id(), err)
+		}
+		rows, err := store.OutboxOf(ctx, p.A.Scope, domain.AggregateCluster, c.Id().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].EventName != domain.EventClusterFormed || rows[0].AggregateVersion != 1 {
+			t.Errorf("cluster %s was stored with outbox rows %+v, want its one ClusterFormed", c.Id(), rows)
+		}
+	}
+	rows, err := store.OutboxOf(ctx, p.A.Scope, domain.AggregateRun, firstRun)
 	if err != nil {
 		t.Fatal(err)
 	}
-	announced := map[string]bool{}
-	for _, record := range facts[before.facts:] {
-		if record.EventName == domain.EventClusterFormed {
-			announced[record.AggregateId] = true
-		}
-	}
-	for _, c := range []domain.DuplicateCluster{c1, c2} {
-		if _, err := store.Clusters().Load(context.Background(), p.A.Scope, c.Id()); err != nil {
-			t.Errorf("cluster %s was not stored: %v", c.Id(), err)
-		}
-		if !announced[c.Id().String()] {
-			t.Errorf("cluster %s was stored with no fact announcing it", c.Id())
-		}
-	}
-	if last := facts[len(facts)-1]; last.EventName != domain.EventRunCompleted {
-		t.Errorf("the commit closes with %s, want the run's completion", last.EventName)
+	if last := rows[len(rows)-1]; last.EventName != domain.EventRunCompleted || last.AggregateVersion != run.Version() || !last.Pending() {
+		t.Errorf("the commit closes the run with %s at version %d, want its pending completion", last.EventName, last.AggregateVersion)
 	}
 }
 
@@ -202,7 +197,7 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, run, 99, clusters, events)
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, run, 99, clusters, events)
 			},
 			want: application.ErrVersionConflict,
 		},
@@ -234,7 +229,7 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, run, run.Version()-1, clusters, append(events, foreign...))
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, run, run.Version()-1, clusters, append(events, foreign...))
 			},
 			want: outbound.ErrUnscoped,
 		},
@@ -247,7 +242,7 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 				extra := formed(t, p.A.Scope, firstRun, 2, a3, a4)
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, run, run.Version()-1,
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, run, run.Version()-1,
 					[]domain.DuplicateCluster{recorded, extra}, events)
 			},
 			want: application.ErrRefused,
@@ -260,14 +255,14 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, run, run.Version()-1, []domain.DuplicateCluster{c1, c1}, events)
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, run, run.Version()-1, []domain.DuplicateCluster{c1, c1}, events)
 			},
 			want: application.ErrRefused,
 		},
 		{
 			name: "a pass that has not completed",
 			commit: func(t *testing.T, store *outbound.Store, run *domain.DedupRun) error {
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, run, run.Version(),
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, run, run.Version(),
 					[]domain.DuplicateCluster{formed(t, p.A.Scope, firstRun, 1, a1, a2)}, nil)
 			},
 			want: application.ErrRefused,
@@ -277,7 +272,7 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 			commit: func(t *testing.T, store *outbound.Store, run *domain.DedupRun) error {
 				c1, c2 := formed(t, p.A.Scope, firstRun, 1, a1, a2), formed(t, p.A.Scope, firstRun, 2, a2, a3)
 				forged := completedAs(t, p.A.Scope, firstRun, run.Version()+1, 4, c1, c2)
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, forged, run.Version(), []domain.DuplicateCluster{c1, c2}, nil)
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, forged, run.Version(), []domain.DuplicateCluster{c1, c2}, nil)
 			},
 			want: application.ErrAlreadyExists,
 		},
@@ -286,7 +281,7 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 			commit: func(t *testing.T, store *outbound.Store, run *domain.DedupRun) error {
 				theirs := formed(t, p.B.Scope, firstRun, 1, a1, a2)
 				forged := completedAs(t, p.A.Scope, firstRun, run.Version()+1, 4, theirs)
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, forged, run.Version(), []domain.DuplicateCluster{theirs}, nil)
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, forged, run.Version(), []domain.DuplicateCluster{theirs}, nil)
 			},
 			want: outbound.ErrUnscoped,
 		},
@@ -295,13 +290,13 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 			commit: func(t *testing.T, store *outbound.Store, run *domain.DedupRun) error {
 				c1 := formed(t, p.A.Scope, secondRun, 1, a1, a2)
 				stranger := completedAs(t, p.A.Scope, secondRun, 3, 2, c1)
-				return store.Runs().SaveCompleted(ctx, p.A.Scope, stranger, 2, []domain.DuplicateCluster{c1}, nil)
+				return store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, stranger, 2, []domain.DuplicateCluster{c1}, nil)
 			},
 			want: application.ErrNotFound,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := outbound.NewStore()
+			store := newStore(t)
 			run := clustering(t, store, p.A.Scope, firstRun, 4)
 			if tc.arrange != nil {
 				tc.arrange(t, store)
@@ -335,7 +330,7 @@ func TestARefusedCompletionStoresNothing(t *testing.T) {
 // just the fact: the run is not stored and nothing reaches the outbox.
 func TestARefusedCreateStoresNeitherTheRunNorItsFacts(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	run, accepted, err := domain.AcceptRun(p.A.Scope, runIdOf(t, firstRun), defaultThreshold(t), at)
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +339,7 @@ func TestARefusedCreateStoresNeitherTheRunNorItsFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Runs().Create(context.Background(), p.A.Scope, run, append(accepted, foreign...)); err == nil {
+	if err := store.Runs().Create(context.Background(), p.A.Scope, testFences, run, append(accepted, foreign...)); err == nil {
 		t.Fatal("a pass carrying another tenant's fact was created")
 	}
 	if got := observe(t, store, p.A.Scope, firstRun); got != (observed{}) {
@@ -357,7 +352,7 @@ func TestARefusedCreateStoresNeitherTheRunNorItsFacts(t *testing.T) {
 // cluster ids. Only scope separates them, and A's commit never lands in B.
 func TestTenantIsolationACompletionLandsOnlyInItsOwnTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	ctx := context.Background()
 	a1 := candidate(t, 1, "https://news.example/corridor", "Corridor opens", "One.", at)
 	a2 := candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Two.", at.Add(1))
@@ -375,7 +370,7 @@ func TestTenantIsolationACompletionLandsOnlyInItsOwnTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Runs().SaveCompleted(ctx, p.A.Scope, runA, runA.Version()-1, []domain.DuplicateCluster{clusterA}, eventsA); err != nil {
+	if err := store.Runs().SaveCompleted(ctx, p.A.Scope, testFences, runA, runA.Version()-1, []domain.DuplicateCluster{clusterA}, eventsA); err != nil {
 		t.Fatalf("tenant A's completion: %v", err)
 	}
 	if got := observe(t, store, p.B.Scope, firstRun); got != bBefore {
@@ -387,7 +382,7 @@ func TestTenantIsolationACompletionLandsOnlyInItsOwnTenant(t *testing.T) {
 
 	// A's completion replayed under B's scope is refused whole, although B
 	// holds a run with that id at the version A's completion expects.
-	if err := store.Runs().SaveCompleted(ctx, p.B.Scope, runA, runA.Version()-1, []domain.DuplicateCluster{clusterA}, eventsA); err == nil {
+	if err := store.Runs().SaveCompleted(ctx, p.B.Scope, testFences, runA, runA.Version()-1, []domain.DuplicateCluster{clusterA}, eventsA); err == nil {
 		t.Error("tenant A's completion was committed under tenant B's scope")
 	}
 	if got := observe(t, store, p.B.Scope, firstRun); got != bBefore {
@@ -413,7 +408,7 @@ func TestTenantIsolationACompletionLandsOnlyInItsOwnTenant(t *testing.T) {
 // either is refused and the tenant's pass is untouched.
 func TestTenantIsolationAPlatformContextCannotCommitACompletion(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	ctx := context.Background()
 	a1 := candidate(t, 1, "https://news.example/corridor", "Corridor opens", "One.", at)
 	a2 := candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Two.", at.Add(1))
@@ -427,7 +422,7 @@ func TestTenantIsolationAPlatformContextCannotCommitACompletion(t *testing.T) {
 	}
 
 	for name, scope := range map[string]sk.DataScope{"platform": p.Platform.Scope, "unset": {}} {
-		err := store.Runs().SaveCompleted(ctx, scope, run, run.Version()-1, []domain.DuplicateCluster{cluster}, events)
+		err := store.Runs().SaveCompleted(ctx, scope, testFences, run, run.Version()-1, []domain.DuplicateCluster{cluster}, events)
 		if !errors.Is(err, outbound.ErrUnscoped) {
 			t.Errorf("a completion under the %s scope returned %v, want a key refusal", name, err)
 		}

@@ -47,7 +47,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	dedup, err := newDedupStage(dedupAdmission, clock, log)
+	dedup, err := newDedupStage(dedupAdmission, clock, log, cfg.placement)
 	if err != nil {
 		return nil, err
 	}

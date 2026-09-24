@@ -83,20 +83,6 @@ type pointerRecord struct {
 	LearnedAt        time.Time
 }
 
-// OutboxRecord is one fact awaiting relay, committed with the decision that
-// made it true.
-type OutboxRecord struct {
-	SchemaVersion int
-	TenantId      string
-	Sequence      uint64
-	EventName     string
-	AggregateType string
-	AggregateId   string
-	Version       uint64
-	OccurredAt    time.Time
-	Event         domain.Event
-}
-
 func tenantOf(scope sk.DataScope) (string, error) {
 	id, ok := scope.TenantId()
 	if !ok {

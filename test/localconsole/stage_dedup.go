@@ -11,6 +11,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -43,9 +44,17 @@ type dedupStage struct {
 // starts empty — nothing here offers candidates, because offering one is the
 // ArticleProjector's job over Content's facts, not a page's — so a pass
 // started from the console compares whatever has been offered, which on a bare
-// harness is nothing, and says so.
-func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger) (*dedupStage, error) {
-	store := outbound.NewStore()
+// harness is nothing, and says so. The console's placement is the cell the
+// store commits in, as it is Content's.
+func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*dedupStage, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, err
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		return nil, err
+	}
 	ids := sk.RandomIdGenerator{}
 	svc, err := application.NewService(store.Runs(), store.Clusters(), store.Proposals(), store.Candidates(), clock, ids)
 	if err != nil {

@@ -50,6 +50,7 @@ import (
 
 	dedin "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/inbound"
 	dedout "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
+	dedapp "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 
 	nwsout "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/adapters/outbound"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
@@ -288,7 +289,12 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing the raw item normalizer: %w", err)
 	}
 
-	dedStore := dedout.NewStore()
+	// Duplicate resolution commits in the same cell: the fact it renders at
+	// commit names it, and it keys that store's own pending outbox index.
+	dedStore, err := dedout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the dedup store: %w", err)
+	}
 	projector, err := dedin.NewArticleProjector(dedStore.Candidates(), &articleTexts{content: content}, clock)
 	if err != nil {
 		return nil, fmt.Errorf("composing the article projector: %w", err)
@@ -548,7 +554,9 @@ func (p *platform) collectionFact(tctx sk.TenantContext) (events.Envelope, event
 // Normalization facts go to Duplicate resolution. A fact nothing here
 // subscribes to is dispatched to nobody, as a bus with no matching rule
 // would drop it. Delivery is at least once: a delivery whose mark fails is
-// found and sent again, and the projection is idempotent.
+// found and sent again, and the projection claims each fact by its eventId in
+// the same transaction as its effect, so the second delivery is reported as
+// already consumed, applies nothing, and is marked dispatched like the first.
 //
 // The horizon is the run's own: the day buckets from the first normalization
 // attempt to now. Facts older than that belong to the reconciler that sweeps
@@ -630,7 +638,8 @@ func (p *platform) relayContentFact(ctx context.Context, tctx sk.TenantContext, 
 		if err != nil {
 			return fmt.Errorf("a normalization fact carried a payload of another shape: %w", err)
 		}
-		if err := p.projector.Handle(ctx, tctx, msg.Envelope, payload); err != nil {
+		err = p.projector.Handle(ctx, tctx, msg.Envelope, payload)
+		if err != nil && !errors.Is(err, dedapp.ErrAlreadyConsumed) {
 			return fmt.Errorf("projecting %s: %w", payload.ArticleId, err)
 		}
 	}
