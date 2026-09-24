@@ -78,7 +78,9 @@ tidy-check: ## Fail if go.mod or go.sum would change
 .PHONY: cover
 cover: ## Enforce the per-layer coverage floors
 	@mkdir -p $(BUILD_DIR)
-	$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > /dev/null
+	@$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > $(BUILD_DIR)/cover-test.log 2>&1 || \
+		{ echo "cover: tests failed under coverage; failing output from $(BUILD_DIR)/cover-test.log:"; \
+		  grep -E '^(--- FAIL|FAIL|panic:)|_test\.go:[0-9]+:' $(BUILD_DIR)/cover-test.log | head -200; exit 1; }
 	$(GO) run ./tools/covercheck $(BUILD_DIR)/coverage.out
 
 .PHONY: build-arm64
