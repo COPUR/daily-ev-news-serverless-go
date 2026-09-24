@@ -15,6 +15,18 @@ const (
 	MaxBodyBytes     = 200_000
 	MaxActorIdBytes  = 200
 
+	// Model provenance is stored beside the body in the revision's own item,
+	// and ADR-0003 clause 11.2 keeps the body inline only because every other
+	// attribute of that item is bounded in bytes. These three bounds were fixed
+	// before the maximum-size fixture that relies on them was written (P-04):
+	// with them, a revision item's attributes other than the body stay within
+	// a few kilobytes, far inside the 62,144 bytes the 262,144-byte item budget
+	// leaves beside a maximum body (NFR-CAP-001). Raising one is a clause 11.2
+	// question, not a local edit.
+	MaxModelProviderBytes = 64
+	MaxModelNameBytes     = 128
+	MaxModelModeBytes     = 64
+
 	idAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 	idBodyLen  = 22
 )
@@ -241,9 +253,26 @@ func ServiceProvenance(service ActorId) (Provenance, error) {
 	return Provenance{kind: ProvenanceService, actor: service}, nil
 }
 
+// ModelProvenance records that a model produced the text. The provider, model
+// and mode are each non-empty and bounded in bytes (MaxModelProviderBytes,
+// MaxModelNameBytes, MaxModelModeBytes); the error names the field and the
+// bound, never the rejected value.
 func ModelProvenance(provider, model, mode string) (Provenance, error) {
 	if provider == "" || model == "" || mode == "" {
 		return Provenance{}, newError(CodeInvalidActor, "model provenance needs a provider, a model and a mode")
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		max   int
+	}{
+		{"provider", provider, MaxModelProviderBytes},
+		{"model", model, MaxModelNameBytes},
+		{"mode", mode, MaxModelModeBytes},
+	} {
+		if len(field.value) > field.max {
+			return Provenance{}, newError(CodeInvalidActor, "model provenance %s is %d bytes, maximum %d", field.name, len(field.value), field.max)
+		}
 	}
 	return Provenance{kind: ProvenanceModel, provider: provider, model: model, mode: mode}, nil
 }
