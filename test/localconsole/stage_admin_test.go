@@ -28,7 +28,7 @@ func newAdminHarness(t *testing.T) *stageHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		review, err := newReviewStage(contentAdmission, clock, log, nil, "cell-local")
+		review, err := newReviewStage(contentAdmission, clock, log, nil, "cell-local", testCursorKeys(t))
 		if err != nil {
 			t.Fatal(err)
 		}

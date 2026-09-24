@@ -2,6 +2,7 @@ package editorial_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
@@ -63,6 +65,29 @@ type rig struct {
 	clock      *sk.FixedClock
 	pair       tenanttest.Pair
 	repo       *outbound.MemoryArticleRepository
+	svc        *application.Service
+}
+
+// cursorKey is a fixed page-cursor key. Its material is derived from a label
+// at run time, so no key material is written in a source file.
+func cursorKey(t testing.TB, id, label string) cursor.Key {
+	t.Helper()
+	sum := sha256.Sum256([]byte("editorial cursor fixture " + label))
+	key, err := cursor.NewKey(id, sum[:])
+	if err != nil {
+		t.Fatalf("cursor key: %v", err)
+	}
+	return key
+}
+
+// cursorKeys is a ring of fixed keys: the first signs, the rest still verify.
+func cursorKeys(t testing.TB, signing cursor.Key, previous ...cursor.Key) cursor.KeyRing {
+	t.Helper()
+	ring, err := cursor.NewStaticKeyRing(signing, previous...)
+	if err != nil {
+		t.Fatalf("cursor key ring: %v", err)
+	}
+	return ring
 }
 
 // newArticleRepo is Content's article store in the fixtures' primary cell,
@@ -111,6 +136,7 @@ func newRig(t *testing.T) *rig {
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
 		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -118,7 +144,26 @@ func newRig(t *testing.T) *rig {
 
 	server := httptest.NewServer(handler.Routes())
 	t.Cleanup(server.Close)
-	return &rig{t: t, server: server, principals: principals, admission: admission, clock: clock, pair: p, repo: repo}
+	return &rig{t: t, server: server, principals: principals, admission: admission, clock: clock, pair: p, repo: repo, svc: svc}
+}
+
+// withCursorKeys serves the same service and admission behind a second
+// handler with another cursor key ring, as a redeployment after a key
+// rotation would, and returns that server's base URL.
+func (r *rig) withCursorKeys(ring cursor.KeyRing) string {
+	r.t.Helper()
+	handler, err := inbound.NewHandler(r.svc, r.principals, r.admission, r.clock, inbound.Options{
+		MaxStaleness: tenanttest.AdmissionStaleness,
+		MaxBodyBytes: 4 << 10,
+		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		CursorKeys:   ring,
+	})
+	if err != nil {
+		r.t.Fatalf("NewHandler: %v", err)
+	}
+	server := httptest.NewServer(handler.Routes())
+	r.t.Cleanup(server.Close)
+	return server.URL
 }
 
 func (r *rig) do(method, path string, body any, headers ...[2]string) (*http.Response, []byte) {
@@ -319,7 +364,8 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	principals, admission, clock := &stubPrincipals{}, &stubAdmission{}, sk.NewFixedClock(p.Now)
-	good := inbound.Options{MaxStaleness: time.Minute}
+	keys := cursorKeys(t, cursorKey(t, "k1", "one"))
+	good := inbound.Options{MaxStaleness: time.Minute, CursorKeys: keys}
 
 	cases := map[string]func() (*inbound.Handler, error){
 		"no service":    func() (*inbound.Handler, error) { return inbound.NewHandler(nil, principals, admission, clock, good) },
@@ -327,7 +373,14 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		"no admission":  func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, nil, clock, good) },
 		"no clock":      func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, admission, nil, good) },
 		"unbounded staleness": func() (*inbound.Handler, error) {
-			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{})
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{CursorKeys: keys})
+		},
+		"no cursor key ring": func() (*inbound.Handler, error) {
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute})
+		},
+		"a cursor key ring with no signing key": func() (*inbound.Handler, error) {
+			var empty *cursor.StaticKeyRing
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute, CursorKeys: empty})
 		},
 	}
 	for name, build := range cases {
@@ -336,6 +389,9 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 				t.Error("an incomplete wiring was accepted")
 			}
 		})
+	}
+	if _, err := inbound.NewHandler(svc, principals, admission, clock, good); err != nil {
+		t.Fatalf("the complete wiring was refused: %v", err)
 	}
 }
 

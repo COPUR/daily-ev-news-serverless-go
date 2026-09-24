@@ -9,6 +9,7 @@ import (
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
@@ -24,8 +25,8 @@ type reviewStage struct {
 	log     *slog.Logger
 }
 
-func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string) (*reviewStage, error) {
-	handler, _, err := newContentHandler(admission, clock, log, coverAssets, placement)
+func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*reviewStage, error) {
+	handler, _, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors)
 	if err != nil {
 		return nil, err
 	}

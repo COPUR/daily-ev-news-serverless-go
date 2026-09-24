@@ -99,7 +99,8 @@ build-arm64: ## Build every deployable for Lambda
 # build-arm64, and refuses to start where a deployed-runtime marker is set.
 # CONSOLE_TENANTS names the tenant ids the in-memory Tenant Management store
 # is seeded with; the signing key is generated per process unless
-# CONSOLE_LOCAL_KEY is set (ADR-0029). Nothing here reaches a cloud service.
+# CONSOLE_LOCAL_KEY is set (ADR-0029), and so is the page-cursor key unless
+# CONSOLE_CURSOR_KEY is set (DKP-17). Nothing here reaches a cloud service.
 CONSOLE_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H
 .PHONY: run-console
 run-console: ## Serve the local operator console on 127.0.0.1:8090 (developer harness, ADR-0033)

@@ -7,6 +7,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -55,7 +56,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets), cfg.placement)
+	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets), cfg.placement, cfg.cursorKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +113,9 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 // newContentHandler builds Content's real adapter over its in-memory ports,
 // the way cmd/content-editorial-api does, minus the process. The console's
 // placement is the cell the article store commits in, as CONTENT_API_CELL_ID
-// is the deployable's.
-func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string) (*inbound.Handler, *application.Service, error) {
+// is the deployable's. cursors signs the listing's page cursors, as
+// CONTENT_API_CURSOR_KEY's ring does for the deployable.
+func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*inbound.Handler, *application.Service, error) {
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, nil, err
@@ -135,7 +137,7 @@ func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *
 		return nil, nil, err
 	}
 	handler, err := inbound.NewHandler(svc, inbound.RequestContextPrincipals{}, admission, clock, inbound.Options{
-		MaxStaleness: admissionStaleness, Logger: log,
+		MaxStaleness: admissionStaleness, Logger: log, CursorKeys: cursors,
 	})
 	if err != nil {
 		return nil, nil, err
