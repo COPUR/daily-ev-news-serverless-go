@@ -20,7 +20,10 @@ import (
 // It models the item semantics a durable adapter will rely on. A document's
 // META item and each of its versions are separate items; a write is one
 // transaction whose conditions are all checked before any item is written; the
-// listing index is a separate, sparse structure that only META items enter.
+// listing index is a separate, sparse structure that only META items enter;
+// the clause 9 inventory index is another, which every item carrying the
+// inventory attribute enters (META, versions and bodies, never the legacy
+// outbox rows).
 // It also counts the items each kind of read touches, so a test can prove that
 // a listing reads no version and that a command reads only what it needs.
 
@@ -41,6 +44,21 @@ type row struct {
 	outbox   *OutboxRecord
 }
 
+// inventoryKeys returns the inventory pair a row carries, or two empty
+// strings for a row that carries none (the legacy outbox).
+func (r row) inventoryKeys() (string, string) {
+	switch {
+	case r.document != nil:
+		return r.document.InvPK, r.document.InvSK
+	case r.version != nil:
+		return r.version.InvPK, r.version.InvSK
+	case r.body != nil:
+		return r.body.InvPK, r.body.InvSK
+	default:
+		return "", ""
+	}
+}
+
 // rowKey joins a partition and a sort key with a byte neither can contain.
 func rowKey(pk, sk string) string { return pk + string(rune(0)) + sk }
 
@@ -49,14 +67,20 @@ type Store struct {
 	mu   sync.Mutex
 	rows map[string]row
 	// index is the listing GSI: GSI1PK, then GSI1SK, to the base item key.
-	index    map[string]map[string]string
-	reads    map[string]int
-	sequence uint64
+	index map[string]map[string]string
+	// inventory is the clause 9 inventory index: INVPK, then INVSK, to the
+	// base item key. It is sparse, as the listing index is.
+	inventory map[string]map[string]string
+	reads     map[string]int
+	sequence  uint64
 }
 
 // NewStore returns an empty store.
 func NewStore() *Store {
-	return &Store{rows: map[string]row{}, index: map[string]map[string]string{}, reads: map[string]int{}}
+	return &Store{
+		rows: map[string]row{}, index: map[string]map[string]string{},
+		inventory: map[string]map[string]string{}, reads: map[string]int{},
+	}
 }
 
 // One store holds the rows; two thin adapters satisfy the two ports. They are
@@ -130,7 +154,7 @@ func (s *Store) transact(writes []write) error {
 		}
 	}
 	for _, w := range writes {
-		s.rows[w.key] = w.row
+		s.put(w.key, w.row)
 		if doc := w.row.document; doc != nil {
 			if s.index[doc.GSI1PK] == nil {
 				s.index[doc.GSI1PK] = map[string]string{}
@@ -139,6 +163,68 @@ func (s *Store) transact(writes []write) error {
 		}
 	}
 	return nil
+}
+
+// put writes one item and keeps the inventory index in step with it: the
+// entry of the item it replaces is removed, and the new item enters the index
+// only if it carries the attribute. The caller holds the lock.
+func (s *Store) put(key string, r row) {
+	if old, ok := s.rows[key]; ok {
+		if invPK, invSK := old.inventoryKeys(); invPK != "" {
+			delete(s.inventory[invPK], invSK)
+			if len(s.inventory[invPK]) == 0 {
+				delete(s.inventory, invPK)
+			}
+		}
+	}
+	s.rows[key] = r
+	if invPK, invSK := r.inventoryKeys(); invPK != "" {
+		if s.inventory[invPK] == nil {
+			s.inventory[invPK] = map[string]string{}
+		}
+		s.inventory[invPK][invSK] = key
+	}
+}
+
+// InventoryEntry is one entry of the clause 9 inventory index: the inventory
+// key pair a base item carries, and the base-table key it points at.
+type InventoryEntry struct {
+	InventoryPK string
+	InventorySK string
+	PK          string
+	SK          string
+}
+
+// Inventory enumerates every base item one tenant owns in this context,
+// through every fixed bucket of the inventory scheme, in inventory order. It
+// reads the inventory index only and needs no knowledge of the layout in
+// keys.go. It is not an application port: it is what restore, export and
+// offboarding workers read (ADR-0003 clauses 9 and 11.7), and it refuses the
+// platform scope and an unset scope.
+//
+// The legacy outbox rows are not in it: they predate the grammar, and DKP-15
+// moves them into the document partition, where they gain the attribute.
+func (s *Store) Inventory(_ context.Context, scope sk.DataScope) ([]InventoryEntry, error) {
+	partitions, err := InventoryPartitionKeys(scope)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]InventoryEntry, 0)
+	for _, pk := range partitions {
+		entries := s.inventory[pk.String()]
+		keys := make([]string, 0, len(entries))
+		for key := range entries {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			base := s.rows[entries[key]]
+			out = append(out, InventoryEntry{InventoryPK: pk.String(), InventorySK: key, PK: base.pk, SK: base.sk})
+		}
+	}
+	return out, nil
 }
 
 func (d Documents) Load(ctx context.Context, scope sk.DataScope, id domain.NewsletterId) (*domain.NewsletterDocument, error) {
@@ -371,7 +457,7 @@ func (b Bodies) Put(ctx context.Context, scope sk.DataScope, hash sk.ContentHash
 	defer b.store.mu.Unlock()
 	// Writing is idempotent: the address is the content, so a second write of
 	// the same bytes is the same item.
-	b.store.rows[rowKey(record.PK, record.SK)] = row{pk: record.PK, sk: record.SK, kind: kindBody, body: &record}
+	b.store.put(rowKey(record.PK, record.SK), row{pk: record.PK, sk: record.SK, kind: kindBody, body: &record})
 	return nil
 }
 

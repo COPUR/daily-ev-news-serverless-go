@@ -22,6 +22,7 @@ import (
 //	version   PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = VER#<020d number>
 //	listing   GSI1PK = TENANT#<tenantId>#NEWSLETTERS#<bucket>  GSI1SK = NEWSLETTER#<newsletterId>
 //	body      PK = TENANT#<tenantId>#BODY#<sha256:...>         SK = META
+//	inventory INVPK = TENANT#<tenantId>#INVENTORY#<bucket>     INVSK = <TYPE>#<id>#<PK>#<SK>
 //	outbox    see outbox.go (legacy form until DKP-15)
 //
 // NEWSLETTER is the context's own word for the aggregate: the NewsletterDocument
@@ -36,6 +37,13 @@ import (
 // a listing cannot reach a version item even by accident. Its partition has
 // the fixed bucket segment from the first schema version, with one bucket
 // (clause 11.6), and it projects the summary attributes only (clause 11.3).
+//
+// Every base item above, META, each VER child and each body, carries the
+// ADR-0003 clause 9 inventory attribute from its first write (clause 11.7;
+// data key design slice DKP-09), so restore, export and offboarding enumerate
+// a tenant's newsletters without knowing this layout. The listing index entry
+// is a projection of META, not an item, and carries none. The legacy outbox
+// rows carry none either until DKP-15 moves them into the document partition.
 //
 // A body is addressed by the hash of its own bytes, which makes storing it
 // idempotent: two versions with identical content, in one document or in two
@@ -55,6 +63,11 @@ const (
 // listBuckets is the listing index's bucket scheme. Its count is one; raising
 // it is an ADR-0003 clause 10 amendment made after measured evidence.
 const listBuckets = keygrammar.BucketSchemeV1
+
+// inventoryBuckets is the clause 9 inventory index's bucket scheme. Its count
+// is one (clause 11.6); a larger count arrives as a new scheme, never as a
+// change to this one.
+const inventoryBuckets = keygrammar.BucketSchemeV1
 
 // ErrUnscoped is returned when a record or a fact is handed a scope nobody
 // set. It exists so a missing scope surfaces as a refusal at the storage edge
@@ -125,3 +138,35 @@ func BodyPartitionKey(scope sk.DataScope, hash sk.ContentHash) (keygrammar.Parti
 
 // BodySortKey is the sort key of a body's one item.
 func BodySortKey() keygrammar.SortKey { return keygrammar.Meta() }
+
+// inventoryKeys renders the clause 9 inventory pair one base item carries:
+// INVPK = TENANT#<t>#INVENTORY#<bucket>, INVSK = <TYPE>#<id>#<PK>#<SK>. The
+// bucket is derived from the base partition, so every item of one document
+// shares it and it never moves. It refuses the platform scope, an unset scope
+// and a base key of another tenant.
+func inventoryKeys(scope sk.DataScope, pk keygrammar.PartitionKey, sortKey keygrammar.SortKey) (string, string, error) {
+	invPK, invSK, err := keygrammar.InventoryEntry(scope, inventoryBuckets, pk, sortKey)
+	if err != nil {
+		return "", "", err
+	}
+	return invPK.String(), invSK.String(), nil
+}
+
+// InventoryPartitionKeys returns every partition of one tenant's inventory,
+// one per fixed bucket, in order. It refuses the platform scope and an unset
+// scope.
+func InventoryPartitionKeys(scope sk.DataScope) ([]keygrammar.IndexKey, error) {
+	buckets, err := inventoryBuckets.Buckets()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]keygrammar.IndexKey, 0, len(buckets))
+	for _, bucket := range buckets {
+		key, err := keygrammar.InventoryPartition(scope, bucket)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, key)
+	}
+	return out, nil
+}

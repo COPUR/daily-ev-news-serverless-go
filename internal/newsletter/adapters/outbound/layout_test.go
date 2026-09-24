@@ -285,9 +285,13 @@ func TestTheItemListByteBoundFitsTheVersionItemBudget(t *testing.T) {
 	if rendered != domain.MaxItemsBytes {
 		t.Fatalf("the fixture renders %d item bytes, want exactly %d", rendered, domain.MaxItemsBytes)
 	}
+	invPK, invSK, err := inventoryKeys(p.A.Scope, pk, sortKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tenant, _ := p.A.Scope.TenantId()
 	record := versionRecord{
-		PK: pk.String(), SK: sortKey.String(), SchemaVersion: schemaVersion,
+		PK: pk.String(), SK: sortKey.String(), InvPK: invPK, InvSK: invSK, SchemaVersion: schemaVersion,
 		TenantId: tenant.String(), NewsletterId: goldenNewsletter, Number: domain.MaxVersionsPerDocument,
 		ContentHash: sk.ContentHashOf(nil).String(), Items: items,
 		Actor: strings.Repeat("a", domain.MaxActorBytes), Model: strings.Repeat("m", domain.MaxModelBytes),
