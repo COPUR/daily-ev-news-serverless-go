@@ -263,9 +263,9 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing acquisition: %w", err)
 	}
 
-	// The cell this process runs in is the cell Content's store commits in:
-	// every fact it renders at commit names it, and it keys the pending
-	// outbox index the relay reads.
+	// The cell this process runs in is the cell Content's and Workflow
+	// operations' stores commit in: every fact they render at commit
+	// names it, and it keys the pending outbox index a relay reads.
 	cell, err := keygrammar.ParseCellId(cfg.placement)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline-worker: the placement is not a cell id: %w", err)
@@ -300,7 +300,10 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing the newsletter: %w", err)
 	}
 
-	wflStore := wflout.NewStore()
+	wflStore, err := wflout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the workflow store: %w", err)
+	}
 	workflow, err := wflapp.NewService(wflStore, clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("composing workflow operations: %w", err)

@@ -201,7 +201,7 @@ func (s *memStore) LoadByKey(_ context.Context, scope sk.DataScope, key domain.I
 	return application.KeyClaim{Run: cp, Fingerprint: claim.fingerprint}, nil
 }
 
-func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.PipelineRun, fingerprint domain.RequestFingerprint, _ []domain.Event) error {
+func (s *memStore) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.PipelineRun, fingerprint domain.RequestFingerprint, _ []domain.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.create != nil {
@@ -223,7 +223,7 @@ func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.Pip
 	return nil
 }
 
-func (s *memStore) Save(_ context.Context, scope sk.DataScope, run *domain.PipelineRun, expected uint64, _ []domain.Event) error {
+func (s *memStore) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.PipelineRun, expected uint64, _ []domain.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.save != nil {

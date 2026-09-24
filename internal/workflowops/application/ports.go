@@ -23,11 +23,18 @@ import (
 // (ADR-0003 clause 7 admits a scoped idempotency claim to the aggregate's
 // transaction), so a later request reusing the key can be told apart from a
 // retry of the first one (DKB-13).
+//
+// Create and Save also take the fences the command was admitted under. A
+// stored fact names the authority and tenant epochs of the transaction that
+// made it true, and the outbox renders it at commit, so what is sent is
+// decided by the transaction rather than by whichever process relays it later
+// (ADR-0026 decision 8). Delivery is at least once and consumers are
+// idempotent: this port never promises exactly once.
 type PipelineRunRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.RunId) (*domain.PipelineRun, error)
 	LoadByKey(ctx context.Context, scope sk.DataScope, key domain.IdempotencyKey) (KeyClaim, error)
-	Create(ctx context.Context, scope sk.DataScope, run *domain.PipelineRun, fingerprint domain.RequestFingerprint, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, run *domain.PipelineRun, expected uint64, events []domain.Event) error
+	Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.PipelineRun, fingerprint domain.RequestFingerprint, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.PipelineRun, expected uint64, events []domain.Event) error
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (RunPage, error)
 }
 

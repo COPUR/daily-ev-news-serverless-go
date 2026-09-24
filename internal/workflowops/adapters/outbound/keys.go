@@ -18,7 +18,8 @@ import (
 //	idempotency  PK = TENANT#<t>#IDEMPOTENCY#START_RUN#<b64url(key)>  SK = META
 //	runs index   GSI1PK = TENANT#<t>#RUNS#<bucket>   GSI1SK = STARTED#<KeyTime>#RUN#<runId>
 //	inventory    INVPK = TENANT#<t>#INVENTORY#<bucket>   INVSK = <TYPE>#<id>#<PK>#<SK>
-//	outbox       see outbox.go; unchanged until DKP-11
+//	outbox       PK = TENANT#<t>#PIPELINE_RUN#<runId>  SK = OUTBOX#V#<020d version>#<03d ordinal>
+//	             (outbox.go, DKP-11)
 //
 // The partition is the aggregate, never the tenant: one run is one partition,
 // so a tenant with many runs spreads its writes rather than meeting one
@@ -27,7 +28,8 @@ import (
 // A run has no history children. Its only collection is the attempts count per
 // stage, bounded by count (the closed set of five stages) and by bytes (a stage
 // token and a uint32 each), so it stays on META (clause 11.1). What happened to
-// a run over time is its facts, which are outbox rows, not a list on the item.
+// a run over time is its facts, which are the outbox rows beside META in the
+// run partition, not a list on the item.
 //
 // The idempotency claim is its own partition under the Pool section 6 grammar,
 // written in the run's transaction (clause 7). The operation segment keeps the

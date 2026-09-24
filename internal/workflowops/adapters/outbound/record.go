@@ -15,8 +15,8 @@ import (
 // pin it; a change to them without a change here is a defect.
 const recordSchema = 2
 
-// runRecord is a run's META item. It is the only item of the run's partition
-// until DKP-11 moves the run's outbox rows in beside it.
+// runRecord is a run's META item. The run's outbox rows sit beside it in the
+// same partition (outbox.go).
 type runRecord struct {
 	PK             string            `json:"pk"`
 	SK             string            `json:"sk"`

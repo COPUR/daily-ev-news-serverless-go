@@ -57,6 +57,25 @@ func baseKeys(t *testing.T, scope sk.DataScope, id domain.RunId, key domain.Idem
 	}
 }
 
+// outboxKeys renders the base keys of a run's outbox rows, one per version
+// named, each the single event of its version.
+func outboxKeys(t *testing.T, scope sk.DataScope, id domain.RunId, versions ...uint64) []outbound.InventoryItem {
+	t.Helper()
+	runPK, err := outbound.RunPartitionKey(scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]outbound.InventoryItem, 0, len(versions))
+	for _, v := range versions {
+		sortKey, err := outbound.OutboxSortKey(v, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, outbound.InventoryItem{PK: runPK.String(), SK: sortKey.String()})
+	}
+	return out
+}
+
 func sameItems(got, want []outbound.InventoryItem) bool {
 	render := func(items []outbound.InventoryItem) string {
 		out := make([]string, 0, len(items))
@@ -75,7 +94,7 @@ func sameItems(got, want []outbound.InventoryItem) bool {
 // and the platform scope has no inventory here at all.
 func TestTenantIsolationInventoryEnumeratesOneTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -102,9 +121,13 @@ func TestTenantIsolationInventoryEnumeratesOneTenant(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		want[fixture.Name] = append(
-			baseKeys(t, fixture.Scope, mustRunId(t, named.RunId), mustKey(t, named.IdempotencyKey)),
-			baseKeys(t, fixture.Scope, mustRunId(t, minted.RunId), mustKey(t, minted.IdempotencyKey))...)
+		// Outbox rows are tenant-owned base items too (DKP-11): the named run
+		// has the rows of versions 1 and 2, the minted run the row of version 1.
+		items := baseKeys(t, fixture.Scope, mustRunId(t, named.RunId), mustKey(t, named.IdempotencyKey))
+		items = append(items, outboxKeys(t, fixture.Scope, mustRunId(t, named.RunId), 1, 2)...)
+		items = append(items, baseKeys(t, fixture.Scope, mustRunId(t, minted.RunId), mustKey(t, minted.IdempotencyKey))...)
+		items = append(items, outboxKeys(t, fixture.Scope, mustRunId(t, minted.RunId), 1)...)
+		want[fixture.Name] = items
 	}
 
 	for _, fixture := range []tenanttest.Fixture{p.A, p.B} {
@@ -142,7 +165,7 @@ func TestTenantIsolationInventoryEnumeratesOneTenant(t *testing.T) {
 // about the other's.
 func TestTenantIsolationIdenticalIdsAndKeysAreIndependent(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	sameBody := application.StartRunCommand{
@@ -204,7 +227,7 @@ func TestTenantIsolationIdenticalIdsAndKeysAreIndependent(t *testing.T) {
 func TestEveryBuilderRefusesThePlatformAndTheUnsetScope(t *testing.T) {
 	p := tenanttest.Paired(t)
 	ctx := context.Background()
-	store := outbound.NewStore()
+	store := newStore(t)
 	id, key := mustRunId(t, sharedRun), mustKey(t, tenanttest.SharedIdempotencyKey)
 	bucket, err := keygrammar.BucketSchemeV1.Bucket(0)
 	if err != nil {
@@ -215,6 +238,10 @@ func TestEveryBuilderRefusesThePlatformAndTheUnsetScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	fingerprint := domain.StartRunFingerprint(domain.RunId{})
+	outboxKey, err := outbound.NewOutboxKey(id, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	scopes := map[string]sk.DataScope{}
 	scopes["platform"] = p.Platform.Scope
@@ -233,10 +260,6 @@ func TestEveryBuilderRefusesThePlatformAndTheUnsetScope(t *testing.T) {
 			_, err := outbound.RunsIndexPartitionKey(scope, bucket)
 			return err
 		}
-		calls["OutboxPartitionKey"] = func() error {
-			_, err := outbound.OutboxPartitionKey(scope)
-			return err
-		}
 		calls["Load"] = func() error {
 			_, err := store.Load(ctx, scope, id)
 			return err
@@ -246,10 +269,10 @@ func TestEveryBuilderRefusesThePlatformAndTheUnsetScope(t *testing.T) {
 			return err
 		}
 		calls["Create"] = func() error {
-			return store.Create(ctx, scope, run, fingerprint, events)
+			return store.Create(ctx, scope, testFences, run, fingerprint, events)
 		}
 		calls["Save"] = func() error {
-			return store.Save(ctx, scope, run, 1, nil)
+			return store.Save(ctx, scope, testFences, run, 1, nil)
 		}
 		calls["List"] = func() error {
 			_, err := store.List(ctx, scope, application.PageRequest{Limit: 10})
@@ -259,8 +282,19 @@ func TestEveryBuilderRefusesThePlatformAndTheUnsetScope(t *testing.T) {
 			_, err := store.Inventory(scope)
 			return err
 		}
-		calls["PendingFacts"] = func() error {
-			_, err := store.PendingFacts(scope)
+		calls["LoadPending"] = func() error {
+			_, err := store.LoadPending(ctx, scope, outboxKey)
+			return err
+		}
+		calls["MarkDispatched"] = func() error {
+			return store.MarkDispatched(ctx, scope, outboxKey)
+		}
+		calls["OutboxOf"] = func() error {
+			_, err := store.OutboxOf(ctx, scope, id)
+			return err
+		}
+		calls["ToOutboxRecords"] = func() error {
+			_, err := outbound.ToOutboxRecords(scope, store.Cell(), testFences, run, 0, events)
 			return err
 		}
 		for call, do := range calls {
@@ -284,7 +318,7 @@ func TestEveryBuilderRefusesThePlatformAndTheUnsetScope(t *testing.T) {
 	if _, err := outbound.RunsIndexSortKey(time.Time{}, id); !errors.Is(err, keygrammar.ErrTimeInvalid) {
 		t.Errorf("a runs index sort key was built with no start time: %v", err)
 	}
-	if err := store.Create(ctx, p.A.Scope, run, domain.RequestFingerprint{}, events); !errors.Is(err, outbound.ErrUnscoped) {
+	if err := store.Create(ctx, p.A.Scope, testFences, run, domain.RequestFingerprint{}, events); !errors.Is(err, outbound.ErrUnscoped) {
 		t.Errorf("a run was created with no request fingerprint: %v", err)
 	}
 }
@@ -333,7 +367,7 @@ func TestTheKeysAreTheClauseTwoGrammar(t *testing.T) {
 // spell.
 func TestAKeyCarryingTheSeparatorIsItsOwnClaim(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	runs := map[string]string{}
@@ -362,7 +396,7 @@ func TestAKeyCarryingTheSeparatorIsItsOwnClaim(t *testing.T) {
 // returned once and in the order it started, whatever its id says.
 func TestTheRunsListingIsOrderedByStartTimeAcrossAPage(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	clock := sk.NewFixedClock(time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC))
 	svc, err := application.NewService(store, clock, sk.NewSequentialIdGenerator())
 	if err != nil {
