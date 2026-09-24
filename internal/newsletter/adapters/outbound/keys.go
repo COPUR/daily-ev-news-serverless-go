@@ -7,30 +7,52 @@
 package outbound
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// The single-table layout. Every partition is tenant-leading: the tenant is
-// part of the identity of the row, so a query that forgets the scope cannot be
-// written — it has nothing to build a key from.
+// The single-table layout (ADR-0003 clauses 2 and 11). A newsletter document is
+// its own partition: the root item holds its state and a summary, and every
+// version is a child item, so a revision adds one small item instead of growing
+// one large one (DKB-04). Keys are tenant-leading and rendered by
+// internal/platform/keygrammar.
 //
-//	documents  PK = TENANT#<tenantId>#NEWSLETTER          SK = DOC#<newsletterId>
-//	bodies     PK = TENANT#<tenantId>#NEWSLETTER#BODY     SK = HASH#<sha256:...>
-//	outbox     PK = TENANT#<tenantId>#NEWSLETTER#OUTBOX   SK = SEQ#<020d>#<eventName>
+//	document     PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = META
+//	version      PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = VER#<020d number>
+//	listing      PK = TENANT#<tenantId>#LIST#NEWSLETTER            SK = DOC#<newsletterId>
+//	outbox       PK = TENANT#<tenantId>#NEWSLETTER#OUTBOX          SK = SEQ#<020d>#<eventName>
 //
-// The body is addressed by its own hash, which makes storing it idempotent: two
-// versions with identical content are one stored body, and a body can never be
-// silently replaced under a hash that no longer describes it.
+// The listing is the named query that replaces reading the whole tenant's
+// partition: "a tenant's newsletters in id order", a tenant-leading index that
+// projects the summary only (clauses 2, 3 and 11.3).
+//
+// Rendered bodies are not table items. A body may be MaxBodyBytes (256 KiB),
+// which is the whole item budget before a single key is added, so they are
+// content-addressed objects in the ContentStore, the S3-shaped port ADR-0005
+// governs (P-17).
+//
+// The outbox keeps its tenant-wide partition and sequence until plan slice
+// DKP-15 co-locates it with the aggregate (ADR-0004 clause 5); until then this
+// context stays in archcheck's pending key-grammar list.
+var (
+	documentType  = keygrammar.MustSegment("NEWSLETTER")
+	versionChild  = keygrammar.MustSegment("VER")
+	listKind      = keygrammar.MustSegment("LIST")
+	documentLabel = "DOC#"
+)
+
 const (
-	contextPrefix  = "#NEWSLETTER"
-	bodyPrefix     = "#BODY"
-	outboxPrefix   = "#OUTBOX"
-	documentPrefix = "DOC#"
-	hashPrefix     = "HASH#"
-	schemaVersion  = 1
+	outboxSuffix = "#NEWSLETTER#OUTBOX"
+	// schemaVersion 2 is the per-aggregate layout: META plus VER# children.
+	// Version 1 kept every version inside one tenant-wide item.
+	schemaVersion = 2
+	// outboxSchemaVersion is the outbox row's own version: its shape did not
+	// change with the document's. DKP-15 changes it.
+	outboxSchemaVersion = 1
 )
 
 // ErrUnscoped is returned by every key builder when it is handed a scope nobody
@@ -47,54 +69,69 @@ func (e *KeyError) Is(target error) bool {
 	return ok
 }
 
-func scopeToken(scope sk.DataScope) (string, error) {
+const platformRefusal = "newsletters are tenant-owned; the platform scope has no newsletter partition"
+
+// keyErr keeps this package's error contract over keygrammar's: an unset scope
+// is ErrUnscoped and any other refusal is a KeyError.
+func keyErr(err error, detail string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, sk.ErrScopeMissing) {
+		return ErrUnscoped
+	}
+	return &KeyError{detail: detail}
+}
+
+// DocumentPartitionKey is one newsletter document's partition.
+func DocumentPartitionKey(scope sk.DataScope, id domain.NewsletterId) (string, error) {
 	if err := scope.Validate(); err != nil {
 		return "", ErrUnscoped
 	}
-	if !scope.IsTenant() {
-		return "", &KeyError{detail: "newsletters are tenant-owned; the platform scope has no newsletter partition"}
-	}
-	return scope.String() + contextPrefix, nil
-}
-
-// DocumentPartitionKey is the partition every document of one tenant shares.
-func DocumentPartitionKey(scope sk.DataScope) (string, error) { return scopeToken(scope) }
-
-// DocumentSortKey is the sort key for one document.
-func DocumentSortKey(id domain.NewsletterId) (string, error) {
 	if id.IsZero() {
-		return "", &KeyError{detail: "a document sort key needs a newsletter id"}
+		return "", &KeyError{detail: "a document partition needs a newsletter id"}
 	}
-	return documentPrefix + id.String(), nil
+	pk, err := keygrammar.TenantAggregate(scope, documentType, id)
+	return pk, keyErr(err, platformRefusal)
 }
 
-// BodyPartitionKey is the partition a tenant's rendered bodies share. It is
-// separate from the documents so a listing never reads a body.
-func BodyPartitionKey(scope sk.DataScope) (string, error) {
-	token, err := scopeToken(scope)
-	if err != nil {
-		return "", err
-	}
-	return token + bodyPrefix, nil
+// MetaSortKey is the sort key of a document's root item.
+func MetaSortKey() string { return keygrammar.Meta() }
+
+// VersionSortKey is the sort key of one version's child item.
+func VersionSortKey(number uint64) (string, error) {
+	key, err := keygrammar.Child(versionChild, number)
+	return key, keyErr(err, "a version sort key needs a version number from one")
 }
 
-// BodySortKey addresses one body by the hash of its own bytes.
-func BodySortKey(hash sk.ContentHash) (string, error) {
-	if hash.IsZero() {
-		return "", &KeyError{detail: "a body is addressed by the hash of its own bytes"}
+func versionPrefix() string { return versionChild.String() + "#" }
+
+// ListPartitionKey is the tenant's listing index partition.
+func ListPartitionKey(scope sk.DataScope) (string, error) {
+	pk, err := keygrammar.TenantIndex(scope, listKind, documentType.String())
+	return pk, keyErr(err, platformRefusal)
+}
+
+// ListSortKey orders a tenant's documents in the listing by id.
+func ListSortKey(id domain.NewsletterId) (string, error) {
+	if id.IsZero() {
+		return "", &KeyError{detail: "a listing sort key needs a newsletter id"}
 	}
-	return hashPrefix + hash.String(), nil
+	return documentLabel + id.String(), nil
 }
 
 // OutboxPartitionKey is the outbox partition for a scope. The outbox is
 // tenant-leading too: a relay reads one tenant's pending facts at a time, and
-// an application batch never mixes scopes.
+// an application batch never mixes scopes. It goes when DKP-15 moves the
+// outbox into the aggregate.
 func OutboxPartitionKey(scope sk.DataScope) (string, error) {
-	token, err := scopeToken(scope)
-	if err != nil {
-		return "", err
+	if err := scope.Validate(); err != nil {
+		return "", ErrUnscoped
 	}
-	return token + outboxPrefix, nil
+	if !scope.IsTenant() {
+		return "", &KeyError{detail: platformRefusal}
+	}
+	return scope.String() + outboxSuffix, nil
 }
 
 // OutboxSortKey orders a scope's pending facts. The sequence is zero-padded so

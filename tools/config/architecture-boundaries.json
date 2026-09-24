@@ -218,7 +218,7 @@
       },
       {
         "context": "newsletter",
-        "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed with versions as child items by data key plan slice DKP-03."
+        "reason": "Documents are re-keyed per aggregate through keygrammar and bodies moved to a scope-and-hash content store (DKP-03); only the tenant-wide outbox partition still renders DataScope.String(), until data key plan slice DKP-15 co-locates the outbox with the aggregate."
       },
       {
         "context": "tenantmanagement",

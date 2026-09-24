@@ -1,0 +1,19 @@
+[
+  {
+    "schemaVersion": 2,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "newsletterId": "nws_2m9q4x7k3b8vn5htgpr61z",
+    "number": 1,
+    "contentHash": "sha256:3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "items": [
+      {
+        "articleId": "art_0000000000000000000001",
+        "revision": 3
+      }
+    ],
+    "actor": "editor-17",
+    "byModel": false,
+    "derivedFrom": 0,
+    "createdAt": "2026-09-24T09:00:00Z"
+  }
+]
