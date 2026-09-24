@@ -2601,3 +2601,51 @@ estimated, because no named-query estimate exists yet (P-04).
 Each finding was traced to its source line and the ADR clause or BOM row it is
 compared against, on `main` at `bf57f43`. `python3 scripts/verify_artifacts.py`
 passes and the manifest was regenerated **last**.
+
+---
+## 2026-09-24 — Structure review: bounded contexts, deployables and duplicated adapter code
+
+A read-only review of the code on `main` at `bf57f43` through two lenses:
+domain-driven design and service boundaries, and code-level craft (size,
+duplication, names and comments). It asked whether the structure needs
+refactoring beyond the data key design plan.
+
+**What holds.**
+- The eight bounded contexts each keep domain, application and adapters
+  apart, and `archcheck` enforces the layers and forbids cross-context imports.
+- Contexts integrate through `contracts/events` and `contracts/commands`
+  (published language), never through each other's packages.
+- `cmd/content-editorial-api` composes one context.
+- `cmd/pipeline-worker` composes the pipeline's five contexts through their
+  application ports, with Workflow Operations as the process manager that does
+  not import what it coordinates (ADR-0026, ADR-0027, BOM FN-WRK-31).
+- Every in-memory store checks the expected aggregate version on save
+  (ADR-0003 clause 6).
+- Of 1,838 non-test functions under `internal/`, 20 exceed 60 lines, and most
+  of those are per-context error-to-status tables.
+
+**Two duplications worth refactoring, and one stale comment.**
+
+| # | Finding | Evidence | Action |
+| --- | --- | --- | --- |
+| SR-1 | In-memory table mechanics are copied per context, and no copy measures item size | `rowKey` and a `rows` map in `internal/{acquisition,catalog,content,dedup,workflowops}/adapters/outbound/memory.go`; no store checks NFR-CAP-001's 256 KiB item budget, which is why DKB-03 and DKB-04 were invisible | Plan slice DKP-18 added: one `internal/platform/memtable` with DynamoDB's conditions, one-scope 50-action transactions, the item budget and `INCLUDE` projections. Each context moves onto it in its re-key slice. Records, mappers and key choices stay per context |
+| SR-2 | The inbound transport helpers are copied into all eight contexts, and one copy's security fix never reached the others | The `problem` struct is byte-identical in all eight `adapters/inbound/problem.go`. `write` and `refuse` differ only in log prefix, signature and how an error is rendered. Acquisition renders a logged cause through `causeFor`, which drops the caller-controlled tail of `json: unknown field "…"`. The other seven log `cause.Error()` raw from `refuse` (for example `internal/content/adapters/inbound/problem.go:119`), so a field name chosen by the caller reaches the warning log (P-25). Newsletter's `atoiOrZero` also parses differently from the other five copies | Outside the data key plan. Proposed as its own change: one `internal/platform` HTTP JSON helper for security headers, strict bounded decode, safe cause rendering and page-limit parsing, adopted one context per pull request with the log-safety fix first. Each context keeps its own `statusFor`, because mapping its domain errors to responses is its own language, not shared knowledge |
+| SR-3 | A comment says the opposite of the register | `cmd/pipeline-worker/main.go` says the deployable "has no bill-of-materials component" and "does not merge without it"; BOM row FN-WRK-31 now exists | Delete the TODO paragraph in a one-line change |
+
+**Not changed, and why.**
+- `cmd/pipeline-worker` running five contexts in one process was not reopened.
+  It is Proposed, in-memory and covered by FN-WRK-31. Before deployment, each
+  stage's consumer has to become independently deployable (P-13), which is
+  already WP-2.x work.
+- Hotspot analysis (change frequency times size) was attempted, but `main` has
+  27 squash-merged commits, too few for the ranking to mean anything; it should
+  be repeated once history accumulates.
+
+### Verification performed
+
+- Duplication was measured by hashing function bodies across contexts.
+- Function lengths were measured with a `go/ast` walk.
+- Each cited file and line was read.
+- The expected-version check was confirmed in every store's save path.
+- `python3 scripts/verify_artifacts.py` passes and the manifest was regenerated
+  **last**.

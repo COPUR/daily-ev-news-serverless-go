@@ -99,11 +99,18 @@ and can run in parallel, including by separate agents or sessions.
 
 | Slice | Items | Context | Change | Exit evidence |
 | --- | --- | --- | --- | --- |
-| DKP-01 | DKB-02, format half of DKB-06 | Platform (`internal/platform/keygrammar`, new) | Typed builders for `TENANT#<t>#<TYPE>#<id>`, `PLATFORM#<TYPE>#<id>` and child keys, taking `DataScope` and typed identifiers and never strings; one fixed-width UTC `KeyTime` formatter; one inventory-bucket function. It lives under `internal/platform`, which outbound adapters may import (`tools/config/architecture-boundaries.json`); `sharedkernel` is not used, because the domain imports it and must not know keys. A new `tools/archcheck` rule, modelled on `tenantSentinels`, refuses the string literals `TENANT#` and `PLATFORM#` outside `internal/platform/keygrammar` and `internal/sharedkernel` | A seeded violation fails `make archcheck`. A fuzz target proves that no two distinct (scope, type, id) inputs render the same key and that `KeyTime` sorts as time. Existing builders are not migrated here, so the rule starts with an explicit, shrinking exemption list, one entry per context, each removed by that context's slice |
+| DKP-01 | DKB-02, format half of DKB-06 | Platform (`internal/platform/keygrammar`, new) | Typed builders for `TENANT#<t>#<TYPE>#<id>`, `PLATFORM#<TYPE>#<id>` and child keys, taking `DataScope` and typed identifiers and never strings; one fixed-width UTC `KeyTime` formatter; one inventory-bucket function. It lives under `internal/platform`, which outbound adapters may import (`tools/config/architecture-boundaries.json`); `sharedkernel` is not used, because the domain imports it and must not know keys. A new `tools/archcheck` `key-grammar` rule refuses the string literals `TENANT#` and `PLATFORM#` outside `internal/platform/keygrammar` and `internal/sharedkernel`, and `DataScope.String()` in any outbound adapter, which is how every drifted context built its keys. In review as [COPUR/daily-ev-news-serverless-go#43](https://github.com/COPUR/daily-ev-news-serverless-go/pull/43) | A seeded violation fails `make archcheck`. A fuzz target proves that no two distinct (scope, type, id) inputs render the same key and that `KeyTime` sorts as time. Existing builders are not migrated here. The seven contexts that still build keys by hand are listed once in `keyGrammar.pendingContexts`, and a listed context that no longer draws a finding is itself a finding (`key-grammar-stale`), so the list only shrinks |
+| DKP-18 | DKB-03 and DKB-04 enforcement, DKB-07 conditions | Platform (`internal/platform/memtable`, new) | One in-memory single-table model with DynamoDB's semantics, replacing the `rows` map, `rowKey` and conditional-write code each context's in-memory store carries today (five copies, found by the 2026-09-24 structure review). Items are keyed by partition and sort key. Writes support `attribute_not_exists` and an expected-version condition. A transaction is refused if it spans two scopes, exceeds 50 actions or 2 MiB, or contains an item over NFR-CAP-001's 256 KiB, measured by a documented estimator that never under-counts. Queries take partition-key equality plus a `begins_with` or range sort-key condition, in order, with a bounded page. An index is declared with its key attributes and an `INCLUDE` projection. The package holds no domain knowledge: records, mappers and key choices stay in each context | Tenant A / Tenant B / Platform fixtures for every condition. An oversized item, a two-scope transaction and a 51-action transaction are each refused. An index returns only its projected attributes. Coverage at or above the `internal/platform` floor |
 
-This slice is the only shared-code change in the plan. It merges alone,
-before any context slice, because every later slice imports it (see
-`ev-multi-agent-ownership` on shared-kernel serialization).
+These are the plan's only shared-code changes. Each merges alone, before any
+context slice, because every later slice imports both (see
+`ev-multi-agent-ownership` on shared-kernel serialization). DKP-18 makes the
+item budget a property of the store rather than of each context's fixture:
+before it, no in-memory store measured item size, which is why DKB-03 and
+DKB-04 were invisible. From phase 2 on, each slice also moves its context's
+in-memory store onto `memtable` and deletes the context's own table code. That
+also leaves WP-2.1 one seam to replace with the DynamoDB adapter instead of
+seven.
 
 ### Phase 2: the High fixes
 
@@ -167,7 +174,7 @@ Content goes first as the reference; the other contexts follow its shape.
 
 A slice is done when all of the following are true:
 
-1. It changes one bounded context, or DKP-01's one package.
+1. It changes one bounded context, or the one package of DKP-01 or DKP-18.
 2. It has Tenant A, Tenant B and platform-scope positive and negative fixtures
    for every key it adds or changes.
 3. Its golden records were regenerated with `-update` and the diff was
@@ -186,10 +193,12 @@ A slice is done when all of the following are true:
 ```mermaid
 flowchart LR
   DKP00[DKP-00 ADR-0003 decision] --> DKP01[DKP-01 keygrammar + archcheck rule]
-  DKP01 --> DKP02[DKP-02 Content]
-  DKP01 --> DKP03[DKP-03 Newsletter]
-  DKP01 --> DKP04[DKP-04 Tenant Management]
-  DKP01 --> P3[DKP-05..08 re-key]
+  DKP01 --> READY{both merged}
+  DKP18[DKP-18 memtable] --> READY
+  READY --> DKP02[DKP-02 Content]
+  READY --> DKP03[DKP-03 Newsletter]
+  READY --> DKP04[DKP-04 Tenant Management]
+  READY --> P3[DKP-05..08 re-key]
   DKP02 --> DKP09[DKP-09 inventory]
   DKP03 --> DKP09
   DKP04 --> DKP09
@@ -200,8 +209,10 @@ flowchart LR
   DKP02 --> DKP17[DKP-17 cursors]
 ```
 
-- **Serialization points:** DKP-00 and DKP-01, then the manifest in every
-  slice. Nothing else is shared.
+- **Serialization points:** DKP-00, DKP-01 and DKP-18, then the manifest in
+  every slice. Nothing else is shared. DKP-01 and DKP-18 touch different
+  packages and can be built in parallel, but a context slice starts only when
+  both have merged.
 - **Parallel work:** DKP-02, DKP-03 and DKP-04 are independent contexts.
   DKP-05..08 are independent of each other and of phase 2.
 - **One owner per context:** a context's re-key slice and its outbox slice
