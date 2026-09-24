@@ -554,3 +554,92 @@ func Read(m Money) int { return m.Value() }
 		}
 	}
 }
+
+// The log-cause rule (SR-2, P-25): an error's own text never reaches a log
+// record from an inbound adapter. These prove each shape fires, and that the
+// shapes a compliant adapter uses do not.
+func TestLogCauseRuleFires(t *testing.T) {
+	cases := map[string]string{
+		"Error() in an attribute": `slog.String("cause", err.Error())`,
+		"Error() under fmt":       `slog.String("cause", fmt.Sprintf("%s", err.Error()))`,
+		"an error as an Any":      `slog.Any("error", err)`,
+		"an error under fmt":      `slog.String("cause", fmt.Sprint(cause))`,
+		"a key-value pair":        `"cause", readErr`,
+	}
+	for name, attr := range cases {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{
+				"internal/news/adapters/inbound/problem.go": `package inbound
+
+import (
+	"fmt"
+	"log/slog"
+)
+
+var _ = fmt.Sprint
+
+func refuse(log *slog.Logger, err, cause, readErr error) {
+	log.Warn("refused", ` + attr + `)
+}
+`,
+			})
+			assertRule(t, found, "log-cause")
+		})
+	}
+}
+
+func TestLogCauseRuleFiresOnAnAttributeBuiltBeforeTheCall(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/inbound/problem.go": `package inbound
+
+import "log/slog"
+
+func refuse(log *slog.Logger, cause error) {
+	attrs := []any{slog.Int("status", 400)}
+	attrs = append(attrs, slog.String("cause", cause.Error()))
+	log.Warn("refused", attrs...)
+}
+`,
+	})
+	assertRule(t, found, "log-cause")
+}
+
+func TestLogCauseRuleIsQuietOnARenderedCause(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/adapters/inbound/problem.go": `package inbound
+
+import (
+	"errors"
+	"log/slog"
+)
+
+func causeFor(err error) string { return "code" }
+
+func refuse(log *slog.Logger, err, cause error) {
+	log.Error("refused", slog.String("cause", causeFor(cause)), slog.Int("status", 400))
+	log.Error("encoding failed", "cause", causeFor(err))
+	if err.Error() == "" {
+		_ = errors.New("not a log call")
+	}
+}
+`,
+		// Outside the configured layer, and in a test, the rule does not apply.
+		"internal/news/adapters/outbound/store.go": `package outbound
+
+import "log/slog"
+
+func fail(log *slog.Logger, err error) { log.Error("store", slog.String("error", err.Error())) }
+`,
+		"internal/news/adapters/inbound/problem_test.go": `package inbound
+
+import "log/slog"
+
+func logIt(log *slog.Logger, err error) { log.Error("t", slog.String("error", err.Error())) }
+`,
+	})
+	for _, f := range found {
+		if f.rule == "log-cause" {
+			t.Fatalf("rule fired on a compliant shape: %+v", f)
+		}
+	}
+}

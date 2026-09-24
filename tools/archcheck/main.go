@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,10 @@ type rules struct {
 		ForbiddenStructTags []string `json:"forbiddenStructTags"`
 		Reason              string   `json:"reason"`
 	} `json:"domainPurity"`
+	LoggedCauses struct {
+		Layers []string `json:"layers"`
+		Reason string   `json:"reason"`
+	} `json:"loggedCauses"`
 }
 
 type finding struct {
@@ -203,6 +208,9 @@ func check(root string, cfg rules) ([]finding, error) {
 		}
 		if (layer == "domain" || layer == "application") && !isTest {
 			out = append(out, checkContextValues(rel, file, line)...)
+		}
+		if !isTest && slices.Contains(cfg.LoggedCauses.Layers, layer) {
+			out = append(out, checkLoggedCauses(rel, cfg.LoggedCauses.Reason, file, line)...)
 		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
 		return nil
