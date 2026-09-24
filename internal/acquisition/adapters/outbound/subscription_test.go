@@ -262,32 +262,3 @@ func TestTenantIsolationADefinitionIsPlatformOwnedInStorage(t *testing.T) {
 		t.Error("a platform definition was written under a tenant scope")
 	}
 }
-
-// Marking a fact delivered removes it from the pending set, which is how a
-// relay avoids publishing it twice.
-func TestDeliveredFactsLeaveThePendingSet(t *testing.T) {
-	r := newRig(t)
-	ctx := context.Background()
-	r.registerAndEnable(ctx, r.pair.A.Context, tenanttest.TenantARaw)
-
-	pending, err := r.store.PendingOutbox(r.pair.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending) == 0 {
-		t.Fatal("nothing pending after registering and enabling")
-	}
-	if err := r.store.MarkDelivered(r.pair.A.Scope, pending[0].SK); err != nil {
-		t.Fatalf("MarkDelivered: %v", err)
-	}
-	after, err := r.store.PendingOutbox(r.pair.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after) != len(pending)-1 {
-		t.Errorf("pending = %d, want %d after one delivery", len(after), len(pending)-1)
-	}
-	if err := r.store.MarkDelivered(r.pair.A.Scope, "SEQ#00000000000000000099#nope"); err == nil {
-		t.Error("a fact that does not exist was marked delivered")
-	}
-}

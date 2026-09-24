@@ -111,33 +111,6 @@ type receiptRecord struct {
 	FetchedAt     string `json:"fetchedAt" dynamodbav:"fetchedAt"`
 }
 
-// OutboxRecord is one pending fact. It carries the event name and the scope it
-// belongs to, never the aggregate's whole state. Its keys are the legacy ones
-// until DKP-13 (outbox.go).
-type OutboxRecord struct {
-	// Event is the domain event the row announces, carried in memory only. A
-	// relay needs it to build the message: a row that records that a fact
-	// happened but cannot reproduce the fact is a log line, not an outbox.
-	//
-	// Holding it in memory is a stand-in, and a known one. A durable outbox
-	// stores the rendered envelope and payload at commit time, so that what is
-	// sent is decided by the transaction rather than by whichever version of
-	// the mapper the relay happens to be running. That change belongs with the
-	// storage adapter (ADR-0003/0004), which is cloud-tier work.
-	Event            domain.Event `json:"-" dynamodbav:"-"`
-	PK               string       `json:"pk" dynamodbav:"pk"`
-	SK               string       `json:"sk" dynamodbav:"sk"`
-	SchemaVersion    int          `json:"schemaVersion" dynamodbav:"schemaVersion"`
-	Scope            string       `json:"scope" dynamodbav:"scope"`
-	EventName        string       `json:"eventName" dynamodbav:"eventName"`
-	AggregateType    string       `json:"aggregateType" dynamodbav:"aggregateType"`
-	AggregateId      string       `json:"aggregateId" dynamodbav:"aggregateId"`
-	AggregateVersion uint64       `json:"aggregateVersion" dynamodbav:"aggregateVersion"`
-	OccurredAt       string       `json:"occurredAt" dynamodbav:"occurredAt"`
-	Sequence         uint64       `json:"sequence" dynamodbav:"sequence"`
-	Delivered        bool         `json:"delivered" dynamodbav:"delivered"`
-}
-
 const stamp = time.RFC3339Nano
 
 func toComplianceRecord(c domain.Compliance) complianceRecord {
@@ -468,25 +441,4 @@ func fromRunRecords(scope sk.DataScope, rec runRecord, children []receiptRecord)
 	}
 	return domain.RehydrateRun(scope, runId, policyId, rec.PolicyVersion, state, rec.BatchLimit,
 		receipts, rec.TerminalReason, rec.Version, acceptedAt, updatedAt)
-}
-
-func toOutboxRecord(scope sk.DataScope, sequence uint64, e domain.Event) (OutboxRecord, error) {
-	if !e.Scope().Equal(scope) {
-		return OutboxRecord{}, &KeyError{detail: "the event belongs to a different scope than the one it is being written under"}
-	}
-	pk, err := OutboxPartitionKey(scope)
-	if err != nil {
-		return OutboxRecord{}, err
-	}
-	sortKey, err := OutboxSortKey(sequence, e.EventName())
-	if err != nil {
-		return OutboxRecord{}, err
-	}
-	return OutboxRecord{
-		Event: e,
-		PK:    pk, SK: sortKey, SchemaVersion: outboxSchemaVersion, Scope: scope.String(),
-		EventName: e.EventName(), AggregateType: e.AggregateType(), AggregateId: e.AggregateId(),
-		AggregateVersion: e.AggregateVersion(), OccurredAt: e.OccurredAt().Format(stamp),
-		Sequence: sequence, Delivered: false,
-	}, nil
 }

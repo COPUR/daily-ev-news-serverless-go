@@ -257,21 +257,29 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, errors.New("pipeline-worker: no cover asset is validated, so no article can be approved")
 	}
 
-	acqStore := acqout.NewStore()
-	// Platform source definitions live in their own store, the model of the
-	// separately permissioned acquisition-reference table (DATA-13).
-	acquisition, err := acqapp.NewService(acqStore.Policies(), acqout.NewReferenceStore().Definitions(), acqStore.Runs(), clock, ids)
-	if err != nil {
-		return nil, fmt.Errorf("composing acquisition: %w", err)
-	}
-
 	// The cell this process runs in is the cell every store here commits in:
-	// Content's and the newsletter's. Every fact they render at commit names
-	// it, and it keys the pending outbox indexes the relays read.
+	// Acquisition's, Content's and the newsletter's. Every fact they render at
+	// commit names it, and it keys the pending outbox indexes the relays read.
 	cell, err := keygrammar.ParseCellId(cfg.placement)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline-worker: the placement is not a cell id: %w", err)
 	}
+
+	acqStore, err := acqout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the acquisition store: %w", err)
+	}
+	// Platform source definitions live in their own store, the model of the
+	// separately permissioned acquisition-reference table (DATA-13).
+	acqRefs, err := acqout.NewReferenceStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the acquisition reference store: %w", err)
+	}
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqRefs.Definitions(), acqStore.Runs(), clock, ids)
+	if err != nil {
+		return nil, fmt.Errorf("composing acquisition: %w", err)
+	}
+
 	contentRepo, err := cntout.NewMemoryArticleRepository(cell)
 	if err != nil {
 		return nil, fmt.Errorf("composing the article store: %w", err)
@@ -442,6 +450,9 @@ func (p *platform) collectOne(
 	if !ok {
 		return noEnvelope, noPayload, errors.New("a pipeline run is tenant-owned; this context names no tenant")
 	}
+	// The relay's horizon starts here: every fact this collection commits is
+	// first due at or after this instant.
+	since := p.clock.Now()
 	policy, err := p.acquisition.RegisterPrivateSource(ctx, tctx, acqapp.RegisterPrivateSourceCommand{
 		AssertedTenant: tenant.String(),
 		Key:            seededSourceKey,
@@ -493,42 +504,115 @@ func (p *platform) collectOne(
 	}); err != nil {
 		return noEnvelope, noPayload, fmt.Errorf("completing the collection run: %w", err)
 	}
-	return p.collectionFact(tctx)
+	return p.relayCollection(ctx, tctx, collection.RunId, since)
 }
 
-// collectionFact reads the collection fact out of Acquisition's outbox.
+// relayCollection is Acquisition's outbox relay for one collection run, done
+// inline because the relay deployable (FN-EVT-01/FN-EVT-02) does not exist
+// yet, and it follows the relay contract the store defines (DKP-13), as
+// relayContent does for Content:
 //
-// It is the outbox relay's job, done inline because the relay deployable does
-// not exist yet (ADR-0026). The scope the row was stored under is the scope it
-// is mapped under, and the mapper refuses a fact belonging to another.
-func (p *platform) collectionFact(tctx sk.TenantContext) (events.Envelope, events.RawItemAcceptedV1, error) {
+//  1. discover pending facts through the worker-only pending outbox index,
+//     one day bucket and one fixed shard at a time, a bounded page at a time;
+//  2. take only the admitted tenant's entries, and of those only this run's:
+//     another tenant's facts are that tenant's relay's to send, and an earlier
+//     run's undelivered facts are the reconciler's;
+//  3. reload each row under the tenant its entry names, checked against the
+//     admitted context, and deliver the message the commit rendered, with the
+//     event id the commit derived, never one minted here;
+//  4. mark the row dispatched, conditional on it still being pending.
+//
+// The raw item fact, EVT-ACQ-001, is delivered to the run's state, where the
+// normalize stage hands it to Content's normalizer; the run-completed fact has
+// no subscriber here and is dispatched to nobody, as a bus with no matching
+// rule would drop it. Delivery is at least once: a delivery whose mark fails
+// is found and sent again, with the same event id, and Content's inbox claim
+// by that id makes the second one a recorded no-op.
+//
+// The stage carries one collected item. A second raw item fact of the same
+// run is left pending rather than marked, because marking a fact nothing
+// received would lose it.
+func (p *platform) relayCollection(ctx context.Context, tctx sk.TenantContext, runId string, since time.Time) (events.Envelope, events.RawItemAcceptedV1, error) {
 	var noEnvelope events.Envelope
 	var noPayload events.RawItemAcceptedV1
-
-	scope := tctx.Scope()
-	pending, err := p.acqStore.PendingOutbox(scope)
+	tenant, ok := tctx.TenantId()
+	if !ok {
+		return noEnvelope, noPayload, errors.New("a pipeline run is tenant-owned; this context names no tenant")
+	}
+	now := p.clock.Now()
+	if since.IsZero() || since.After(now) {
+		since = now
+	}
+	bucket, err := acqout.PendingOutboxBucket(since)
 	if err != nil {
-		return noEnvelope, noPayload, fmt.Errorf("reading the acquisition outbox: %w", err)
+		return noEnvelope, noPayload, err
 	}
-	for _, record := range pending {
-		publication, ok, err := acqout.ToIntegrationEvent(scope, acqout.Origin{
-			Placement:      p.placement,
-			AuthorityEpoch: authorityEpochOf(tctx),
-			TenantEpoch:    tenantEpochOf(tctx),
-		}, p.eventId(), record.Event)
-		if err != nil {
-			return noEnvelope, noPayload, fmt.Errorf("mapping %s: %w", record.EventName, err)
-		}
-		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
-			continue
-		}
-		payload, isCollection := publication.Payload.(events.RawItemAcceptedV1)
-		if !isCollection {
-			return noEnvelope, noPayload, errors.New("a collection fact carried a payload of another shape")
-		}
-		return publication.Envelope, payload, nil
+	last, err := acqout.PendingOutboxBucket(now)
+	if err != nil {
+		return noEnvelope, noPayload, err
 	}
-	return noEnvelope, noPayload, errors.New("acquisition published no collection fact")
+	shards, err := acqout.PendingOutboxShards()
+	if err != nil {
+		return noEnvelope, noPayload, err
+	}
+	var envelope events.Envelope
+	var collected events.RawItemAcceptedV1
+	delivered := false
+	for {
+		for _, shard := range shards {
+			after := ""
+			for {
+				page, err := p.acqStore.PendingOutbox(ctx, acqout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+				if err != nil {
+					return noEnvelope, noPayload, fmt.Errorf("reading the pending acquisition outbox: %w", err)
+				}
+				for _, fact := range page.Facts {
+					if !fact.Tenant.Equal(tenant) || fact.Key.AggregateId() != runId {
+						continue
+					}
+					if err := tctx.AssertTenant(fact.Tenant.String()); err != nil {
+						return noEnvelope, noPayload, fmt.Errorf("a pending fact names a tenant the relay is not admitted to: %w", err)
+					}
+					msg, err := p.acqStore.LoadPending(ctx, tctx.Scope(), fact.Key)
+					if errors.Is(err, acqout.ErrNotPending) {
+						// Another relay sent it between the page and the reload.
+						continue
+					}
+					if err != nil {
+						return noEnvelope, noPayload, fmt.Errorf("reloading %s: %w", fact.EventId, err)
+					}
+					if msg.Envelope.EventType == events.RawItemAccepted {
+						if delivered {
+							continue
+						}
+						payload, err := events.DecodePayload[events.RawItemAcceptedV1](msg.Envelope)
+						if err != nil {
+							return noEnvelope, noPayload, fmt.Errorf("a collection fact carried a payload of another shape: %w", err)
+						}
+						envelope, collected, delivered = msg.Envelope, payload, true
+					}
+					err = p.acqStore.MarkDispatched(ctx, tctx.Scope(), fact.Key)
+					if err != nil && !errors.Is(err, acqout.ErrNotPending) {
+						return noEnvelope, noPayload, fmt.Errorf("marking %s dispatched: %w", fact.EventId, err)
+					}
+				}
+				if page.NextCursor == "" {
+					break
+				}
+				after = page.NextCursor
+			}
+		}
+		if bucket == last {
+			break
+		}
+		if bucket, err = bucket.Next(); err != nil {
+			return noEnvelope, noPayload, err
+		}
+	}
+	if !delivered {
+		return noEnvelope, noPayload, errors.New("acquisition published no collection fact")
+	}
+	return envelope, collected, nil
 }
 
 // relayContent is Content's outbox relay, done inline because the relay
@@ -669,27 +753,6 @@ func (p *platform) approve(
 	}
 	return approved, nil
 }
-
-// eventId mints the identity one published fact carries. It is not the
-// idempotency key: the mappers derive that from the aggregate and its version,
-// so a redelivery is the same fact rather than a second one.
-func (p *platform) eventId() string { return "evt_" + p.ids.NewId() }
-
-// authorityEpochOf and tenantEpochOf are the fences a published fact carries.
-//
-// They come from the admitted context rather than from configuration, because
-// a fact produced under a superseded fence must say so: a consumer that cannot
-// tell which fence a fact was made under cannot tell a stale one from a
-// current one.
-//
-// The authority epoch is unambiguous. The envelope's scope epoch is not: the
-// shared kernel fences lifecycle, authority, placement and recovery
-// separately, and the contract names one "tenantEpoch" without saying which of
-// them it is. The tenant's lifecycle fence is the reading taken here, and it
-// is the one thing in this file the contract's owner should confirm.
-func authorityEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Authority }
-
-func tenantEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Lifecycle }
 
 // --- ports with no adapter yet ---------------------------------------------------
 

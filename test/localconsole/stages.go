@@ -40,7 +40,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	acquire, err := newAcquireStage(acquisitionAdmission, clock, log)
+	acquire, err := newAcquireStage(acquisitionAdmission, clock, log, cfg.placement)
 	if err != nil {
 		return nil, err
 	}

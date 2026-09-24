@@ -145,7 +145,8 @@ func TestTenantIsolationEveryBuilderRefusesTheOtherKindOfScope(t *testing.T) {
 		"policy": func(s sk.DataScope) error { _, err := outbound.PolicyPartitionKey(s, policyId); return err },
 		"run":    func(s sk.DataScope) error { _, err := outbound.RunPartitionKey(s, runId); return err },
 		"inventory": func(s sk.DataScope) error {
-			_, err := outbound.NewStore().Inventory(context.Background(), s)
+			store, _ := newStores(t)
+			_, err := store.Inventory(context.Background(), s)
 			return err
 		},
 	}
@@ -184,7 +185,7 @@ func TestTenantIsolationEveryBuilderRefusesTheOtherKindOfScope(t *testing.T) {
 
 // Enumerating a tenant's inventory returns every item of that tenant and no
 // item of the other tenant or of the platform (ADR-0003 clauses 9 and 11.7).
-// The legacy outbox rows are the one stated exception until DKP-13.
+// Since DKP-13 that includes every outbox row: there is no exception left.
 func TestTenantIsolationTheInventoryEnumeratesEveryItemOfItsTenantAndNoOther(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
@@ -220,14 +221,20 @@ func TestTenantIsolationTheInventoryEnumeratesEveryItemOfItsTenantAndNoOther(t *
 				got[e.PK+" | "+e.SK] = true
 			}
 			want := map[string]bool{}
+			outboxRows := 0
 			for _, row := range r.store.Rows() {
-				if strings.HasPrefix(row, ownPrefix) && !strings.HasPrefix(row, ownPrefix+"OUTBOX |") {
+				if strings.HasPrefix(row, ownPrefix) {
 					want[row] = true
+					if strings.Contains(row, " | OUTBOX#V#") {
+						outboxRows++
+					}
 				}
 			}
-			// One policy, one run and its two receipts.
-			if len(want) != 4 {
-				t.Fatalf("the tenant holds %d non-outbox items, want 4: %v", len(want), want)
+			// One policy with its two outbox rows (registered, enabled), and
+			// one run with its two receipts and four outbox rows (accepted,
+			// started, two items accepted).
+			if len(want) != 10 || outboxRows != 6 {
+				t.Fatalf("the tenant holds %d items, %d of them outbox rows, want 10 and 6: %v", len(want), outboxRows, want)
 			}
 			if len(got) != len(want) {
 				t.Errorf("the inventory lists %d items, the tenant holds %d", len(got), len(want))
@@ -311,7 +318,12 @@ func TestARunKeepsItsReceiptsAsImmutableChildItems(t *testing.T) {
 			children = append(children, strings.TrimPrefix(row, runPK+" | "))
 		}
 	}
-	if strings.Join(children, ",") != "META,RECEIPT#00000000000000000001,RECEIPT#00000000000000000002" {
+	// The run's outbox rows share its partition (DKP-13): accepted, started
+	// and one row per accepted item, before the receipts in sort order.
+	if strings.Join(children, ",") != "META,"+
+		"OUTBOX#V#00000000000000000001#000,OUTBOX#V#00000000000000000002#000,"+
+		"OUTBOX#V#00000000000000000003#000,OUTBOX#V#00000000000000000004#000,"+
+		"RECEIPT#00000000000000000001,RECEIPT#00000000000000000002" {
 		t.Fatalf("run partition = %v", children)
 	}
 
@@ -334,11 +346,11 @@ func TestARunKeepsItsReceiptsAsImmutableChildItems(t *testing.T) {
 		return out
 	}
 	var keyErr *outbound.KeyError
-	if err := r.store.SaveRun(ctx, r.pair.A.Scope, rebuild(stored[:1]), run.Version(), nil); !errors.As(err, &keyErr) {
+	if err := r.store.SaveRun(ctx, r.pair.A.Scope, testFences, rebuild(stored[:1]), run.Version(), nil); !errors.As(err, &keyErr) {
 		t.Errorf("a save dropping a receipt was accepted: %v", err)
 	}
 	swapped := []domain.RawItemReceipt{stored[1], stored[0]}
-	if err := r.store.SaveRun(ctx, r.pair.A.Scope, rebuild(swapped), run.Version(), nil); !errors.As(err, &keyErr) {
+	if err := r.store.SaveRun(ctx, r.pair.A.Scope, testFences, rebuild(swapped), run.Version(), nil); !errors.As(err, &keyErr) {
 		t.Errorf("a save replacing a receipt was accepted: %v", err)
 	}
 }
@@ -485,6 +497,40 @@ func TestGoldenRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertGolden(t, "definition_record.golden.json", defRecord)
+
+	// The outbox rows (DKP-13): the raw item fact, which crosses and pends
+	// with the message its commit rendered; its pending index projection; a
+	// policy event that stays local; and a platform row, with no tenant.
+	runRows, err := r.store.RunOutbox(ctx, r.pair.A.Scope, mustRunId(t))
+	if err != nil || len(runRows) != 3 {
+		t.Fatalf("run outbox rows = %d, %v", len(runRows), err)
+	}
+	assertGolden(t, "outbox_record.golden.json", runRows[2])
+	entry, ok := outbound.ProjectPendingIndex(runRows[2])
+	if !ok {
+		t.Fatal("the raw item row does not pend")
+	}
+	assertGolden(t, "pending_index_entry.golden.json", entry)
+	policyRows, err := r.store.PolicyOutbox(ctx, r.pair.A.Scope, mustPolicyId(t))
+	if err != nil || len(policyRows) != 2 {
+		t.Fatalf("policy outbox rows = %d, %v", len(policyRows), err)
+	}
+	assertGolden(t, "outbox_record_local.golden.json", policyRows[0])
+
+	sourceKey, _ := domain.ParseSourceKey("register")
+	other, defined, err := domain.DefinePlatformSource(sk.PlatformScope(), mustDefinitionId(t, secondDefIdRaw), sourceKey,
+		def.Method(), def.Endpoint(), def.SourceType(), def.Compliance(), r.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.refs.CreateDefinition(ctx, sk.PlatformScope(), testFences, other, defined); err != nil {
+		t.Fatal(err)
+	}
+	platformRows, err := r.refs.DefinitionOutbox(ctx, sk.PlatformScope(), other.Id())
+	if err != nil || len(platformRows) != 1 {
+		t.Fatalf("platform outbox rows = %d, %v", len(platformRows), err)
+	}
+	assertGolden(t, "platform_outbox_record.golden.json", platformRows[0])
 }
 
 func assertGolden(t *testing.T, name string, value any) {

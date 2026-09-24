@@ -42,7 +42,7 @@ func newsroomHarness(t *testing.T) *stageHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage, err := newAcquireStage(acquisitionAdmission, clock, log)
+		stage, err := newAcquireStage(acquisitionAdmission, clock, log, tenanttest.CellPrimary)
 		if err != nil {
 			t.Fatal(err)
 		}

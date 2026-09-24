@@ -1,0 +1,13 @@
+{
+  "PK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "SK": "OUTBOX#V#00000000000000000003#000",
+  "OPSPK": "CELL#cell-01#OUTBOX#2026-09-12#000",
+  "OPSSK": "2026-09-12T08:00:30.000000000Z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#evt_7359e8zde8s93b1vmr7d95",
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "aggregateType": "AcquisitionRun",
+  "aggregateId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "aggregateVersion": 3,
+  "ordinal": 0,
+  "eventId": "evt_7359e8zde8s93b1vmr7d95",
+  "nextAttemptAt": "2026-09-12T08:00:30Z"
+}
