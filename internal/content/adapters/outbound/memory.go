@@ -38,6 +38,10 @@ import (
 //     MaxTransactionItems and MaxTransactionBytes (NFR-CAP-001).
 //   - The state index holds one StateIndexEntry per article, replaced when
 //     META moves, carrying the projected summary only.
+//   - The clause 9 inventory index holds one entry per base item that
+//     carries the inventory attribute, META and every REV child, as a sparse
+//     DynamoDB index would. The legacy outbox rows carry none, so they are
+//     not in it until DKP-10 moves them into the article partition.
 //
 // It also holds the legacy outbox, and commits the aggregate and its events
 // under one lock: the atomic intent that P-15 asks for, with delivery left at
@@ -47,6 +51,7 @@ type MemoryArticleRepository struct {
 	metas      map[string]ArticleMetaRecord         // by PK
 	revisions  map[string]map[string]RevisionRecord // by PK, then SK
 	stateIndex map[string]StateIndexEntry           // by the PK of the META item that projects it
+	inventory  map[string]map[string]itemRef        // by INVPK, then INVSK
 	outbox     map[string]OutboxRecord
 	sequence   uint64
 
@@ -60,9 +65,13 @@ func NewMemoryArticleRepository() *MemoryArticleRepository {
 		metas:      map[string]ArticleMetaRecord{},
 		revisions:  map[string]map[string]RevisionRecord{},
 		stateIndex: map[string]StateIndexEntry{},
+		inventory:  map[string]map[string]itemRef{},
 		outbox:     map[string]OutboxRecord{},
 	}
 }
+
+// itemRef is where an inventory entry points: one base-table item.
+type itemRef struct{ pk, sk string }
 
 var _ application.ArticleRepository = (*MemoryArticleRepository)(nil)
 
@@ -296,7 +305,7 @@ func (r *MemoryArticleRepository) Save(_ context.Context, scope sk.DataScope, ar
 	base := meta.CurrentRevision - uint64(len(created))
 	revisions := make([]RevisionRecord, 0, len(created))
 	for _, rev := range created {
-		rec, err := toRevisionRecord(meta, rev)
+		rec, err := toRevisionRecord(scope, article.Id(), meta, rev)
 		if err != nil {
 			return err
 		}
@@ -387,12 +396,20 @@ func (r *MemoryArticleRepository) stageEvents(scope sk.DataScope, events []domai
 // GSI1SK does to a DynamoDB index. Callers hold the lock.
 func (r *MemoryArticleRepository) commit(tx transaction) {
 	pk := tx.meta.PK
+	if old, ok := r.metas[pk]; ok {
+		r.unindexInventory(old.InvPK, old.InvSK)
+	}
 	r.metas[pk] = tx.meta
+	r.indexInventory(tx.meta.InvPK, tx.meta.InvSK, tx.meta.PK, tx.meta.SK)
 	if r.revisions[pk] == nil {
 		r.revisions[pk] = map[string]RevisionRecord{}
 	}
 	for _, rev := range tx.revisions {
+		if old, ok := r.revisions[pk][rev.SK]; ok {
+			r.unindexInventory(old.InvPK, old.InvSK)
+		}
 		r.revisions[pk][rev.SK] = rev
+		r.indexInventory(rev.InvPK, rev.InvSK, rev.PK, rev.SK)
 	}
 	r.stateIndex[pk] = ProjectStateIndex(tx.meta)
 	for k, v := range tx.outbox {
@@ -401,6 +418,71 @@ func (r *MemoryArticleRepository) commit(tx transaction) {
 			r.sequence = v.Sequence
 		}
 	}
+}
+
+// indexInventory files one base item under its inventory pair. An item
+// without the attribute is not in the index, as in a sparse DynamoDB index.
+// Callers hold the lock.
+func (r *MemoryArticleRepository) indexInventory(invPK, invSK, pk, sortKey string) {
+	if invPK == "" {
+		return
+	}
+	if r.inventory[invPK] == nil {
+		r.inventory[invPK] = map[string]itemRef{}
+	}
+	r.inventory[invPK][invSK] = itemRef{pk: pk, sk: sortKey}
+}
+
+// unindexInventory removes one inventory entry. Callers hold the lock.
+func (r *MemoryArticleRepository) unindexInventory(invPK, invSK string) {
+	if invPK == "" {
+		return
+	}
+	delete(r.inventory[invPK], invSK)
+	if len(r.inventory[invPK]) == 0 {
+		delete(r.inventory, invPK)
+	}
+}
+
+// InventoryEntry is one entry of the clause 9 inventory index: the inventory
+// key pair a base item carries, and the base-table key it points at.
+type InventoryEntry struct {
+	InventoryPK string
+	InventorySK string
+	PK          string
+	SK          string
+}
+
+// Inventory enumerates every base item one tenant owns in this context,
+// through every fixed bucket of the inventory scheme, in inventory order. It
+// reads the inventory index only and needs no knowledge of the article
+// layout. It is not an application port: it is what restore, export and
+// offboarding workers read (ADR-0003 clauses 9 and 11.7), and it refuses the
+// platform scope and an unset scope.
+//
+// The legacy outbox rows are not in it: they predate the grammar, and DKP-10
+// moves them into the article partition, where they gain the attribute.
+func (r *MemoryArticleRepository) Inventory(_ context.Context, scope sk.DataScope) ([]InventoryEntry, error) {
+	partitions, err := InventoryPartitionKeys(scope)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]InventoryEntry, 0)
+	for _, pk := range partitions {
+		entries := r.inventory[pk.String()]
+		keys := make([]string, 0, len(entries))
+		for key := range entries {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			ref := entries[key]
+			out = append(out, InventoryEntry{InventoryPK: pk.String(), InventorySK: key, PK: ref.pk, SK: ref.sk})
+		}
+	}
+	return out, nil
 }
 
 // ListByState returns a page from the state index, within one scope.
