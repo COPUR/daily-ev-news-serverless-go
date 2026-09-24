@@ -46,6 +46,10 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		{"retry exhausted", domain.ErrRetryExhausted, http.StatusConflict, codeRetryExhausted},
 		{"retry exhausted wrapped as refused", wrapped(application.ErrRefused, domain.ErrRetryExhausted), http.StatusConflict, codeRetryExhausted},
 
+		{"idempotency mismatch", application.ErrIdempotencyMismatch, http.StatusConflict, codeIdempotencyConflict},
+		{"idempotency mismatch from the domain", domain.ErrIdempotencyMismatch, http.StatusConflict, codeIdempotencyConflict},
+		{"idempotency mismatch wrapping the domain's", wrapped(application.ErrIdempotencyMismatch, domain.ErrIdempotencyMismatch), http.StatusConflict, codeIdempotencyConflict},
+
 		{"reason required", domain.ErrInvalidReason, http.StatusUnprocessableEntity, codeReasonRequired},
 		{"reason required wrapped as refused", wrapped(application.ErrRefused, domain.ErrInvalidReason), http.StatusUnprocessableEntity, codeReasonRequired},
 
@@ -57,7 +61,6 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		{"refused alone", application.ErrRefused, http.StatusInternalServerError, codeInternalError},
 		{"misconfigured", application.ErrMisconfigured, http.StatusInternalServerError, codeInternalError},
 		{"already exists", application.ErrAlreadyExists, http.StatusInternalServerError, codeInternalError},
-		{"idempotency mismatch", application.ErrIdempotencyMismatch, http.StatusInternalServerError, codeInternalError},
 		{"invalid actor: a wiring defect, not an operator mistake", domain.ErrInvalidActor, http.StatusInternalServerError, codeInternalError},
 		{"invalid stage from storage", domain.ErrInvalidStage, http.StatusInternalServerError, codeInternalError},
 		{"unknown state from storage", domain.ErrUnknownState, http.StatusInternalServerError, codeInternalError},
@@ -95,7 +98,7 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		produced = append(produced, code)
 	}
 	sort.Strings(produced)
-	want := []string{codeIllegalTransition, codeInternalError, codeInvalidRequest, codeNotAdmitted, codeReasonRequired, codeRetryExhausted, codeRunNotFound, codeVersionConflict}
+	want := []string{codeIdempotencyConflict, codeIllegalTransition, codeInternalError, codeInvalidRequest, codeNotAdmitted, codeReasonRequired, codeRetryExhausted, codeRunNotFound, codeVersionConflict}
 	sort.Strings(want)
 	if strings.Join(produced, ",") != strings.Join(want, ",") {
 		t.Errorf("statusFor produces %v, want %v", produced, want)

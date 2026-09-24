@@ -99,6 +99,13 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.G
 // to lose: two concurrent requests with one key produce one run, and whichever
 // loses the race reads the winner rather than refusing. That is what makes the
 // command idempotent rather than merely usually idempotent.
+//
+// "Identical" is checked, not assumed. The request's fingerprint is compared
+// with the one stored when the key was first used; a key reused for a
+// different request is refused with the idempotency-mismatch code rather than
+// answered with a run the caller did not ask for (DKB-13). The run id is
+// therefore parsed before the lookup, because a named run id is part of what
+// the request asked for.
 func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd StartRunCommand) (RunResult, error) {
 	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantRun)
 	if err != nil {
@@ -108,38 +115,62 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 	if err != nil {
 		return RunResult{}, wrapError(CodeInvalidCommand, err, "the command carries no usable idempotency key")
 	}
+	var requested domain.RunId
+	if cmd.RunId != "" {
+		if requested, err = domain.ParseRunId(cmd.RunId); err != nil {
+			return RunResult{}, wrapError(CodeInvalidCommand, err, "the command names no valid run id")
+		}
+	}
+	fingerprint := domain.StartRunFingerprint(requested)
 
-	if existing, err := s.runs.LoadByKey(ctx, scope, key); err == nil {
-		return reused(existing), nil
+	if claim, err := s.runs.LoadByKey(ctx, scope, key); err == nil {
+		return s.replay(scope, claim, fingerprint)
 	} else if !IsNotFound(err) {
 		return RunResult{}, s.translate(err, "the run could not be read")
 	}
 
-	raw := cmd.RunId
-	if raw == "" {
-		raw = "run_" + s.ids.NewId()
-	}
-	id, err := domain.ParseRunId(raw)
-	if err != nil {
-		return RunResult{}, wrapError(CodeInvalidCommand, err, "the command names no valid run id")
+	id := requested
+	if id.IsZero() {
+		if id, err = domain.ParseRunId("run_" + s.ids.NewId()); err != nil {
+			return RunResult{}, wrapError(CodeInvalidCommand, err, "the command names no valid run id")
+		}
 	}
 	run, events, err := domain.AcceptRun(scope, id, key, s.clock.Now())
 	if err != nil {
 		return RunResult{}, s.translate(err, "the run was not admitted")
 	}
-	err = s.runs.Create(ctx, scope, run, events)
+	err = s.runs.Create(ctx, scope, run, fingerprint, events)
 	if err == nil {
 		return resultOf(run), nil
 	}
 	if !errors.Is(err, ErrAlreadyExists) {
 		return RunResult{}, s.translate(err, "the run could not be recorded")
 	}
-	// Someone else won the race with the same key. Read theirs.
-	existing, loadErr := s.runs.LoadByKey(ctx, scope, key)
+	// Someone else won the race with the same key. Read theirs, and hold it to
+	// the same fingerprint check: winning a race does not make a different
+	// request the same intent.
+	claim, loadErr := s.runs.LoadByKey(ctx, scope, key)
 	if loadErr != nil {
 		return RunResult{}, s.translate(loadErr, "the run could not be read")
 	}
-	return reused(existing), nil
+	return s.replay(scope, claim, fingerprint)
+}
+
+// replay answers a request whose key already names a run: the earlier run if
+// the request is the same intent, the mismatch refusal if it is not. Like load,
+// it re-checks the stored run's scope, so even an adapter that returned a
+// foreign run is refused here.
+func (s *Service) replay(scope sk.DataScope, claim KeyClaim, fingerprint domain.RequestFingerprint) (RunResult, error) {
+	if claim.Run == nil {
+		return RunResult{}, newError(CodeRefused, "the idempotency claim names no run")
+	}
+	if !claim.Run.Scope().Equal(scope) {
+		return RunResult{}, newError(CodeNotAdmitted, "the stored run belongs to a different scope than the request")
+	}
+	if err := fingerprint.Replays(claim.Fingerprint); err != nil {
+		return RunResult{}, s.translate(err, "the idempotency key was already used for a different request")
+	}
+	return reused(claim.Run), nil
 }
 
 // BeginStage starts work on the run's current stage.

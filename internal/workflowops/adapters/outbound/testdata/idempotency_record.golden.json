@@ -1,0 +1,14 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IDEMPOTENCY#START_RUN#bmlnaHRseSMyMDI2LTA5LTEy",
+  "sk": "META",
+  "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "invsk": "IDEMPOTENCY#bmlnaHRseSMyMDI2LTA5LTEy#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IDEMPOTENCY#START_RUN#bmlnaHRseSMyMDI2LTA5LTEy#META",
+  "schemaVersion": 2,
+  "bucketScheme": 1,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "operation": "START_RUN",
+  "idempotencyKey": "nightly#2026-09-12",
+  "runId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "requestFingerprint": "sha256:a13b2301431c80f28dc43e84c966fbd74087795ad94761974612bdf392737f5c",
+  "createdAt": "2026-09-12T08:00:00Z"
+}
