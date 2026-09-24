@@ -27,8 +27,10 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files")
 
 // populate gives one scope every kind of item this context writes: candidates
-// (one replaced by a newer revision), a completed pass with its cluster and
-// reservations, a proposal, and the facts in the outbox.
+// (one replaced by a newer revision) with the inbox claims of the messages
+// that delivered them, a completed pass with its cluster and reservations, a
+// proposal, and the outbox rows of every fact, each in its aggregate's
+// partition.
 func populate(t *testing.T, store *outbound.Store, scope sk.DataScope) {
 	t.Helper()
 	ctx := context.Background()
@@ -36,7 +38,7 @@ func populate(t *testing.T, store *outbound.Store, scope sk.DataScope) {
 	a1 := candidate(t, 1, "https://news.example/corridor", "Corridor opens", "One.", at)
 	a2 := candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Two.", at.Add(time.Minute))
 	for _, c := range []domain.Candidate{a1, a2, candidateRev(t, 1, 2, "One, revised.", at.Add(time.Hour))} {
-		if err := pool.Offer(ctx, scope, c); err != nil {
+		if err := offer(t, pool, ctx, scope, c); err != nil {
 			t.Fatalf("Offer: %v", err)
 		}
 	}
@@ -52,7 +54,7 @@ func populate(t *testing.T, store *outbound.Store, scope sk.DataScope) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Proposals().Create(ctx, scope, proposal, nil); err != nil {
+	if err := store.Proposals().Create(ctx, scope, testFences, proposal, []domain.Event{domain.NewMergeProposed(proposal, at)}); err != nil {
 		t.Fatalf("Create proposal: %v", err)
 	}
 }
@@ -66,7 +68,7 @@ func tenantPrefix(raw string) string { return "TENANT#" + raw + "#" }
 // scope has no inventory at all.
 func TestTenantIsolationTheInventoryOfTenantAHoldsEveryItemOfAAndNoOther(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	store.StartAccessLog()
 	ctx := context.Background()
 	populate(t, store, p.A.Scope)
@@ -96,20 +98,11 @@ func TestTenantIsolationTheInventoryOfTenantAHoldsEveryItemOfAAndNoOther(t *test
 	}
 
 	// Every item of A the table holds is listed, read independently of the
-	// index. The legacy outbox rows are the one exception, and it is asserted
-	// rather than skipped: they carry no inventory attribute until DKP-14
-	// moves them into the aggregate partition, and this test must then be
-	// changed to list them too.
-	var outbox int
+	// index, with no exception: since DKP-14 moved the outbox into the
+	// aggregate partitions, outbox rows carry the inventory attribute from
+	// their first write, and so do inbox claims (ADR-0003 clause 11.7).
 	kinds := map[string]int{}
 	for _, it := range store.ItemsUnder(tenantPrefix(tenanttest.TenantARaw)) {
-		if it.Kind == "outbox" {
-			outbox++
-			if it.InventoryPK != "" || listed[it.PK+"|"+it.SK] {
-				t.Errorf("a legacy outbox row is inventoried: %+v", it)
-			}
-			continue
-		}
 		kinds[it.Kind]++
 		if !listed[it.PK+"|"+it.SK] {
 			t.Errorf("Tenant A's %s item %s|%s is missing from its inventory", it.Kind, it.PK, it.SK)
@@ -119,13 +112,10 @@ func TestTenantIsolationTheInventoryOfTenantAHoldsEveryItemOfAAndNoOther(t *test
 	if len(listed) != 0 {
 		t.Errorf("the inventory lists items the table does not hold: %v", listed)
 	}
-	for _, kind := range []string{"run", "cluster", "reservation", "proposal", "pointer", "candidate"} {
+	for _, kind := range []string{"run", "cluster", "reservation", "proposal", "pointer", "candidate", "outbox", "claim"} {
 		if kinds[kind] == 0 {
 			t.Errorf("the fixture wrote no %s item, so the inventory was not tested on one", kind)
 		}
-	}
-	if outbox == 0 {
-		t.Error("the fixture wrote no outbox row")
 	}
 
 	// Tenant B's inventory is the same size and entirely its own.
@@ -153,7 +143,7 @@ func TestTenantIsolationTheInventoryOfTenantAHoldsEveryItemOfAAndNoOther(t *test
 // the listing and inventory index attributes.
 func TestGoldenItemKeys(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	store.StartAccessLog()
 	populate(t, store, p.A.Scope)
 
@@ -177,5 +167,39 @@ func TestGoldenItemKeys(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("the item keys differ from %s; review the change and rerun with -update:\n%s", path, got)
+	}
+}
+
+// TestGoldenOutboxAndClaimRecords pins the stored shape of every outbox row
+// and inbox claim one tenant writes: the rendered events, the one message
+// rendered at commit from the cell and fences, and the claim outcomes. A
+// change to it is a change to the persisted-item contract. Regenerate with:
+//
+//	go test ./internal/dedup/adapters/outbound/ -run TestGoldenOutboxAndClaimRecords -update
+func TestGoldenOutboxAndClaimRecords(t *testing.T) {
+	p := tenanttest.Paired(t)
+	store := newStore(t)
+	populate(t, store, p.A.Scope)
+
+	got, err := json.MarshalIndent(struct {
+		Outbox []outbound.OutboxRecord
+		Claims []outbound.InboxClaimRecord
+	}{outboxRows(t, store, p.A.Scope), store.ClaimsUnder(tenantPrefix(tenanttest.TenantARaw))}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := filepath.Join("testdata", "outbox_records.golden.json")
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the golden file (run with -update to create it): %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("the outbox and claim records differ from %s; review the change and rerun with -update:\n%s", path, got)
 	}
 }

@@ -29,6 +29,8 @@ type ledgerRuns struct {
 	commits  int
 	clusters []domain.DuplicateCluster
 	events   []domain.Event
+	// fences is every set of fences a write was handed, in order.
+	fences []sk.Epochs
 }
 
 func newLedgerRuns() *ledgerRuns { return &ledgerRuns{runs: map[string]domain.DedupRun{}} }
@@ -48,12 +50,14 @@ func (l *ledgerRuns) Load(_ context.Context, scope sk.DataScope, id domain.RunId
 	return &run, nil
 }
 
-func (l *ledgerRuns) Create(_ context.Context, scope sk.DataScope, run *domain.DedupRun, _ []domain.Event) error {
+func (l *ledgerRuns) Create(_ context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, _ []domain.Event) error {
+	l.fences = append(l.fences, fences)
 	l.runs[l.key(scope, run.Id())] = *run
 	return nil
 }
 
-func (l *ledgerRuns) Save(_ context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64, _ []domain.Event) error {
+func (l *ledgerRuns) Save(_ context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, expected uint64, _ []domain.Event) error {
+	l.fences = append(l.fences, fences)
 	stored, ok := l.runs[l.key(scope, run.Id())]
 	if !ok {
 		return application.ErrNotFound
@@ -65,8 +69,9 @@ func (l *ledgerRuns) Save(_ context.Context, scope sk.DataScope, run *domain.Ded
 	return nil
 }
 
-func (l *ledgerRuns) SaveCompleted(_ context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64,
+func (l *ledgerRuns) SaveCompleted(_ context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, expected uint64,
 	clusters []domain.DuplicateCluster, events []domain.Event) error {
+	l.fences = append(l.fences, fences)
 	if l.completeErr != nil {
 		return l.completeErr
 	}
@@ -173,6 +178,16 @@ func TestAPassCommitsItsClustersAndTheirFactsInOneWrite(t *testing.T) {
 	last := runs.events[len(runs.events)-1]
 	if last.EventName() != domain.EventRunCompleted || last.AggregateId() != completionRun {
 		t.Errorf("the commit closes with %s for %s, want the run's completion", last.EventName(), last.AggregateId())
+	}
+	// Every write of the pass carries the fences the command was admitted
+	// under, so the facts it renders at commit name them (ADR-0026 decision 8).
+	if len(runs.fences) != 3 {
+		t.Fatalf("the pass made %d writes, want create, start and completion", len(runs.fences))
+	}
+	for i, fences := range runs.fences {
+		if fences != p.A.Context.Epochs() {
+			t.Errorf("write %d carried fences %+v, want the admitted %+v", i, fences, p.A.Context.Epochs())
+		}
 	}
 
 	// The cluster ids derive from the run, not from the id generator, so this

@@ -215,13 +215,6 @@
         "reason": "memory.go and repository.go file imports, sources and products under #CATALOG partitions with IMPORT#/PRODUCT#/HASH# sort keys and a SEQ# outbox. DKP-08 re-keys them; DKP-12 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
       },
       {
-        "path": "internal/dedup/adapters/outbound/outbox.go",
-        "removedBy": [
-          "DKP-14"
-        ],
-        "reason": "DKP-06 re-keyed runs, clusters, member reservations, proposals and candidates to the clause 2 aggregate partitions through internal/platform/keygrammar and added the ARTICLE# pointer item (DKB-10); outbox.go alone still holds the legacy TENANT#<t>#DEDUP#OUTBOX partition with its SEQ# sort key. DKP-14 moves the outbox into the aggregate partition as OUTBOX#V#<020d aggregateVersion>#<03d ordinal> and deletes this entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
-      },
-      {
         "path": "internal/workflowops/adapters/outbound",
         "removedBy": [
           "DKP-07",

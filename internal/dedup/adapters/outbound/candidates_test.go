@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
@@ -53,17 +54,19 @@ func held(t *testing.T, store *outbound.Store, scope sk.DataScope, n int) ([]uin
 }
 
 // Offering the same article twice is one candidate, and the second offer
-// finds the article by the exact key of its pointer: one GetItem, no Query of
-// the pool and no write, however many other candidates the pool holds
-// (backlog DKB-10).
+// finds the article by the exact key of its pointer: one GetItem and no Query
+// of the pool, however many other candidates the pool holds (backlog DKB-10).
+// A redelivery of the same message is refused by its claim and writes
+// nothing; the same revision under another message moves nothing either, and
+// writes only the claim that records so.
 func TestOfferingTheSameArticleTwiceIsOneCandidateFoundByItsPointer(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	store.StartAccessLog()
 	ctx := context.Background()
 	pool := store.Candidates()
 	for n := 2; n <= 5; n++ {
-		if err := pool.Offer(ctx, p.A.Scope, candidateRev(t, n, 1, "Other.", at)); err != nil {
+		if err := offer(t, pool, ctx, p.A.Scope, candidateRev(t, n, 1, "Other.", at)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,20 +78,28 @@ func TestOfferingTheSameArticleTwiceIsOneCandidateFoundByItsPointer(t *testing.T
 	read := outbound.Access{Operation: outbound.OperationGetItem, PartitionKey: pointer.String(), SortKey: "META"}
 
 	before := len(store.Accesses())
-	if err := pool.Offer(ctx, p.A.Scope, offered); err != nil {
+	if err := offer(t, pool, ctx, p.A.Scope, offered); err != nil {
 		t.Fatalf("Offer: %v", err)
 	}
 	first := store.Accesses()[before:]
-	if want := []outbound.Access{read, {Operation: outbound.OperationTransact, Writes: 2}}; !reflect.DeepEqual(first, want) {
-		t.Errorf("the first offer made %+v, want the pointer read and one transaction of pointer and candidate", first)
+	if want := []outbound.Access{read, {Operation: outbound.OperationTransact, Writes: 3}}; !reflect.DeepEqual(first, want) {
+		t.Errorf("the first offer made %+v, want the pointer read and one transaction of claim, pointer and candidate", first)
 	}
 
 	before = len(store.Accesses())
-	if err := pool.Offer(ctx, p.A.Scope, offered); err != nil {
-		t.Fatalf("the redelivered Offer: %v", err)
+	if err := offer(t, pool, ctx, p.A.Scope, offered); !errors.Is(err, application.ErrAlreadyConsumed) {
+		t.Fatalf("the redelivered Offer = %v, want ErrAlreadyConsumed", err)
 	}
 	if second := store.Accesses()[before:]; !reflect.DeepEqual(second, []outbound.Access{read}) {
-		t.Errorf("the redelivered offer made %+v, want exactly the pointer read", second)
+		t.Errorf("the redelivered offer made %+v, want exactly the pointer read and no write", second)
+	}
+
+	before = len(store.Accesses())
+	if err := pool.Offer(ctx, p.A.Scope, mustClaim(t, "evt_another_message"), offered); err != nil {
+		t.Fatalf("the same revision under another message: %v", err)
+	}
+	if third := store.Accesses()[before:]; !reflect.DeepEqual(third, []outbound.Access{read, {Operation: outbound.OperationTransact, Writes: 2}}) {
+		t.Errorf("the same revision under another message made %+v, want the pointer read and a claim with a condition check", third)
 	}
 
 	revisions, items := held(t, store, p.A.Scope, 1)
@@ -106,22 +117,34 @@ func TestOfferingTheSameArticleTwiceIsOneCandidateFoundByItsPointer(t *testing.T
 // article.
 func TestAnOlderRevisionOfferedAfterANewerOneDoesNotRegressThePointer(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	store.StartAccessLog()
 	ctx := context.Background()
 	pool := store.Candidates()
 
-	if err := pool.Offer(ctx, p.A.Scope, candidateRev(t, 1, 2, "Two.", at.Add(time.Hour))); err != nil {
+	if err := offer(t, pool, ctx, p.A.Scope, candidateRev(t, 1, 2, "Two.", at.Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	before := len(store.Accesses())
-	if err := pool.Offer(ctx, p.A.Scope, candidateRev(t, 1, 1, "One.", at)); err != nil {
+	older := candidateRev(t, 1, 1, "One.", at)
+	if err := offer(t, pool, ctx, p.A.Scope, older); err != nil {
 		t.Fatalf("an out-of-order delivery was refused: %v", err)
 	}
-	for _, access := range store.Accesses()[before:] {
-		if access.Operation != outbound.OperationGetItem {
-			t.Errorf("an older revision caused %+v", access)
-		}
+	// The older revision writes its claim, recording that it moved nothing,
+	// under a condition check on the pointer; it writes no candidate.
+	if got := store.Accesses()[before:]; len(got) != 2 || got[0].Operation != outbound.OperationGetItem ||
+		got[1].Operation != outbound.OperationTransact || got[1].Writes != 2 {
+		t.Errorf("an older revision caused %+v", got)
+	}
+	claimPK, err := outbound.InboxPartitionKey(p.A.Scope, claimFor(t, older))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims := store.ItemsUnder(claimPK.String()); len(claims) != 1 || claims[0].Kind != "claim" {
+		t.Errorf("the superseded delivery left %+v, want its claim", claims)
+	}
+	if err := offer(t, pool, ctx, p.A.Scope, older); !errors.Is(err, application.ErrAlreadyConsumed) {
+		t.Errorf("a redelivery of the superseded message = %v, want ErrAlreadyConsumed", err)
 	}
 	revisions, items := held(t, store, p.A.Scope, 1)
 	if !reflect.DeepEqual(revisions, []uint64{2}) || len(items) != 2 || items[0].SK != "CANDIDATE#00000000000000000002" {
@@ -129,11 +152,11 @@ func TestAnOlderRevisionOfferedAfterANewerOneDoesNotRegressThePointer(t *testing
 	}
 
 	before = len(store.Accesses())
-	if err := pool.Offer(ctx, p.A.Scope, candidateRev(t, 1, 3, "Three.", at.Add(2*time.Hour))); err != nil {
+	if err := offer(t, pool, ctx, p.A.Scope, candidateRev(t, 1, 3, "Three.", at.Add(2*time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.Accesses()[before:]; len(got) != 2 || got[1].Operation != outbound.OperationTransact || got[1].Writes != 3 {
-		t.Errorf("a newer revision made %+v, want the pointer read and one transaction of pointer, delete and candidate", got)
+	if got := store.Accesses()[before:]; len(got) != 2 || got[1].Operation != outbound.OperationTransact || got[1].Writes != 4 {
+		t.Errorf("a newer revision made %+v, want the pointer read and one transaction of claim, pointer, delete and candidate", got)
 	}
 	revisions, items = held(t, store, p.A.Scope, 1)
 	if !reflect.DeepEqual(revisions, []uint64{3}) || len(items) != 2 || items[0].SK != "CANDIDATE#00000000000000000003" {
@@ -145,13 +168,13 @@ func TestAnOlderRevisionOfferedAfterANewerOneDoesNotRegressThePointer(t *testing
 // article, across every bucket of the listing, and a limit takes the oldest.
 func TestThePoolIsReadOldestFirstThroughItsListing(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	store.StartAccessLog()
 	ctx := context.Background()
 	pool := store.Candidates()
 	learned := []time.Duration{3 * time.Hour, 0, 500 * time.Millisecond, time.Hour}
 	for i, offset := range learned {
-		if err := pool.Offer(ctx, p.A.Scope, candidateRev(t, i+1, 1, "Body.", at.Add(offset))); err != nil {
+		if err := offer(t, pool, ctx, p.A.Scope, candidateRev(t, i+1, 1, "Body.", at.Add(offset))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -174,16 +197,16 @@ func TestThePoolIsReadOldestFirstThroughItsListing(t *testing.T) {
 // never compared with A's newer one, and neither tenant lists the other's.
 func TestTenantIsolationTheSameArticleIsOneCandidatePerTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	store.StartAccessLog()
 	ctx := context.Background()
 	pool := store.Candidates()
 
-	if err := pool.Offer(ctx, p.A.Scope, candidateRev(t, 1, 2, "Two.", at)); err != nil {
+	if err := offer(t, pool, ctx, p.A.Scope, candidateRev(t, 1, 2, "Two.", at)); err != nil {
 		t.Fatal(err)
 	}
 	before := len(store.Accesses())
-	if err := pool.Offer(ctx, p.B.Scope, candidateRev(t, 1, 1, "One.", at)); err != nil {
+	if err := offer(t, pool, ctx, p.B.Scope, candidateRev(t, 1, 1, "One.", at)); err != nil {
 		t.Fatal(err)
 	}
 	if got := store.Accesses()[before:]; len(got) != 2 || got[1].Operation != outbound.OperationTransact {
@@ -201,7 +224,7 @@ func TestTenantIsolationTheSameArticleIsOneCandidatePerTenant(t *testing.T) {
 	// The platform scope, and no scope, can neither offer nor read.
 	all := len(store.ItemsUnder(""))
 	for name, scope := range map[string]sk.DataScope{"platform": p.Platform.Scope, "unset": {}} {
-		if err := pool.Offer(ctx, scope, candidateRev(t, 1, 3, "Three.", at)); !errors.Is(err, outbound.ErrUnscoped) {
+		if err := offer(t, pool, ctx, scope, candidateRev(t, 1, 3, "Three.", at)); !errors.Is(err, outbound.ErrUnscoped) {
 			t.Errorf("the %s scope offered a candidate: %v", name, err)
 		}
 		if _, err := pool.Candidates(ctx, scope, 0); !errors.Is(err, outbound.ErrUnscoped) {
@@ -217,8 +240,8 @@ func TestTenantIsolationTheSameArticleIsOneCandidatePerTenant(t *testing.T) {
 // root holds for a process's lifetime accumulates nothing.
 func TestTheAccessLogIsOffUntilStarted(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
-	if err := store.Candidates().Offer(context.Background(), p.A.Scope, candidateRev(t, 1, 1, "One.", at)); err != nil {
+	store := newStore(t)
+	if err := offer(t, store.Candidates(), context.Background(), p.A.Scope, candidateRev(t, 1, 1, "One.", at)); err != nil {
 		t.Fatal(err)
 	}
 	if got := store.Accesses(); len(got) != 0 {

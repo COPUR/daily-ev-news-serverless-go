@@ -40,7 +40,14 @@ import (
 //
 //	INVPK = TENANT#<t>#INVENTORY#<bucket>   INVSK = <TYPE>#<id>#<PK>#<SK>
 //
-// The outbox keeps its legacy shape until slice DKP-14 (outbox.go).
+// Outbox rows are children of the aggregate partition they announce, and
+// inbox claims are partitions of their own (slice DKP-14):
+//
+//	outbox row   PK = <the run, cluster or proposal partition>   SK = OUTBOX#V#<020d version>#<03d ordinal>
+//	inbox claim  PK = TENANT#<t>#INBOX#DEDUP_PROJECTOR#FACT#<messageId>   SK = META
+//
+// The worker-only pending outbox index that routes a relay to the rows that
+// carry a message is described in outbox.go.
 //
 // The reservation is what makes "an article is in at most one cluster" a
 // storage fact rather than a hope. It is a uniqueness item: its partition is

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -36,9 +37,13 @@ func partitionBuilders(t *testing.T) map[string]func(sk.DataScope) (string, erro
 		"proposal": func(s sk.DataScope) (string, error) { return str(outbound.ProposalKey(s, clusterId)) },
 		"member":   func(s sk.DataScope) (string, error) { return str(outbound.MemberKey(s, articleId)) },
 		"article":  func(s sk.DataScope) (string, error) { return str(outbound.ArticleKey(s, articleId)) },
-		"outbox":   func(s sk.DataScope) (string, error) { return outbound.OutboxPartitionKey(s) },
+		"inbox": func(s sk.DataScope) (string, error) {
+			return str(outbound.InboxPartitionKey(s, mustClaim(t, someEvent)))
+		},
 	}
 }
+
+const someEvent = "evt_2m9q4x7k3b8vn5htgpr61z"
 
 // Every partition is the aggregate's own, in the ADR-0003 clause 2 grammar,
 // and leads with the tenant. The shapes are pinned here so a change to one is
@@ -52,8 +57,9 @@ func TestEveryPartitionIsTheAggregatesOwnAndLeadsWithTheTenant(t *testing.T) {
 		"proposal": tenant + "#PROPOSAL#" + someCluster,
 		"member":   tenant + "#MEMBER#" + article(t, 1),
 		"article":  tenant + "#ARTICLE#" + article(t, 1),
-		// Unchanged until DKP-14 moves the outbox into the aggregate partition.
-		"outbox": tenant + "#DEDUP#OUTBOX",
+		// An inbox claim is a partition of its own (ADR-0004 clause 6); outbox
+		// rows are children of the run, cluster and proposal partitions above.
+		"inbox": tenant + "#INBOX#DEDUP_PROJECTOR#FACT#" + someEvent,
 	}
 	seen := map[string]string{}
 	for name, build := range partitionBuilders(t) {
@@ -106,7 +112,7 @@ func TestTenantIsolationEveryKeyBuilderRefusesThePlatformScope(t *testing.T) {
 			if !errors.Is(err, outbound.ErrUnscoped) {
 				t.Errorf("the %s scope refused a %s key with an untyped error: %v", scopeName, name, err)
 			}
-			if name != "outbox" && scopeName == "platform" && !errors.Is(err, keygrammar.ErrScopeWrong) {
+			if scopeName == "platform" && !errors.Is(err, keygrammar.ErrScopeWrong) {
 				t.Errorf("the platform scope refusal of a %s key does not come from the key grammar: %v", name, err)
 			}
 		}
@@ -146,7 +152,12 @@ func TestAKeyNeedsTheIdentityItNames(t *testing.T) {
 			_, err := outbound.ProposalIndexSortKey(domain.ClusterId{})
 			return err
 		},
-		"outbox with no event": func() error { _, err := outbound.OutboxSortKey(1, ""); return err },
+		"outbox at version 0": func() error { _, err := outbound.OutboxSortKey(0, 0); return err },
+		"outbox ordinal 1000": func() error { _, err := outbound.OutboxSortKey(1, 1000); return err },
+		"inbox with no claim": func() error {
+			_, err := outbound.InboxPartitionKey(scope, application.InboxClaim{})
+			return err
+		},
 	} {
 		if err := build(); err == nil {
 			t.Errorf("a %s was accepted", name)
@@ -155,12 +166,11 @@ func TestAKeyNeedsTheIdentityItNames(t *testing.T) {
 		}
 	}
 
-	// The legacy outbox sequence is zero-padded so lexical order is
-	// chronological order.
-	ninth, _ := outbound.OutboxSortKey(9, "e")
-	tenth, _ := outbound.OutboxSortKey(10, "e")
-	if !(ninth < tenth) {
-		t.Errorf("the outbox does not order chronologically: %q then %q", ninth, tenth)
+	// The outbox version is zero-padded so lexical order is version order.
+	ninth, _ := outbound.OutboxSortKey(9, 0)
+	tenth, _ := outbound.OutboxSortKey(10, 0)
+	if !(ninth.String() < tenth.String()) || tenth.String() != "OUTBOX#V#00000000000000000010#000" {
+		t.Errorf("the outbox does not order by version: %q then %q", ninth, tenth)
 	}
 }
 

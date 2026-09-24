@@ -216,7 +216,7 @@ func (m memRuns) Load(_ context.Context, scope sk.DataScope, id domain.RunId) (*
 	return &cp, nil
 }
 
-func (m memRuns) Create(_ context.Context, scope sk.DataScope, run *domain.DedupRun, _ []domain.Event) error {
+func (m memRuns) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.DedupRun, _ []domain.Event) error {
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
 	key := scopedKey(scope, run.Id().String())
@@ -228,7 +228,7 @@ func (m memRuns) Create(_ context.Context, scope sk.DataScope, run *domain.Dedup
 	return nil
 }
 
-func (m memRuns) Save(_ context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64, _ []domain.Event) error {
+func (m memRuns) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.DedupRun, expected uint64, _ []domain.Event) error {
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
 	key := scopedKey(scope, run.Id().String())
@@ -246,7 +246,7 @@ func (m memRuns) Save(_ context.Context, scope sk.DataScope, run *domain.DedupRu
 
 // SaveCompleted commits the completion and the clusters together, or neither:
 // an injected failure stores nothing, as the outbound adapter's refusal does.
-func (m memRuns) SaveCompleted(_ context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64,
+func (m memRuns) SaveCompleted(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.DedupRun, expected uint64,
 	clusters []domain.DuplicateCluster, _ []domain.Event) error {
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
@@ -312,7 +312,7 @@ func (m memProposals) Load(_ context.Context, scope sk.DataScope, id domain.Clus
 	return &cp, nil
 }
 
-func (m memProposals) Create(_ context.Context, scope sk.DataScope, p *domain.MergeProposal, _ []domain.Event) error {
+func (m memProposals) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, p *domain.MergeProposal, _ []domain.Event) error {
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
 	key := scopedKey(scope, p.Id().String())
@@ -324,7 +324,7 @@ func (m memProposals) Create(_ context.Context, scope sk.DataScope, p *domain.Me
 	return nil
 }
 
-func (m memProposals) Save(_ context.Context, scope sk.DataScope, p *domain.MergeProposal, _ []domain.Event) error {
+func (m memProposals) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, p *domain.MergeProposal, _ []domain.Event) error {
 	m.s.mu.Lock()
 	defer m.s.mu.Unlock()
 	key := scopedKey(scope, p.Id().String())

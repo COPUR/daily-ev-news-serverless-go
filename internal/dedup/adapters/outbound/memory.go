@@ -102,36 +102,62 @@ func atVersion(expected uint64) func(item, bool) error {
 	}
 }
 
-func (r Runs) Create(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, events []domain.Event) error {
+// runWrite is what a commit of run writes of it: the versions after expected
+// up to the one it now holds.
+func runWrite(run *domain.DedupRun, expected uint64) aggregateWrite {
+	return aggregateWrite{typ: domain.AggregateRun, id: run.Id().String(), after: expected, upTo: run.Version()}
+}
+
+// Create stores a new pass and its outbox rows in one transaction, only if
+// neither the pass nor any of its rows exists yet.
+func (r Runs) Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, events []domain.Event) error {
 	it, err := runItem(scope, run)
+	if err != nil {
+		return err
+	}
+	outbox, err := r.store.stageOutbox(scope, fences, []aggregateWrite{runWrite(run, 0)}, events)
 	if err != nil {
 		return err
 	}
 	r.store.mu.Lock()
 	defer r.store.mu.Unlock()
-	outbox, err := r.store.stageOutbox(scope, events)
-	if err != nil {
-		return err
-	}
 	return r.store.transact(scope, append([]write{put(it, mustNotExist("dedup run"))}, outbox...))
 }
 
-func (r Runs) Save(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64, events []domain.Event) error {
+// Save stores a changed pass and its outbox rows in one transaction, only if
+// the stored pass is still at expected and none of the rows exists yet. The
+// version is checked before the rows are rendered, so a stale caller hears a
+// version conflict rather than a complaint about its events.
+func (r Runs) Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, expected uint64, events []domain.Event) error {
 	it, err := runItem(scope, run)
 	if err != nil {
 		return err
 	}
 	r.store.mu.Lock()
 	defer r.store.mu.Unlock()
-	outbox, err := r.store.stageOutbox(scope, events)
+	stored := put(it, atVersion(expected))
+	if err := r.store.precheck(stored); err != nil {
+		return err
+	}
+	outbox, err := r.store.stageOutbox(scope, fences, []aggregateWrite{runWrite(run, expected)}, events)
 	if err != nil {
 		return err
 	}
-	return r.store.transact(scope, append([]write{put(it, atVersion(expected))}, outbox...))
+	return r.store.transact(scope, append([]write{stored}, outbox...))
 }
 
 // SaveCompleted commits a pass's end as one write: the run's completion, every
-// cluster it decided, each member's reservation, and the facts.
+// cluster it decided, each member's reservation, and the facts, each in the
+// partition of the aggregate it announces: a ClusterFormed row in its
+// cluster's partition, the RunCompleted row in the run's.
+//
+// Its action count is 1 (the run) + C (clusters) + M (member reservations) +
+// C + 1 (outbox rows), with M at most domain.MaxCandidatesPerRun and C at
+// most half of it: 1,002 actions for a pass of 500 candidates in 250 pairs.
+// That exceeds the ADR-0003 clause 7 budget of 50 actions and the service
+// limit of 100 alike, as the legacy outbox did before DKP-14; co-locating
+// the rows neither adds nor removes an action. The budget question is open
+// and is not answered here.
 //
 // Everything is validated and staged before anything is applied, and the
 // store applies it as one transaction, which is what a single conditional
@@ -146,7 +172,7 @@ func (r Runs) Save(ctx context.Context, scope sk.DataScope, run *domain.DedupRun
 // conditional write would refuse it. A reservation held under the same cluster
 // id is that cluster's own and is not a conflict; because cluster ids derive
 // from the run, no other pass can present that id.
-func (r Runs) SaveCompleted(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, expected uint64,
+func (r Runs) SaveCompleted(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, expected uint64,
 	clusters []domain.DuplicateCluster, events []domain.Event) error {
 	it, err := runItem(scope, run)
 	if err != nil {
@@ -163,15 +189,25 @@ func (r Runs) SaveCompleted(ctx context.Context, scope sk.DataScope, run *domain
 		return err
 	}
 
+	owners := make([]aggregateWrite, 0, len(clusters)+1)
+	owners = append(owners, runWrite(run, expected))
+	for _, c := range clusters {
+		owners = append(owners, aggregateWrite{typ: domain.AggregateCluster, id: c.Id().String(), after: 0, upTo: 1})
+	}
+
 	r.store.mu.Lock()
 	defer r.store.mu.Unlock()
-	outbox, err := r.store.stageOutbox(scope, events)
+	// The run's condition is first, so a stale or missing pass is reported as
+	// that rather than as whatever else the commit would also have hit.
+	stored := put(it, atVersion(expected))
+	if err := r.store.precheck(stored); err != nil {
+		return err
+	}
+	outbox, err := r.store.stageOutbox(scope, fences, owners, events)
 	if err != nil {
 		return err
 	}
-	// The run's condition is first, so a stale or missing pass is reported as
-	// that rather than as whatever else the commit would also have hit.
-	writes := append([]write{put(it, atVersion(expected))}, staged...)
+	writes := append([]write{stored}, staged...)
 	return r.store.transact(scope, append(writes, outbox...))
 }
 
@@ -372,17 +408,23 @@ func proposalItem(scope sk.DataScope, proposal *domain.MergeProposal) (item, err
 	return it, nil
 }
 
-func (p Proposals) Create(ctx context.Context, scope sk.DataScope, proposal *domain.MergeProposal, events []domain.Event) error {
+// A proposal is written twice in its life: asked at version 1 and answered at
+// version 2 (domain.NewMergeProposed, domain.NewMergeAnswered).
+func proposalWrite(proposal *domain.MergeProposal, after uint64) aggregateWrite {
+	return aggregateWrite{typ: domain.AggregateProposal, id: proposal.Id().String(), after: after, upTo: after + 1}
+}
+
+func (p Proposals) Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, proposal *domain.MergeProposal, events []domain.Event) error {
 	it, err := proposalItem(scope, proposal)
+	if err != nil {
+		return err
+	}
+	outbox, err := p.store.stageOutbox(scope, fences, []aggregateWrite{proposalWrite(proposal, 0)}, events)
 	if err != nil {
 		return err
 	}
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	outbox, err := p.store.stageOutbox(scope, events)
-	if err != nil {
-		return err
-	}
 	return p.store.transact(scope, append([]write{put(it, mustNotExist("proposal"))}, outbox...))
 }
 
@@ -401,18 +443,22 @@ func stillOpen(existing item, found bool) error {
 // Save records an answer. A proposal that has already been answered in storage
 // is refused, so two editors answering at once produce a conflict rather than a
 // silent overwrite of the first answer.
-func (p Proposals) Save(ctx context.Context, scope sk.DataScope, proposal *domain.MergeProposal, events []domain.Event) error {
+func (p Proposals) Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, proposal *domain.MergeProposal, events []domain.Event) error {
 	it, err := proposalItem(scope, proposal)
 	if err != nil {
 		return err
 	}
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	outbox, err := p.store.stageOutbox(scope, events)
+	stored := put(it, stillOpen)
+	if err := p.store.precheck(stored); err != nil {
+		return err
+	}
+	outbox, err := p.store.stageOutbox(scope, fences, []aggregateWrite{proposalWrite(proposal, 1)}, events)
 	if err != nil {
 		return err
 	}
-	return p.store.transact(scope, append([]write{put(it, stillOpen)}, outbox...))
+	return p.store.transact(scope, append([]write{stored}, outbox...))
 }
 
 // List reads the proposals listing of the listing index. The cursor is the

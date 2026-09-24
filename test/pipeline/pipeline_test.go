@@ -115,7 +115,10 @@ func wire(t *testing.T) *platform {
 		t.Fatalf("normalizer: %v", err)
 	}
 
-	dedStore := dedout.NewStore()
+	dedStore, err := dedout.NewStore(cell)
+	if err != nil {
+		t.Fatalf("dedup store: %v", err)
+	}
 	texts := &articleTexts{service: content}
 	dedup, err := dedapp.NewService(dedStore.Runs(), dedStore.Clusters(), dedStore.Proposals(), dedStore.Candidates(), clock, ids)
 	if err != nil {
@@ -561,7 +564,9 @@ func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture t
 // index, take only this tenant's entries, reload each row under the tenant
 // its entry names, deliver the message the commit rendered, then mark the row
 // dispatched. Normalization facts go to Duplicate resolution, twice each on
-// purpose; a fact nobody here subscribes to is dispatched to nobody, as a bus
+// purpose: the first delivery is applied and claimed by its eventId, the
+// second is reported as already consumed and applies nothing. A fact nobody
+// here subscribes to is dispatched to nobody, as a bus
 // with no matching rule would. It checks how many normalization facts it
 // delivered.
 func (p *platform) relayContent(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) {
@@ -595,10 +600,11 @@ func (p *platform) relayContent(t *testing.T, ctx context.Context, fixture tenan
 					if err != nil {
 						t.Fatal(err)
 					}
-					for delivery := 0; delivery < 2; delivery++ {
-						if err := p.projector.Handle(ctx, fixture.Context, msg.Envelope, payload); err != nil {
-							t.Fatalf("projecting %s (delivery %d): %v", payload.ArticleId, delivery+1, err)
-						}
+					if err := p.projector.Handle(ctx, fixture.Context, msg.Envelope, payload); err != nil {
+						t.Fatalf("projecting %s: %v", payload.ArticleId, err)
+					}
+					if err := p.projector.Handle(ctx, fixture.Context, msg.Envelope, payload); !errors.Is(err, dedapp.ErrAlreadyConsumed) {
+						t.Fatalf("the redelivery of %s = %v, want ErrAlreadyConsumed", payload.ArticleId, err)
 					}
 					delivered++
 				}

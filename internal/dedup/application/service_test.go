@@ -152,13 +152,13 @@ type stubRuns struct{ createErr error }
 func (s stubRuns) Load(context.Context, sk.DataScope, domain.RunId) (*domain.DedupRun, error) {
 	return nil, application.ErrNotFound
 }
-func (s stubRuns) Create(context.Context, sk.DataScope, *domain.DedupRun, []domain.Event) error {
+func (s stubRuns) Create(context.Context, sk.DataScope, sk.Epochs, *domain.DedupRun, []domain.Event) error {
 	return s.createErr
 }
-func (s stubRuns) Save(context.Context, sk.DataScope, *domain.DedupRun, uint64, []domain.Event) error {
+func (s stubRuns) Save(context.Context, sk.DataScope, sk.Epochs, *domain.DedupRun, uint64, []domain.Event) error {
 	return nil
 }
-func (s stubRuns) SaveCompleted(context.Context, sk.DataScope, *domain.DedupRun, uint64, []domain.DuplicateCluster, []domain.Event) error {
+func (s stubRuns) SaveCompleted(context.Context, sk.DataScope, sk.Epochs, *domain.DedupRun, uint64, []domain.DuplicateCluster, []domain.Event) error {
 	return nil
 }
 
@@ -186,10 +186,10 @@ type stubProposals struct{}
 func (stubProposals) Load(context.Context, sk.DataScope, domain.ClusterId) (*domain.MergeProposal, error) {
 	return nil, application.ErrNotFound
 }
-func (stubProposals) Create(context.Context, sk.DataScope, *domain.MergeProposal, []domain.Event) error {
+func (stubProposals) Create(context.Context, sk.DataScope, sk.Epochs, *domain.MergeProposal, []domain.Event) error {
 	return nil
 }
-func (stubProposals) Save(context.Context, sk.DataScope, *domain.MergeProposal, []domain.Event) error {
+func (stubProposals) Save(context.Context, sk.DataScope, sk.Epochs, *domain.MergeProposal, []domain.Event) error {
 	return nil
 }
 func (stubProposals) List(context.Context, sk.DataScope, application.PageRequest) (application.ProposalPage, error) {

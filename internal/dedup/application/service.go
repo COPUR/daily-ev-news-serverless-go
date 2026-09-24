@@ -120,7 +120,10 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 	if err != nil {
 		return RunResult{}, s.translate(err, "the pass was not admitted")
 	}
-	if err := s.runs.Create(ctx, scope, run, events); err != nil {
+	// The fences the command was admitted under are the commit's: every fact
+	// this pass records names them, whoever relays it later.
+	fences := tctx.Epochs()
+	if err := s.runs.Create(ctx, scope, fences, run, events); err != nil {
 		return RunResult{}, s.translate(err, "the pass could not be recorded")
 	}
 
@@ -130,13 +133,13 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 	}
 	loaded, err := s.candidates.Candidates(ctx, scope, limit)
 	if err != nil {
-		return s.abandon(ctx, scope, run, "the candidate source was unreadable", now)
+		return s.abandon(ctx, scope, fences, run, "the candidate source was unreadable", now)
 	}
 	started, err := run.Start(uint32(len(loaded)), now)
 	if err != nil {
 		return RunResult{}, s.translate(err, "the pass could not begin")
 	}
-	if err := s.runs.Save(ctx, scope, run, run.Version()-1, started); err != nil {
+	if err := s.runs.Save(ctx, scope, fences, run, run.Version()-1, started); err != nil {
 		return RunResult{}, s.translate(err, "the pass could not be recorded")
 	}
 
@@ -144,7 +147,7 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 	// generator, so this pass can only ever name these clusters.
 	clusters, err := domain.Cluster(scope, loaded, threshold, domain.ClusterIdsFor(run.Id()), now)
 	if err != nil {
-		return s.abandon(ctx, scope, run, "the candidates could not be compared", now)
+		return s.abandon(ctx, scope, fences, run, "the candidates could not be compared", now)
 	}
 
 	completed, err := run.Complete(clusters, now)
@@ -153,8 +156,8 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 	}
 	// The clusters, the completion and its facts are one write. There is no
 	// point between them at which a crash leaves a decision nobody announced.
-	if err := s.runs.SaveCompleted(ctx, scope, run, run.Version()-1, clusters, completed); err != nil {
-		return s.settle(ctx, scope, run.Id(), err, now)
+	if err := s.runs.SaveCompleted(ctx, scope, fences, run, run.Version()-1, clusters, completed); err != nil {
+		return s.settle(ctx, scope, fences, run.Id(), err, now)
 	}
 	return resultOf(run), nil
 }
@@ -167,7 +170,7 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 // it as failed would be the lie. Otherwise the pass is closed as failed from
 // the version storage still holds, never from the completion computed in
 // memory, which is only true once stored.
-func (s *Service) settle(ctx context.Context, scope sk.DataScope, id domain.RunId, cause error, now time.Time) (RunResult, error) {
+func (s *Service) settle(ctx context.Context, scope sk.DataScope, fences sk.Epochs, id domain.RunId, cause error, now time.Time) (RunResult, error) {
 	stored, err := s.runs.Load(ctx, scope, id)
 	if err != nil {
 		return RunResult{}, s.translate(cause, "the decisions could not be stored")
@@ -175,18 +178,18 @@ func (s *Service) settle(ctx context.Context, scope sk.DataScope, id domain.RunI
 	if stored.State() == domain.StateCompleted {
 		return resultOf(stored), nil
 	}
-	return s.abandon(ctx, scope, stored, "the decisions could not be stored", now)
+	return s.abandon(ctx, scope, fences, stored, "the decisions could not be stored", now)
 }
 
 // abandon closes a pass that decided nothing, recording why. A pass that simply
 // stopped, leaving no terminal record, would look indistinguishable from one
 // still running.
-func (s *Service) abandon(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, reason string, now time.Time) (RunResult, error) {
+func (s *Service) abandon(ctx context.Context, scope sk.DataScope, fences sk.Epochs, run *domain.DedupRun, reason string, now time.Time) (RunResult, error) {
 	events, err := run.Fail(reason, now)
 	if err != nil {
 		return RunResult{}, s.translate(err, "the pass could not be closed")
 	}
-	if err := s.runs.Save(ctx, scope, run, run.Version()-1, events); err != nil {
+	if err := s.runs.Save(ctx, scope, fences, run, run.Version()-1, events); err != nil {
 		return RunResult{}, s.translate(err, "the failure could not be recorded")
 	}
 	return resultOf(run), newError(CodeRefused, "the pass stopped without deciding: %s", reason)
@@ -277,7 +280,7 @@ func (s *Service) ProposeMerge(ctx context.Context, tctx sk.TenantContext, cmd P
 		return ProposalSummary{}, s.translate(err, "the suggestion was refused")
 	}
 	events := []domain.Event{domain.NewMergeProposed(proposal, now)}
-	if err := s.proposals.Create(ctx, scope, proposal, events); err != nil {
+	if err := s.proposals.Create(ctx, scope, tctx.Epochs(), proposal, events); err != nil {
 		return ProposalSummary{}, s.translate(err, "the suggestion could not be recorded")
 	}
 	return summaryOf(proposal), nil
@@ -324,7 +327,7 @@ func (s *Service) AnswerProposal(ctx context.Context, tctx sk.TenantContext, cmd
 	}
 
 	events := []domain.Event{domain.NewMergeAnswered(proposal, now)}
-	if err := s.proposals.Save(ctx, scope, proposal, events); err != nil {
+	if err := s.proposals.Save(ctx, scope, tctx.Epochs(), proposal, events); err != nil {
 		return ProposalSummary{}, s.translate(err, "the answer could not be recorded")
 	}
 	return summaryOf(proposal), nil
