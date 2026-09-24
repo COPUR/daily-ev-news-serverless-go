@@ -59,8 +59,32 @@ func (k AuthPartitionKey) Scope() sk.DataScope { return k.key.Scope() }
 
 func (k AuthPartitionKey) base() PartitionKey { return k.key }
 
-// BaseKey is any base-table partition key this package renders. It is sealed:
-// only the three key types above implement it.
+// ErasurePartitionKey is a DATA-16 erasure-ledger key,
+// TENANT#<t>#ERASURE#<TYPE>#<id>: the tenant identifier's never-reuse
+// reservation and its append-only decisions and tombstone. FN-WRK-29 alone
+// writes it, and never updates or deletes an item under it. There is no
+// platform form.
+//
+// It is deliberately not a BaseKey. InventoryEntry accepts only a BaseKey,
+// so no clause 9 inventory pair can be rendered for a ledger item: the
+// inventory is what the restore, export and erasure workers enumerate, and
+// ADR-0013 clause 8 excludes the ledger from every tenant deletion role and
+// replays it from an independently retained copy rather than restoring it
+// with the tenant (ADR-0003 clauses 9 and 11.7).
+type ErasurePartitionKey struct{ key PartitionKey }
+
+// String is the rendered key.
+func (k ErasurePartitionKey) String() string { return k.key.value }
+
+// IsZero reports whether the key was never built.
+func (k ErasurePartitionKey) IsZero() bool { return k.key.IsZero() }
+
+// Scope is the scope the key was built for.
+func (k ErasurePartitionKey) Scope() sk.DataScope { return k.key.Scope() }
+
+// BaseKey is any base-table partition key a tenant inventory may name. It is
+// sealed: only PartitionKey, OrchPartitionKey and AuthPartitionKey implement
+// it. ErasurePartitionKey does not, on purpose (see above).
 type BaseKey interface {
 	String() string
 	base() PartitionKey
@@ -94,6 +118,18 @@ func TenantOrchPartition(scope sk.DataScope, typ AggregateType, id Identifier) (
 func TenantAuthPartition(scope sk.DataScope, typ AggregateType, id Identifier) (AuthPartitionKey, error) {
 	key, err := tenantKey(scope, authNamespace, typ, id)
 	return AuthPartitionKey{key: key}, err
+}
+
+// TenantErasurePartition renders TENANT#<tenantId>#ERASURE#<TYPE>#<id>, the
+// DATA-16 erasure-ledger namespace. It is its own function and returns its
+// own key type, separate from TenantOrchPartition and TenantAuthPartition, so
+// neither an orchestration nor an authority writer can obtain a ledger key,
+// and ERASURE is reserved, so no generic builder renders a prefix of it. It
+// refuses the platform scope and an unset scope: a ledger item always
+// belongs to one tenant identifier.
+func TenantErasurePartition(scope sk.DataScope, typ AggregateType, id Identifier) (ErasurePartitionKey, error) {
+	key, err := tenantKey(scope, erasureNamespace, typ, id)
+	return ErasurePartitionKey{key: key}, err
 }
 
 // PlatformOrchPartition renders PLATFORM#ORCH#<TYPE>#<aggregateId> for

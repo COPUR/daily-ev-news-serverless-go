@@ -2,6 +2,7 @@ package keygrammar_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,10 @@ func TestEveryFormRendersItsNamedShape(t *testing.T) {
 			k, err := kg.TenantAuthPartition(p.A.Scope, "BINDING", id)
 			return k.String(), err
 		}, a + "#AUTH#BINDING#" + tenanttest.SharedAggregateId},
+		{"tenant ERASURE ledger", func() (string, error) {
+			k, err := kg.TenantErasurePartition(p.A.Scope, "RESERVATION", p.A.Tenant)
+			return k.String(), err
+		}, a + "#ERASURE#RESERVATION#" + tenanttest.TenantARaw},
 		{"platform ORCH registry", func() (string, error) {
 			k, err := kg.PlatformOrchPartition(p.Platform.Scope, "TENANTS", bucket0(t))
 			return k.String(), err
@@ -235,7 +240,7 @@ func TestTenantIsolationOrchAndAuthNamespacesNeverMeet(t *testing.T) {
 			t.Fatal("a namespaced key lost its scope")
 		}
 		// The generic builders cannot reach either namespace.
-		for _, reserved := range []kg.AggregateType{"ORCH", "AUTH", "INBOX", "IDEMPOTENCY", "INVENTORY"} {
+		for _, reserved := range []kg.AggregateType{"ORCH", "AUTH", "ERASURE", "INBOX", "IDEMPOTENCY", "INVENTORY"} {
 			_, err := kg.TenantPartition(f.Scope, reserved, id)
 			wantCode(t, err, kg.ErrTokenReserved)
 			_, err = kg.TenantOrchPartition(f.Scope, reserved, id)
@@ -248,6 +253,87 @@ func TestTenantIsolationOrchAndAuthNamespacesNeverMeet(t *testing.T) {
 	}
 	_, err := kg.PlatformPartition(p.Platform.Scope, "ORCH", id)
 	wantCode(t, err, kg.ErrTokenReserved)
+}
+
+// DATA-16: the erasure ledger is a third namespace with its own builder and
+// key type. For Tenant A and Tenant B the same TYPE and identity render
+// distinct keys under each tenant's own ERASURE prefix, never under ORCH or
+// AUTH and never a prefix of either; no generic, ORCH or AUTH builder can
+// render ERASURE; the platform scope and the unset scope are refused; and a
+// ledger key is not a BaseKey, so no inventory entry can name it.
+func TestTenantIsolationErasureLedgerIsItsOwnNamespace(t *testing.T) {
+	p := tenanttest.Paired(t)
+	id := sharedId(t)
+	rendered := map[string]string{}
+	for _, f := range []tenanttest.Fixture{p.A, p.B} {
+		tenant := "TENANT#" + f.Tenant.String()
+		for _, typ := range []kg.AggregateType{"RESERVATION", "TOMBSTONE"} {
+			ledger, err := kg.TenantErasurePartition(f.Scope, typ, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ledger.String() != tenant+"#ERASURE#"+string(typ)+"#"+tenanttest.SharedAggregateId {
+				t.Fatalf("%s: ledger key %q", f.Name, ledger)
+			}
+			if other, seen := rendered[ledger.String()]; seen {
+				t.Fatalf("%s and %s rendered one ledger key %q", other, f.Name, ledger)
+			}
+			rendered[ledger.String()] = f.Name
+			if !ledger.Scope().Equal(f.Scope) || ledger.IsZero() {
+				t.Fatalf("%s: the ledger key lost its scope", f.Name)
+			}
+			orch, err := kg.TenantOrchPartition(f.Scope, typ, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth, err := kg.TenantAuthPartition(f.Scope, typ, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, k := range []string{orch.String(), auth.String()} {
+				if k == ledger.String() || strings.HasPrefix(k, tenant+"#ERASURE#") || strings.HasPrefix(ledger.String(), k) {
+					t.Fatalf("%s: %q and the ledger key %q meet", f.Name, k, ledger)
+				}
+			}
+			if strings.HasPrefix(ledger.String(), tenant+"#ORCH#") || strings.HasPrefix(ledger.String(), tenant+"#AUTH#") {
+				t.Fatalf("%s: the ledger key %q is under a DATA-11 namespace", f.Name, ledger)
+			}
+		}
+		_, err := kg.TenantPartition(f.Scope, "ERASURE", id)
+		wantCode(t, err, kg.ErrTokenReserved)
+		_, err = kg.TenantOrchPartition(f.Scope, "ERASURE", id)
+		wantCode(t, err, kg.ErrTokenReserved)
+		_, err = kg.TenantAuthPartition(f.Scope, "ERASURE", id)
+		wantCode(t, err, kg.ErrTokenReserved)
+		_, err = kg.TenantIndexPartition(f.Scope, "ERASURE", bucket0(t))
+		wantCode(t, err, kg.ErrTokenReserved)
+		for _, reserved := range []kg.AggregateType{"ORCH", "AUTH", "ERASURE", "INBOX", "IDEMPOTENCY", "INVENTORY"} {
+			_, err = kg.TenantErasurePartition(f.Scope, reserved, id)
+			wantCode(t, err, kg.ErrTokenReserved)
+		}
+	}
+	_, err := kg.TenantErasurePartition(p.Platform.Scope, "RESERVATION", id)
+	wantCode(t, err, kg.ErrScopeWrong)
+	_, err = kg.TenantErasurePartition(sk.DataScope{}, "RESERVATION", id)
+	wantCode(t, err, kg.ErrScopeMissing)
+	_, err = kg.PlatformPartition(p.Platform.Scope, "ERASURE", id)
+	wantCode(t, err, kg.ErrTokenReserved)
+	_, err = kg.PlatformOrchPartition(p.Platform.Scope, "ERASURE", id)
+	wantCode(t, err, kg.ErrTokenReserved)
+	_, err = kg.PlatformIndexPartition(p.Platform.Scope, "ERASURE", bucket0(t))
+	wantCode(t, err, kg.ErrTokenReserved)
+	_, err = kg.TenantErasurePartition(p.A.Scope, "RESERVATION", stringer("a#b"))
+	wantCode(t, err, kg.ErrIdentifierInvalid)
+
+	baseKey := reflect.TypeOf((*kg.BaseKey)(nil)).Elem()
+	if reflect.TypeOf(kg.ErasurePartitionKey{}).Implements(baseKey) {
+		t.Fatal("a ledger key is a BaseKey, so an inventory entry could name a ledger item")
+	}
+	for _, k := range []any{kg.PartitionKey{}, kg.OrchPartitionKey{}, kg.AuthPartitionKey{}} {
+		if !reflect.TypeOf(k).Implements(baseKey) {
+			t.Fatalf("%T is no longer a BaseKey", k)
+		}
+	}
 }
 
 func TestTenantIsolationInboxAndIdempotencyKeysAreTenantQualified(t *testing.T) {
@@ -741,13 +827,15 @@ func TestZeroKeysClaimNoScope(t *testing.T) {
 		"partition": kg.PartitionKey{}.Scope(),
 		"orch":      kg.OrchPartitionKey{}.Scope(),
 		"auth":      kg.AuthPartitionKey{}.Scope(),
+		"erasure":   kg.ErasurePartitionKey{}.Scope(),
 		"index":     kg.IndexKey{}.Scope(),
 	} {
 		if scope.Validate() == nil {
 			t.Errorf("the zero %s key reports a usable scope", name)
 		}
 	}
-	if !(kg.PartitionKey{}).IsZero() || !(kg.OrchPartitionKey{}).IsZero() || !(kg.AuthPartitionKey{}).IsZero() {
+	if !(kg.PartitionKey{}).IsZero() || !(kg.OrchPartitionKey{}).IsZero() || !(kg.AuthPartitionKey{}).IsZero() ||
+		!(kg.ErasurePartitionKey{}).IsZero() {
 		t.Fatal("a zero key does not report IsZero")
 	}
 }
