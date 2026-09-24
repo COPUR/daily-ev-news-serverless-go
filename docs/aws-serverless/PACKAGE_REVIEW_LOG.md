@@ -2705,3 +2705,56 @@ section 5 item 5).
 
 `gofmt`, `go vet ./...`, `go test -race ./...` and `go run ./tools/archcheck .`
 are clean. `make verify` passes, and the manifest was regenerated **last**.
+
+## 2026-09-24 — DKP-02..09: every context re-keyed to the aggregate partition
+
+The data key design plan's phases 2 and 3 are implemented on the owner's
+choice of option A (the ADR-0003 clause 2 amendment and clause 11 drafted in
+pull request #42). Every context now renders its base keys through
+`internal/platform/keygrammar`; the `key-literal` exemption list names only
+each context's legacy outbox file, which phase 4 removes. All of it is
+Proposed code under ADR-0021, backed by in-memory adapters.
+
+| Slice | Backlog | Context | Result |
+| --- | --- | --- | --- |
+| DKP-02 | DKB-03, DKB-06 | Content | `TENANT#<t>#ARTICLE#<id>` with `META` and `REV#<020d>` children, bodies inline; state index `TENANT#<t>#STATE#<s>#<day>#000` with a fixed-width `KeyTime` sort key and a summary-only projection. Model provenance bounded at 64/128/64 bytes before the size fixture; the largest revision item at a 200,000-byte body is 201,427 attribute bytes |
+| DKP-03 | DKB-04 | Newsletter | `TENANT#<t>#NEWSLETTER#<id>` with `META` and `VER#<020d>` children; bodies `TENANT#<t>#BODY#<hash>`; one version's item list bounded at 64 KiB. At 200 versions × 50 items the largest version item is 4,667 bytes |
+| DKP-04 | DKB-05 | Tenant Management | `TenantPartitionKey` removed; AUTH and ORCH keys have separate types and store paths, and the ORCH path provably holds no AUTH path; account listing reads `PLATFORM#ORCH#TENANTS#000` through the existing bootstrap transition |
+| DKP-05 | DKB-01, DKB-08, DKB-11 | Acquisition | Receipts are `RECEIPT#<020d>` children of their run; platform source definitions moved to their own reference store (`PLATFORM#SOURCE#<id>`, DATA-13) |
+| DKP-06 | DKB-01, DKB-08, DKB-10 | Duplicate resolution | An `ARTICLE#<id>` pointer makes a repeated offer one exact read; candidate order is byte-identical to before |
+| DKP-07 | DKB-01, DKB-08, DKB-13 | Workflow Operations | `TENANT#<t>#IDEMPOTENCY#START_RUN#<key>` with a request fingerprint; a reused key with another body is `409 idempotency_conflict` instead of a 500 |
+| DKP-08 | DKB-01, DKB-08 | Product Catalog | Chunks, products and activations are child items; source-digest uniqueness is its own conditional item |
+| DKP-09 | DKB-08 | Content, Newsletter, Tenant Management | The inventory attribute on every tenant-owned base item; Tenant Management's inventory reader is unreachable from the ORCH path |
+
+Every slice carries Tenant A, Tenant B and platform-scope positive and
+negative fixtures, and its goldens were regenerated and reviewed. The same
+work fixed `TestDoTimesOut`, which failed about one run in ten: the client's
+transport timers and its context deadline are the same policy timeout, and a
+timer that fired first dropped the deadline cause.
+
+### Open for the owner (no number was chosen here, P-04)
+
+- Byte bounds are missing for Acquisition `sourceItemId` and `objectClass`,
+  Workflow Operations `Reason` and `EndedBy`, Catalog chunk `Problem` and
+  rejection `Reason`, and Content's enrichment `Proposal` (DKP-10 must bound
+  it). Until they exist those items have no maximum-size fixture.
+- Newsletter `MaxActorBytes` and `MaxModelBytes` (256) were chosen by the
+  slice before its fixture ran; confirm or replace them.
+- No retention is recorded for idempotency claims; the TTL attribute is named
+  and unset. It belongs on the DATA-08 row (ADR-0003 clause 8).
+- Dedup `SaveCompleted` (up to about 500 reservations) and a Catalog chunk (up
+  to 1,000 products) exceed clause 7's 50-action transaction; decide before
+  WP-2.1.
+- Content's command reload and an Acquisition run's reload read their
+  history, against clause 11.1; closing Content's needs a domain change.
+- Tenant Management operator verbs still write AUTH directly where FN-API-09
+  expects an ORCH pending record and FN-WRK-29; whether the registry entry is
+  the bootstrap's one platform item is ADR-0013's call.
+- DKP-01's `key-literal` rule also refuses hand-built segments such as
+  `ARTICLE#`, which is wider than ADR-0003's text; record it there or narrow
+  the rule.
+
+### Verification performed
+
+`make verify` passes on the integrated branch and the manifest was
+regenerated **last**.
