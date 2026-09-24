@@ -6,28 +6,54 @@
 package outbound
 
 import (
-	"fmt"
+	"errors"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// The single-table layout. Both the base table and the state index are
-// tenant-leading: the tenant is part of the identity of the row, so a query that
-// forgets the scope cannot be written — it has nothing to build a key from.
+// The table layout (ADR-0003 clauses 2, 3 and 11; data key design slice
+// DKP-02). The partition is the article, never the tenant: one partition holds
+// one aggregate and its history, so one busy tenant is many partitions and an
+// article's history cannot grow inside one item.
 //
-//	base table   PK = TENANT#<tenantId>            SK = ARTICLE#<articleId>
-//	state index  PK = TENANT#<tenantId>#STATE#<s>  SK = UPDATED#<rfc3339>#ARTICLE#<articleId>
-//	outbox       PK = TENANT#<tenantId>#OUTBOX     SK = SEQ#<020d>#<eventName>
+//	article META  PK = TENANT#<t>#ARTICLE#<articleId>  SK = META
+//	revision      PK = TENANT#<t>#ARTICLE#<articleId>  SK = REV#<020d revision>
+//	state index   GSI1PK = TENANT#<t>#STATE#<state>#<YYYY-MM-DD>#<bucket>
+//	              GSI1SK = UPDATED#<key time>#ARTICLE#<articleId>
+//	outbox        legacy, see outboxkeys.go (DKP-10 replaces it)
 //
-// Keys are built by these functions from a scope plus a domain identity.
-// A caller never supplies a key, a prefix or a partition: a caller that can name
-// a key can name someone else's.
+// META carries the state, the expected version, approval, publication, origin
+// and a summary of the current revision, so a listing never reads a revision.
+// Each revision is its own item with its body inline (clause 11.2).
+//
+// The state index is written only by META. Its day is the UTC day of the
+// article's last change (updatedAt), the same instant its sort key renders at
+// fixed width, so an entry lives in exactly one day partition and byte order
+// within a day is time order (clause 11.4). The bucket is the first schema
+// version's fixed bucket (clause 11.6): one bucket, present in the key so that
+// a later count changes a constant, not a shape. The index projects the
+// summary attributes of StateIndexEntry only (INCLUDE, clause 11.3).
+//
+// Every key is rendered by internal/platform/keygrammar from a scope and typed
+// segments. A caller never supplies a key, a prefix or a partition: a caller
+// that can name a key can name someone else's.
 const (
-	articlePrefix = "ARTICLE#"
-	statePrefix   = "#STATE#"
-	outboxPrefix  = "#OUTBOX"
-	schemaVersion = 1
+	articleType   keygrammar.AggregateType = "ARTICLE"
+	revisionLabel keygrammar.Label         = "REV"
+	stateQuery    keygrammar.Query         = "STATE"
+	updatedLabel  keygrammar.Label         = "UPDATED"
+	articleLabel  keygrammar.Label         = "ARTICLE"
+
+	// articleSchemaVersion is the stored shape of META and REV items. It
+	// moved from 1 to 2 when articles were re-keyed from one tenant partition
+	// holding a revision list to an article partition with revision children.
+	articleSchemaVersion = 2
+
+	// stateIndexBuckets is the fixed bucket scheme of the state index.
+	stateIndexBuckets = keygrammar.BucketSchemeV1
 )
 
 // ErrUnscoped is returned by every key builder when it is handed a scope nobody
@@ -36,7 +62,10 @@ const (
 var ErrUnscoped = &KeyError{detail: "no usable data scope was supplied to a key builder"}
 
 // KeyError is a typed key-construction failure.
-type KeyError struct{ detail string }
+type KeyError struct {
+	detail string
+	cause  error
+}
 
 func (e *KeyError) Error() string { return "editorial_key_unscoped: " + e.detail }
 func (e *KeyError) Is(target error) bool {
@@ -44,71 +73,112 @@ func (e *KeyError) Is(target error) bool {
 	return ok
 }
 
-// scopeToken renders the scope's partition token, refusing anything unset.
-func scopeToken(scope sk.DataScope) (string, error) {
+// Unwrap exposes a key grammar cause, so errors.Is against a keygrammar
+// sentinel still holds.
+func (e *KeyError) Unwrap() error { return e.cause }
+
+// requireTenant refuses an unset scope with ErrUnscoped and the platform scope
+// with a KeyError, before any key is rendered.
+func requireTenant(scope sk.DataScope) error {
 	if err := scope.Validate(); err != nil {
-		return "", ErrUnscoped
+		return ErrUnscoped
 	}
 	if !scope.IsTenant() {
-		return "", &KeyError{detail: "editorial rows are tenant-owned; the platform scope has no editorial partition"}
+		return &KeyError{detail: "editorial rows are tenant-owned; the platform scope has no editorial partition"}
 	}
-	return scope.String(), nil // TENANT#<tenantId>
+	return nil
 }
 
-// ArticlePartitionKey is the base-table partition for a scope.
-func ArticlePartitionKey(scope sk.DataScope) (string, error) {
-	return scopeToken(scope)
+// keyFailure wraps a key grammar refusal in this adapter's error type. The
+// grammar never repeats its input, and neither does this.
+func keyFailure(what string, err error) error {
+	var ke *KeyError
+	if errors.As(err, &ke) {
+		return err
+	}
+	return &KeyError{detail: what, cause: err}
 }
 
-// ArticleSortKey is the base-table sort key for one article.
-func ArticleSortKey(id domain.ArticleId) (string, error) {
+// ArticlePartitionKey is the aggregate partition of one article in one scope:
+// TENANT#<t>#ARTICLE#<articleId>. The same article id in two tenants renders
+// two partitions.
+func ArticlePartitionKey(scope sk.DataScope, id domain.ArticleId) (keygrammar.PartitionKey, error) {
+	if err := requireTenant(scope); err != nil {
+		return keygrammar.PartitionKey{}, err
+	}
 	if id.IsZero() {
-		return "", &KeyError{detail: "an article sort key needs an article id"}
+		return keygrammar.PartitionKey{}, &KeyError{detail: "an article partition needs an article id"}
 	}
-	return articlePrefix + id.String(), nil
+	pk, err := keygrammar.TenantPartition(scope, articleType, id)
+	if err != nil {
+		return keygrammar.PartitionKey{}, keyFailure("an article partition could not be rendered", err)
+	}
+	return pk, nil
 }
 
-// StateIndexPartitionKey is the state index partition: still tenant-leading, so
-// the index cannot be scanned across tenants.
-func StateIndexPartitionKey(scope sk.DataScope, state domain.EditorialState) (string, error) {
-	token, err := scopeToken(scope)
+// MetaSortKey is SK=META, the article's state and current-revision summary.
+func MetaSortKey() keygrammar.SortKey { return keygrammar.Meta() }
+
+// RevisionSortKey is SK=REV#<020d>, one revision child. Twenty digits keep
+// text order equal to revision order.
+func RevisionSortKey(number domain.RevisionNumber) (keygrammar.SortKey, error) {
+	if number.IsZero() {
+		return keygrammar.SortKey{}, &KeyError{detail: "a revision key needs a revision number"}
+	}
+	key, err := keygrammar.ChildSortKey(revisionLabel, number.Uint())
 	if err != nil {
-		return "", err
+		return keygrammar.SortKey{}, keyFailure("a revision key could not be rendered", err)
+	}
+	return key, nil
+}
+
+// StateIndexBuckets returns every fixed bucket of the state index, in order.
+// A listing reads all of them for each day it covers.
+func StateIndexBuckets() ([]keygrammar.FixedBucket, error) {
+	buckets, err := stateIndexBuckets.Buckets()
+	if err != nil {
+		return nil, keyFailure("the state index bucket scheme is unknown", err)
+	}
+	return buckets, nil
+}
+
+// stateIndexBucketFor places one article in a state index bucket. Under the
+// first scheme every article lands in bucket 000.
+func stateIndexBucketFor(id domain.ArticleId) (keygrammar.FixedBucket, error) {
+	bucket, err := stateIndexBuckets.BucketFor(id)
+	if err != nil {
+		return keygrammar.FixedBucket{}, keyFailure("an article could not be placed in a state index bucket", err)
+	}
+	return bucket, nil
+}
+
+// StateIndexPartitionKey is the state index partition for one state, one UTC
+// day and one fixed bucket: TENANT#<t>#STATE#<state>#<YYYY-MM-DD>#<bucket>. It
+// is tenant-leading, so the index cannot be read across tenants.
+func StateIndexPartitionKey(scope sk.DataScope, state domain.EditorialState, day time.Time, bucket keygrammar.FixedBucket) (keygrammar.IndexKey, error) {
+	if err := requireTenant(scope); err != nil {
+		return keygrammar.IndexKey{}, err
 	}
 	if _, err := domain.ParseEditorialState(string(state)); err != nil {
-		return "", &KeyError{detail: "a state index key needs a known editorial state"}
+		return keygrammar.IndexKey{}, &KeyError{detail: "a state index key needs a known editorial state"}
 	}
-	return token + statePrefix + string(state), nil
-}
-
-// StateIndexSortKey orders a tenant's articles within one state by last change.
-func StateIndexSortKey(updatedAtRFC3339 string, id domain.ArticleId) (string, error) {
-	sk_, err := ArticleSortKey(id)
+	key, err := keygrammar.TenantIndexPartition(scope, stateQuery, bucket, keygrammar.By(state), keygrammar.OnDay(day))
 	if err != nil {
-		return "", err
+		return keygrammar.IndexKey{}, keyFailure("a state index key could not be rendered", err)
 	}
-	if updatedAtRFC3339 == "" {
-		return "", &KeyError{detail: "a state index sort key needs an update timestamp"}
-	}
-	return "UPDATED#" + updatedAtRFC3339 + "#" + sk_, nil
+	return key, nil
 }
 
-// OutboxPartitionKey is the outbox partition for a scope. The outbox is
-// tenant-leading too: a relay reads one tenant's pending facts at a time, and
-// an application batch never mixes scopes.
-func OutboxPartitionKey(scope sk.DataScope) (string, error) {
-	token, err := scopeToken(scope)
+// StateIndexSortKey orders one day's entries by last change at fixed width,
+// then by article id: UPDATED#<2006-01-02T15:04:05.000000000Z>#ARTICLE#<id>.
+// Byte order is time order, so "...:00Z" sorts before "...:00.5Z" (DKB-06).
+func StateIndexSortKey(updatedAt time.Time, id domain.ArticleId) (keygrammar.SortKey, error) {
+	if id.IsZero() {
+		return keygrammar.SortKey{}, &KeyError{detail: "a state index sort key needs an article id"}
+	}
+	key, err := keygrammar.SortKeyOf(keygrammar.TimePart(updatedLabel, updatedAt), keygrammar.IdPart(articleLabel, id))
 	if err != nil {
-		return "", err
+		return keygrammar.SortKey{}, keyFailure("a state index sort key could not be rendered", err)
 	}
-	return token + outboxPrefix, nil
-}
-
-// OutboxSortKey orders a scope's pending facts. The sequence is zero-padded so
-// lexical order is chronological order.
-func OutboxSortKey(sequence uint64, eventName string) (string, error) {
-	if eventName == "" {
-		return "", &KeyError{detail: "an outbox sort key needs an event name"}
-	}
-	return fmt.Sprintf("SEQ#%020d#%s", sequence, eventName), nil
+	return key, nil
 }

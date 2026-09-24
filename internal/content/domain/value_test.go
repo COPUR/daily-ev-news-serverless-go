@@ -242,3 +242,53 @@ func mustActor(t *testing.T, s string) domain.ActorId {
 	}
 	return a
 }
+
+// Model provenance lands in the revision item beside a body of up to
+// MaxBodyBytes, so each field is bounded in bytes, not only checked for
+// presence (ADR-0003 clause 11.2). Multi-byte text counts in bytes.
+func TestModelProvenanceFieldsAreBoundedInBytes(t *testing.T) {
+	provider := strings.Repeat("p", domain.MaxModelProviderBytes)
+	model := strings.Repeat("m", domain.MaxModelNameBytes)
+	mode := strings.Repeat("d", domain.MaxModelModeBytes)
+	providerOver := strings.Repeat("p", domain.MaxModelProviderBytes+1)
+	modelOver := strings.Repeat("m", domain.MaxModelNameBytes+1)
+	modeOver := strings.Repeat("d", domain.MaxModelModeBytes+1)
+	providerOverInRunes := strings.Repeat("é", domain.MaxModelProviderBytes/2+1)
+	modelFarOver := strings.Repeat("m", 10*domain.MaxModelNameBytes)
+
+	if domain.MaxModelProviderBytes != 64 || domain.MaxModelNameBytes != 128 || domain.MaxModelModeBytes != 64 {
+		t.Fatal("the model provenance bounds moved; they are fixed before the size fixture that relies on them (P-04)")
+	}
+	got, err := domain.ModelProvenance(provider, model, mode)
+	if err != nil {
+		t.Fatalf("provenance at every bound was refused: %v", err)
+	}
+	if got.Provider() != provider || got.Model() != model || got.Mode() != mode {
+		t.Error("provenance at the bound was altered")
+	}
+
+	cases := map[string][3]string{
+		"provider one byte over":   {providerOver, model, mode},
+		"model one byte over":      {provider, modelOver, mode},
+		"mode one byte over":       {provider, model, modeOver},
+		"provider over in runes":   {providerOverInRunes, model, mode},
+		"empty provider":           {"", model, mode},
+		"empty model":              {provider, "", mode},
+		"empty mode":               {provider, model, ""},
+		"model over by far":        {provider, modelFarOver, mode},
+		"every field over at once": {providerOver, modelOver, modeOver},
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := domain.ModelProvenance(in[0], in[1], in[2])
+			if !errors.Is(err, domain.ErrInvalidActor) {
+				t.Fatalf("err = %v, want ErrInvalidActor", err)
+			}
+			for _, field := range in {
+				if len(field) > 8 && strings.Contains(err.Error(), field) {
+					t.Error("the error repeats the rejected value")
+				}
+			}
+		})
+	}
+}

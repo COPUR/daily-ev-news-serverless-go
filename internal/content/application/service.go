@@ -514,7 +514,8 @@ func (s *Service) GetArticle(ctx context.Context, tctx sk.TenantContext, asserte
 }
 
 // ListByState is the listing query. The limit is clamped here, not trusted from
-// the caller.
+// the caller, and an unset window becomes the ListWindowDays days ending on the
+// day the injected clock reads.
 func (s *Service) ListByState(ctx context.Context, tctx sk.TenantContext, assertedTenant, rawState string, page PageRequest) (SummaryPage, error) {
 	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
 	if err != nil {
@@ -529,6 +530,15 @@ func (s *Service) ListByState(ctx context.Context, tctx sk.TenantContext, assert
 	}
 	if page.Limit > MaxPageLimit {
 		page.Limit = MaxPageLimit
+	}
+	if page.Until.IsZero() {
+		page.Until = s.clock.Now()
+	}
+	if page.Since.IsZero() {
+		page.Since = page.Until.AddDate(0, 0, -(ListWindowDays - 1))
+	}
+	if _, err := page.Days(); err != nil {
+		return SummaryPage{}, err
 	}
 	return s.articles.ListByState(ctx, scope, state, page)
 }

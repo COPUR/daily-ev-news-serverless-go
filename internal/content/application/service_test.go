@@ -30,11 +30,12 @@ type call struct {
 }
 
 type stubRepo struct {
-	stored  map[string]*domain.Article
-	events  map[string][]domain.Event
-	calls   []call
-	loadErr error
-	saveErr error
+	stored   map[string]*domain.Article
+	events   map[string][]domain.Event
+	calls    []call
+	lastPage application.PageRequest
+	loadErr  error
+	saveErr  error
 }
 
 func newStubRepo() *stubRepo {
@@ -86,6 +87,7 @@ func (r *stubRepo) Save(_ context.Context, scope sk.DataScope, a *domain.Article
 
 func (r *stubRepo) ListByState(_ context.Context, scope sk.DataScope, state domain.EditorialState, page application.PageRequest) (application.SummaryPage, error) {
 	r.calls = append(r.calls, call{"list", scope})
+	r.lastPage = page
 	out := application.SummaryPage{}
 	for k, a := range r.stored {
 		if k[:len(scope.String())] != scope.String() || a.State() != state {
@@ -299,6 +301,46 @@ func TestListingClampsTheCallersLimit(t *testing.T) {
 	}
 	if _, err := f.svc.ListByState(f.ctx, f.pair.A.Context, "", "LIVE", application.PageRequest{}); !errors.Is(err, application.ErrInvalidCommand) {
 		t.Error("an unknown state was accepted")
+	}
+}
+
+// The state index is walked one UTC day at a time, so every listing reaches
+// the repository with a bounded window: by default the ListWindowDays days
+// ending on the day the clock reads, and never a longer or inverted one.
+func TestListingIsBoundedToAWindowOfDays(t *testing.T) {
+	f := newFixture(t)
+	f.draft(f.pair.A, sharedIdRaw)
+	now := f.clock.Now()
+
+	if _, err := f.svc.ListByState(f.ctx, f.pair.A.Context, "", "DRAFT", application.PageRequest{}); err != nil {
+		t.Fatalf("ListByState: %v", err)
+	}
+	got := f.repo.lastPage
+	if !got.Until.Equal(now) || !got.Since.Equal(now.AddDate(0, 0, -(application.ListWindowDays-1))) {
+		t.Errorf("default window = %s..%s, want the %d days ending %s", got.Since, got.Until, application.ListWindowDays, now)
+	}
+	days, err := got.Days()
+	if err != nil || len(days) != application.ListWindowDays {
+		t.Errorf("default window walks %d days (%v), want %d", len(days), err, application.ListWindowDays)
+	}
+
+	refused := map[string]application.PageRequest{
+		"too long": {Since: now.AddDate(0, 0, -application.ListWindowDays), Until: now},
+		"inverted": {Since: now, Until: now.AddDate(0, 0, -1)},
+	}
+	for name, page := range refused {
+		t.Run(name, func(t *testing.T) {
+			calls := len(f.repo.calls)
+			if _, err := f.svc.ListByState(f.ctx, f.pair.A.Context, "", "DRAFT", page); !errors.Is(err, application.ErrInvalidCommand) {
+				t.Errorf("err = %v, want ErrInvalidCommand", err)
+			}
+			if len(f.repo.calls) != calls {
+				t.Error("a refused window reached the repository")
+			}
+		})
+	}
+	if _, err := (application.PageRequest{}).Days(); !errors.Is(err, application.ErrInvalidCommand) {
+		t.Errorf("an unset window = %v, want ErrInvalidCommand", err)
 	}
 }
 

@@ -11,6 +11,7 @@ package application
 
 import (
 	"context"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -50,11 +51,59 @@ type MediaGateway interface {
 	IsCoverAssetValidated(ctx context.Context, scope sk.DataScope, cover domain.MediaCorrelationId) (bool, error)
 }
 
+// ListWindowDays bounds how many UTC days one state listing covers.
+//
+// The state index is partitioned by the UTC day of each article's last change
+// (ADR-0003 clause 3; Pool section 6 names the query "time/page bounded"), so a
+// listing is a walk over day partitions and has to say how many it may visit.
+// Thirty-one days, one month of changes, was fixed in DKP-02 before any
+// listing was measured (P-04). An older article is still reachable by naming
+// an older window; a UI that needs every article in a state regardless of age
+// reads a projection, which the access-pattern catalogue already prefers.
+const ListWindowDays = 31
+
 // PageRequest bounds a listing. Limit is clamped by the service, so a caller
-// cannot ask for an unbounded scan.
+// cannot ask for an unbounded scan; the window bounds which day partitions a
+// listing may read, so a caller cannot ask for an unbounded walk either.
 type PageRequest struct {
 	Limit  int
 	Cursor string
+	// Since and Until name the first and last UTC day of the window,
+	// inclusive. A listing returns the articles whose last change fell on one
+	// of those days, oldest change first. The service fills a zero Until with
+	// the time its clock reads and a zero Since with the day ListWindowDays-1
+	// before Until; an inverted window or one longer than ListWindowDays is
+	// refused.
+	Since time.Time
+	Until time.Time
+}
+
+// Days returns the UTC midnight of every day in the window, oldest first. It is
+// the walk an adapter performs, and it refuses a window that is unset,
+// inverted or longer than ListWindowDays, so no adapter has to decide what an
+// unbounded listing means.
+func (p PageRequest) Days() ([]time.Time, error) {
+	if p.Since.IsZero() || p.Until.IsZero() {
+		return nil, newError(CodeInvalidCommand, "a listing names the days it covers")
+	}
+	first, last := utcDay(p.Since), utcDay(p.Until)
+	if last.Before(first) {
+		return nil, newError(CodeInvalidCommand, "a listing window ends before it starts")
+	}
+	n := int(last.Sub(first)/(24*time.Hour)) + 1
+	if n > ListWindowDays {
+		return nil, newError(CodeInvalidCommand, "a listing window covers %d days, maximum %d", n, ListWindowDays)
+	}
+	days := make([]time.Time, n)
+	for i := range days {
+		days[i] = first.AddDate(0, 0, i)
+	}
+	return days, nil
+}
+
+func utcDay(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // SummaryPage is one page of article summaries.

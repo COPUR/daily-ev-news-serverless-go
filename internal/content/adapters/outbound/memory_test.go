@@ -198,14 +198,14 @@ func TestListingPagesWithinOneScope(t *testing.T) {
 		}
 	}
 
-	first, err := repo.ListByState(ctx, p.A.Scope, domain.StateDraft, application.PageRequest{Limit: 2})
+	first, err := repo.ListByState(ctx, p.A.Scope, domain.StateDraft, application.PageRequest{Limit: 2, Since: p.Now, Until: p.Now})
 	if err != nil {
 		t.Fatalf("ListByState: %v", err)
 	}
 	if len(first.Items) != 2 || first.NextCursor == "" {
 		t.Fatalf("first page = %d items, cursor %q", len(first.Items), first.NextCursor)
 	}
-	second, err := repo.ListByState(ctx, p.A.Scope, domain.StateDraft, application.PageRequest{Limit: 2, Cursor: first.NextCursor})
+	second, err := repo.ListByState(ctx, p.A.Scope, domain.StateDraft, application.PageRequest{Limit: 2, Cursor: first.NextCursor, Since: p.Now, Until: p.Now})
 	if err != nil {
 		t.Fatalf("ListByState: %v", err)
 	}
