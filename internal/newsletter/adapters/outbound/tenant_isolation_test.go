@@ -93,24 +93,34 @@ func TestTenantIsolationEveryKeyPathRefusesThePlatformScope(t *testing.T) {
 	}
 
 	doc := goldenDocument(t, p.A.Scope)
-	store := NewStore()
+	store := newStore(t)
 	ctx := context.Background()
 	paths := map[string]func(sk.DataScope) error{
 		"document record": func(s sk.DataScope) error { _, err := toDocumentRecord(s, doc); return err },
 		"version record":  func(s sk.DataScope) error { _, err := toVersionRecord(s, id, latestOf(t, doc)); return err },
 		"body record":     func(s sk.DataScope) error { _, err := toBodyRecord(s, hash, []byte("identical bytes")); return err },
-		"outbox":          func(s sk.DataScope) error { _, err := OutboxPartitionKey(s); return err },
-		"load":            func(s sk.DataScope) error { _, err := store.Documents().Load(ctx, s, id); return err },
-		"load version":    func(s sk.DataScope) error { _, err := store.Documents().LoadVersion(ctx, s, id, 1); return err },
-		"create":          func(s sk.DataScope) error { return store.Documents().Create(ctx, s, doc, nil) },
-		"save":            func(s sk.DataScope) error { return store.Documents().Save(ctx, s, doc, 1, nil) },
+		"outbox rows": func(s sk.DataScope) error {
+			_, err := ToOutboxRecords(s, testCell(t), testFences, doc, 0, nil)
+			return err
+		},
+		"load":         func(s sk.DataScope) error { _, err := store.Documents().Load(ctx, s, id); return err },
+		"load version": func(s sk.DataScope) error { _, err := store.Documents().LoadVersion(ctx, s, id, 1); return err },
+		"create":       func(s sk.DataScope) error { return store.Documents().Create(ctx, s, testFences, doc, nil) },
+		"save":         func(s sk.DataScope) error { return store.Documents().Save(ctx, s, testFences, doc, 1, nil) },
 		"list": func(s sk.DataScope) error {
 			_, err := store.Documents().List(ctx, s, application.PageRequest{Limit: 10})
 			return err
 		},
-		"put body":      func(s sk.DataScope) error { return store.Bodies().Put(ctx, s, hash, []byte("identical bytes")) },
-		"get body":      func(s sk.DataScope) error { _, err := store.Bodies().Get(ctx, s, hash); return err },
-		"pending facts": func(s sk.DataScope) error { _, err := store.PendingFacts(s); return err },
+		"put body":  func(s sk.DataScope) error { return store.Bodies().Put(ctx, s, hash, []byte("identical bytes")) },
+		"get body":  func(s sk.DataScope) error { _, err := store.Bodies().Get(ctx, s, hash); return err },
+		"outbox of": func(s sk.DataScope) error { _, err := store.OutboxOf(ctx, s, id); return err },
+		"load pending": func(s sk.DataScope) error {
+			_, err := store.LoadPending(ctx, s, mustOutboxKey(t, goldenNewsletter, 1, 1))
+			return err
+		},
+		"mark dispatched": func(s sk.DataScope) error {
+			return store.MarkDispatched(ctx, s, mustOutboxKey(t, goldenNewsletter, 1, 1))
+		},
 	}
 	for name, call := range paths {
 		if err := call(p.Platform.Scope); err == nil {
@@ -131,10 +141,10 @@ func TestTenantIsolationEveryKeyPathRefusesThePlatformScope(t *testing.T) {
 // document under the same id is its own and nobody else's.
 func TestTenantIsolationTenantBCannotReachTenantAsDocumentByIdenticalIds(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newStore(t)
 	ctx := context.Background()
 	mine := goldenDocument(t, p.A.Scope)
-	if err := store.Documents().Create(ctx, p.A.Scope, mine, nil); err != nil {
+	if err := store.Documents().Create(ctx, p.A.Scope, testFences, mine, nil); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	body := []byte("the corridor opens in March")
@@ -163,7 +173,7 @@ func TestTenantIsolationTenantBCannotReachTenantAsDocumentByIdenticalIds(t *test
 
 	// Tenant B's own document under the identical id is a separate aggregate.
 	theirs := goldenDocument(t, p.B.Scope)
-	if err := store.Documents().Create(ctx, p.B.Scope, theirs, nil); err != nil {
+	if err := store.Documents().Create(ctx, p.B.Scope, testFences, theirs, nil); err != nil {
 		t.Fatalf("tenant B could not create under an id tenant A also uses: %v", err)
 	}
 	for _, fixture := range []tenanttest.Fixture{p.A, p.B} {

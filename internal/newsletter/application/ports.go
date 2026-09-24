@@ -20,11 +20,17 @@ import (
 // the facts that announce them cannot diverge, because there is no second write
 // to fail. A version is written only where none exists. Delivery is at least
 // once and consumers are idempotent; this port never promises otherwise.
+//
+// Every write also takes the fences the command was admitted under. A stored
+// fact names the authority and tenant epochs of the transaction that made it
+// true, and the outbox renders it at commit, so what is sent is decided by the
+// transaction rather than by whichever process relays it later (ADR-0026
+// decision 8). A relay's own fences are not the commit's.
 type NewsletterRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.NewsletterId) (*domain.NewsletterDocument, error)
 	LoadVersion(ctx context.Context, scope sk.DataScope, id domain.NewsletterId, number uint64) (domain.Version, error)
-	Create(ctx context.Context, scope sk.DataScope, doc *domain.NewsletterDocument, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, doc *domain.NewsletterDocument, expected uint64, events []domain.Event) error
+	Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, doc *domain.NewsletterDocument, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, doc *domain.NewsletterDocument, expected uint64, events []domain.Event) error
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (DocumentPage, error)
 }
 

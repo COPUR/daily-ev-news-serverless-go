@@ -10,6 +10,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -33,6 +34,20 @@ func items(t *testing.T, ns ...int) []application.ItemInput {
 		out = append(out, application.ItemInput{ArticleId: article(t, n), Revision: 1})
 	}
 	return out
+}
+
+// newStore is an empty store in the primary cell of the fixtures.
+func newStore(t *testing.T) *outbound.Store {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return store
 }
 
 func service(t *testing.T, store *outbound.Store) *application.Service {
@@ -61,7 +76,7 @@ func create(t *testing.T, svc *application.Service, tctx sk.TenantContext) appli
 // each version that maps to EVT-NWS-001.
 func TestAnIssueIsDraftedRevisedApprovedAndSent(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -118,40 +133,94 @@ func TestAnIssueIsDraftedRevisedApprovedAndSent(t *testing.T) {
 		t.Errorf("the stored version is %+v with body %q", version, body)
 	}
 
-	// Two versions were created, so two facts cross the boundary; the approval
-	// and the send stay local.
-	pending, err := store.PendingFacts(p.A.Scope)
+	// Every fact was recorded in the document partition: drafted and the
+	// first version, the second version, the approval and the send.
+	id, err := domain.ParseNewsletterId(created.Id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var crossings int
-	for _, record := range pending {
+	rows, err := store.OutboxOf(ctx, p.A.Scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 {
+		t.Errorf("the facts were not all recorded: %d rows", len(rows))
+	}
+	for _, record := range rows {
 		if record.TenantId != p.A.Tenant.String() {
-			t.Errorf("a fact in tenant A's outbox names %s", record.TenantId)
+			t.Errorf("a fact in the outbox of tenant A names %s", record.TenantId)
 		}
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+	}
+
+	// Two versions were created, so two facts cross the boundary and pend.
+	// The approval and the send stay local and never reach the index.
+	bucket, err := outbound.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := outbound.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.PendingOutbox(ctx, outbound.PendingPageRequest{Bucket: bucket, Shard: shards[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Facts) != 2 {
+		t.Fatalf("%d facts pend, want 2", len(page.Facts))
+	}
+	for _, fact := range page.Facts {
+		msg, err := store.LoadPending(ctx, fact.Scope(), fact.Key)
 		if err != nil {
-			t.Fatalf("ToIntegrationEvent: %v", err)
+			t.Fatalf("LoadPending: %v", err)
 		}
-		if !ok {
-			continue
+		if msg.Envelope.EventType != events.NewsletterVersionCreated ||
+			msg.Envelope.Scope.TenantId != p.A.Tenant.String() {
+			t.Errorf("the published fact is %+v", msg.Envelope)
 		}
-		crossings++
-		if publication.Envelope.EventType != events.NewsletterVersionCreated ||
-			publication.Envelope.Scope.TenantId != p.A.Tenant.String() {
-			t.Errorf("the published fact is %+v", publication.Envelope)
-		}
-		payload, ok := publication.Payload.(events.NewsletterVersionCreatedV1)
-		if !ok || payload.NewsletterId != created.Id || payload.ContentHash == "" || payload.ByModel {
-			t.Errorf("the published payload is %+v", publication.Payload)
+		payload, err := events.DecodePayload[events.NewsletterVersionCreatedV1](msg.Envelope)
+		if err != nil || payload.NewsletterId != created.Id || payload.ContentHash == "" || payload.ByModel {
+			t.Errorf("the published payload is %+v, %v", payload, err)
 		}
 	}
-	if crossings != 2 {
-		t.Errorf("%d facts crossed the context boundary, want 2", crossings)
+}
+
+// A new version of an approved issue is one change with two facts: the
+// approval is superseded and a version is created, both announcing the one
+// version the change made. A caller that states no expected version gets the
+// same commit as one that does.
+func TestANewVersionAfterApprovalCommitsBothFactsAsOneChange(t *testing.T) {
+	p := tenanttest.Paired(t)
+	store := newStore(t)
+	svc := service(t, store)
+	ctx := context.Background()
+	created := create(t, svc, p.A.Context)
+	approved, err := svc.Approve(ctx, p.A.Context, application.ApproveCommand{
+		NewsletterId: created.Id, ExpectedVersion: created.Version,
+		VersionNumber: 1, ContentHash: created.LatestHash, Items: items(t, 1, 2),
+	})
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
 	}
-	if len(pending) < 5 {
-		t.Errorf("the local facts were not recorded: %d rows", len(pending))
+	revised, err := svc.AddVersion(ctx, p.A.Context, application.AddVersionCommand{
+		NewsletterId: created.Id, Body: []byte("the corridor opens in April"), Items: items(t, 1),
+	})
+	if err != nil {
+		t.Fatalf("a new version after approval with no expected version: %v", err)
+	}
+	if revised.Version != approved.Version+1 || revised.State != domain.StateDraft.String() || revised.ApprovedBy != "" {
+		t.Fatalf("the revised issue is %+v", revised)
+	}
+	id, _ := domain.ParseNewsletterId(created.Id)
+	rows, err := store.OutboxOf(ctx, p.A.Scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := rows[len(rows)-2:]
+	if last[0].EventName != domain.EventApprovalSuperseded || last[1].EventName != domain.EventVersionCreated ||
+		last[0].AggregateVersion != revised.Version || last[1].AggregateVersion != revised.Version ||
+		last[0].Ordinal != 0 || last[1].Ordinal != 1 || last[1].Pending() == false || last[0].Pending() {
+		t.Errorf("the change recorded %+v", last)
 	}
 }
 
@@ -159,7 +228,7 @@ func TestAnIssueIsDraftedRevisedApprovedAndSent(t *testing.T) {
 // principal is refused at the boundary rather than in the aggregate alone.
 func TestAModelMayDraftAnIssueButNeverApproveOne(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -219,7 +288,7 @@ func TestAModelMayDraftAnIssueButNeverApproveOne(t *testing.T) {
 // tenants a document and checks neither can reach the other's.
 func TestTenantIsolationANewsletterIsReadableOnlyInsideItsOwnTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -269,7 +338,7 @@ func TestTenantIsolationANewsletterIsReadableOnlyInsideItsOwnTenant(t *testing.T
 // an approval: someone other than the drafter can be required to give it.
 func TestDraftingAndApprovingAreSeparateCapabilities(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	created := create(t, svc, p.A.Context)
@@ -305,7 +374,7 @@ func TestDraftingAndApprovingAreSeparateCapabilities(t *testing.T) {
 // they did not see.
 func TestAStaleWriterIsRefusedRatherThanOverwritingWhatTheyDidNotSee(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	created := create(t, svc, p.A.Context)

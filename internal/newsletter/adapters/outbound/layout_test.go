@@ -212,9 +212,9 @@ func maxDocument(t *testing.T, scope sk.DataScope) *domain.NewsletterDocument {
 // stricter test.
 func TestADocumentAtItsBoundsFitsTheItemBudget(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newStore(t)
 	doc := maxDocument(t, p.A.Scope)
-	if err := store.Documents().Create(context.Background(), p.A.Scope, doc, nil); err != nil {
+	if err := store.Documents().Create(context.Background(), p.A.Scope, testFences, doc, nil); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	pk, err := DocumentPartitionKey(p.A.Scope, doc.Id())
@@ -359,7 +359,7 @@ func seed(t *testing.T, svc *application.Service, tctx sk.TenantContext, raw str
 // item at all, however long each document's history is (ADR-0003 clause 11.1).
 func TestTheListingReadsNoVersionItem(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newStore(t)
 	svc := newService(t, store)
 	for _, raw := range []string{"nws_1k2m9q4x7b3vn8htgpr61z", "nws_2k2m9q4x7b3vn8htgpr61z", "nws_3k2m9q4x7b3vn8htgpr61z"} {
 		seed(t, svc, p.A.Context, raw, 5)
@@ -406,7 +406,7 @@ func TestTheListingReadsNoVersionItem(t *testing.T) {
 // the history.
 func TestACommandReloadReadsTheDocumentAndOnlyTheVersionItNeeds(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newStore(t)
 	svc := newService(t, store)
 	ctx := context.Background()
 	doc := seed(t, svc, p.A.Context, goldenNewsletter, 10)
@@ -502,7 +502,7 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Documents().Create(ctx, p.A.Scope, doc, events); err != nil {
+		if err := store.Documents().Create(ctx, p.A.Scope, testFences, doc, events); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		loaded, err := store.Documents().Load(ctx, p.A.Scope, doc.Id())
@@ -521,12 +521,12 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 	}
 
 	t.Run("a second create is refused", func(t *testing.T) {
-		store := NewStore()
+		store := newStore(t)
 		doc := fresh(store)
 		before := snapshot(store)
 		again, events, _ := domain.Draft(p.A.Scope, doc.Id(), doc.Title(), sk.ContentHashOf([]byte("one")),
 			mustItems(t, articleOne+"@1"), editor, goldenAt)
-		if err := store.Documents().Create(ctx, p.A.Scope, again, events); !isCode(err, application.CodeAlreadyExists) {
+		if err := store.Documents().Create(ctx, p.A.Scope, testFences, again, events); !isCode(err, application.CodeAlreadyExists) {
 			t.Errorf("a second create was accepted: %v", err)
 		}
 		if !sameItems(before, snapshot(store)) {
@@ -535,11 +535,11 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 	})
 
 	t.Run("a stale writer is refused", func(t *testing.T) {
-		store := NewStore()
+		store := newStore(t)
 		doc := fresh(store)
 		stale := doc.Version()
 		events := revise(doc)
-		if err := store.Documents().Save(ctx, p.A.Scope, doc, stale, events); err != nil {
+		if err := store.Documents().Save(ctx, p.A.Scope, testFences, doc, stale, events); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
 		before := snapshot(store)
@@ -548,7 +548,7 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		events = revise(again)
-		if err := store.Documents().Save(ctx, p.A.Scope, again, stale, events); !isCode(err, application.CodeVersionConflict) {
+		if err := store.Documents().Save(ctx, p.A.Scope, testFences, again, stale, events); !isCode(err, application.CodeVersionConflict) {
 			t.Errorf("a stale save was accepted: %v", err)
 		}
 		if !sameItems(before, snapshot(store)) {
@@ -557,7 +557,7 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 	})
 
 	t.Run("a version that already exists is never overwritten", func(t *testing.T) {
-		store := NewStore()
+		store := newStore(t)
 		doc := fresh(store)
 		expected := doc.Version()
 		events := revise(doc)
@@ -569,7 +569,7 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 		store.rows[rowKey(pk.String(), sortKey.String())] = row{pk: pk.String(), sk: sortKey.String(), kind: kindVersion, version: &versionRecord{}}
 		store.mu.Unlock()
 		before := snapshot(store)
-		if err := store.Documents().Save(ctx, p.A.Scope, doc, expected, events); !isCode(err, application.CodeVersionConflict) {
+		if err := store.Documents().Save(ctx, p.A.Scope, testFences, doc, expected, events); !isCode(err, application.CodeVersionConflict) {
 			t.Errorf("a version was written over an existing one: %v", err)
 		}
 		if !sameItems(before, snapshot(store)) {
@@ -581,7 +581,7 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 	})
 
 	t.Run("a fact of another scope refuses the whole write", func(t *testing.T) {
-		store := NewStore()
+		store := newStore(t)
 		doc := fresh(store)
 		expected := doc.Version()
 		events := revise(doc)
@@ -591,24 +591,24 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := snapshot(store)
-		pending, err := store.PendingFacts(p.A.Scope)
+		pending, err := store.OutboxOf(ctx, p.A.Scope, doc.Id())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Documents().Save(ctx, p.A.Scope, doc, expected, append(events, foreignEvents...)); err == nil {
+		if err := store.Documents().Save(ctx, p.A.Scope, testFences, doc, expected, append(events, foreignEvents...)); err == nil {
 			t.Error("a fact of another scope was written to this outbox")
 		}
 		if !sameItems(before, snapshot(store)) {
 			t.Error("a refused save left part of its write behind")
 		}
-		after, _ := store.PendingFacts(p.A.Scope)
-		if len(after) != len(pending) {
+		after, _ := store.OutboxOf(ctx, p.A.Scope, doc.Id())
+		if len(after) != len(pending) || len(store.PendingIndexRows()) != 1 {
 			t.Errorf("the outbox grew from %d to %d facts on a refused save", len(pending), len(after))
 		}
 	})
 
 	t.Run("a head that disagrees with its versions is refused", func(t *testing.T) {
-		store := NewStore()
+		store := newStore(t)
 		doc := fresh(store)
 		expected := doc.Version()
 		revise(doc)
@@ -623,7 +623,7 @@ func TestASaveIsOneTransactionOrNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Documents().Save(ctx, p.A.Scope, moved, expected, nil); !isCode(err, application.CodeVersionConflict) {
+		if err := store.Documents().Save(ctx, p.A.Scope, testFences, moved, expected, nil); !isCode(err, application.CodeVersionConflict) {
 			t.Errorf("a head with no version item behind it was written: %v", err)
 		}
 	})

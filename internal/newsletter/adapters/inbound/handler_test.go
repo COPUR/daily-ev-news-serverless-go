@@ -193,7 +193,7 @@ func (m *memStore) LoadVersion(_ context.Context, scope sk.DataScope, id domain.
 	return v, nil
 }
 
-func (m *memStore) Create(_ context.Context, scope sk.DataScope, doc *domain.NewsletterDocument, events []domain.Event) error {
+func (m *memStore) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, doc *domain.NewsletterDocument, events []domain.Event) error {
 	if err := scope.Validate(); err != nil {
 		return err
 	}
@@ -213,7 +213,7 @@ func (m *memStore) Create(_ context.Context, scope sk.DataScope, doc *domain.New
 	return nil
 }
 
-func (m *memStore) Save(_ context.Context, scope sk.DataScope, doc *domain.NewsletterDocument, expected uint64, events []domain.Event) error {
+func (m *memStore) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, doc *domain.NewsletterDocument, expected uint64, events []domain.Event) error {
 	if err := scope.Validate(); err != nil {
 		return err
 	}

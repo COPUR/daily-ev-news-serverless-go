@@ -63,7 +63,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	assemble, err := newAssembleStage(newsletterAdmission, clock, log)
+	assemble, err := newAssembleStage(newsletterAdmission, clock, log, cfg.placement)
 	if err != nil {
 		return nil, err
 	}
