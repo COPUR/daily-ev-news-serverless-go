@@ -119,6 +119,7 @@ func statusFor(err error) (int, problem) {
 		return refuseWith("invalid_request")
 
 	case errors.Is(err, application.ErrIllegalTransition),
+		errors.Is(err, application.ErrTenantTombstoned),
 		errors.Is(err, domain.ErrInvalidLifecycleTransition),
 		errors.Is(err, domain.ErrInvalidPlacementTransition),
 		errors.Is(err, domain.ErrOffboardingRunNotOpen):

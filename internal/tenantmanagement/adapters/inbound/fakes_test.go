@@ -37,6 +37,7 @@ type registry struct {
 	profiles    map[string]domain.EntitlementProfile
 	authorities map[string]domain.TenantAuthorityBinding
 	allowed     map[string]bool
+	tombstoned  map[string]bool
 	err         error
 	loads       int
 }
@@ -49,6 +50,7 @@ func newRegistry() *registry {
 		profiles:    map[string]domain.EntitlementProfile{},
 		authorities: map[string]domain.TenantAuthorityBinding{},
 		allowed:     map[string]bool{},
+		tombstoned:  map[string]bool{},
 	}
 }
 
@@ -84,6 +86,7 @@ type placements struct{ *registry }
 type entitlements struct{ *registry }
 type authorities struct{ *registry }
 type allowlist struct{ *registry }
+type ledger struct{ *registry }
 
 func (a accounts) Load(_ context.Context, scope sk.DataScope) (domain.TenantAccount, error) {
 	a.mu.Lock()
@@ -165,9 +168,23 @@ func (l allowlist) Allows(_ context.Context, scope sk.DataScope, service sk.Syst
 	return l.allowed[allowKey(scope, service, commandFamily)], nil
 }
 
+// Standing answers the DATA-16 ledger's standing: every tenant the fake holds
+// an account for was bootstrapped, so its identifier is reserved, and one it
+// marked tombstoned is tombstoned. Anything else the ledger has never seen.
+func (l ledger) Standing(_ context.Context, scope sk.DataScope) (domain.TenantIdStanding, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.loads++
+	if l.err != nil {
+		return domain.TenantIdStanding{}, l.err
+	}
+	_, reserved := l.accounts[scope.String()]
+	return domain.NewTenantIdStanding(scope, reserved || l.tombstoned[scope.String()], l.tombstoned[scope.String()])
+}
+
 func newService(t *testing.T, reg *registry, clock sk.Clock) *application.AdmissionService {
 	t.Helper()
-	svc, err := application.NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, allowlist{reg}, clock)
+	svc, err := application.NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, allowlist{reg}, ledger{reg}, clock)
 	if err != nil {
 		t.Fatalf("NewAdmissionService: %v", err)
 	}

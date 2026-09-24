@@ -77,6 +77,19 @@ type ServiceAllowlist interface {
 	Allows(ctx context.Context, scope sk.DataScope, service sk.SystemService, commandFamily string) (bool, error)
 }
 
+// TenantIdLedger reads the DATA-16 erasure ledger's standing for one tenant
+// identifier: never reserved, reserved by its bootstrap transaction, or
+// reserved and tombstoned. An identifier with no reservation is an unseen
+// standing, never ErrNotFound: absence is the answer, not a failure.
+//
+// Admission reads it as a second authority beside the account, so an account
+// record that is somehow present under a tombstoned identifier, or under one
+// no bootstrap reserved, still admits nobody. Provisioning reads it for the
+// exact tenant-id condition check.
+type TenantIdLedger interface {
+	Standing(ctx context.Context, scope sk.DataScope) (domain.TenantIdStanding, error)
+}
+
 // ActorAdmissionRequest is one human or M2M actor asking to act for a tenant.
 type ActorAdmissionRequest struct {
 	// Actor is the principal a verifying edge established. Admission does
@@ -112,8 +125,9 @@ type ServiceAdmissionRequest struct {
 }
 
 // AdmissionService is the internal tenant-admission use case. It reads the
-// account, membership, placement and authority binding for one tenant and
-// returns a short-lived decision bound to the request.
+// account, the never-reuse ledger's standing, the membership, placement and
+// authority binding for one tenant and returns a short-lived decision bound
+// to the request.
 type AdmissionService struct {
 	accounts     AccountRepository
 	memberships  MembershipRepository
@@ -121,6 +135,7 @@ type AdmissionService struct {
 	entitlements EntitlementRepository
 	authorities  AuthorityRepository
 	allowlist    ServiceAllowlist
+	ledger       TenantIdLedger
 	clock        sk.Clock
 }
 
@@ -136,9 +151,11 @@ func NewAdmissionService(
 	entitlements EntitlementRepository,
 	authorities AuthorityRepository,
 	allowlist ServiceAllowlist,
+	ledger TenantIdLedger,
 	clock sk.Clock,
 ) (*AdmissionService, error) {
-	if accounts == nil || memberships == nil || placements == nil || entitlements == nil || authorities == nil || allowlist == nil || clock == nil {
+	if accounts == nil || memberships == nil || placements == nil || entitlements == nil || authorities == nil ||
+		allowlist == nil || ledger == nil || clock == nil {
 		return nil, ErrMissingPort
 	}
 	return &AdmissionService{
@@ -148,6 +165,7 @@ func NewAdmissionService(
 		entitlements: entitlements,
 		authorities:  authorities,
 		allowlist:    allowlist,
+		ledger:       ledger,
 		clock:        clock,
 	}, nil
 }
@@ -241,7 +259,8 @@ func requireScope(got sk.DataScope, want sk.DataScope) error {
 
 // resolve performs the checks common to both branches, in the order that
 // touches the fewest ports before refusing: the request shape first, then the
-// account, then the placement, the entitlements and the authority binding.
+// account, then the DATA-16 ledger's standing for the identifier, then the
+// placement, the entitlements and the authority binding.
 //
 // It returns the verified scope and the decision fields that do not depend on
 // which principal is asking. Those are named in the signature rather than
@@ -271,6 +290,23 @@ func (s *AdmissionService) resolve(
 		return sk.DataScope{}, sk.AdmissionDecision{}, err
 	}
 	if !account.MayAdmit() {
+		return sk.DataScope{}, sk.AdmissionDecision{}, ErrTenantNotAdmissible
+	}
+
+	// The ledger is read after the account, so a tenant the account already
+	// refuses costs no second read, and before anything else, so an account
+	// under an identifier the ledger tombstoned or never reserved reaches no
+	// placement, profile or binding. Defence in depth: the terminal
+	// transaction writes the tombstone and the terminal account state
+	// together, so the two disagree only if something wrote around it.
+	standing, err := s.ledger.Standing(ctx, scope)
+	if err != nil {
+		return sk.DataScope{}, sk.AdmissionDecision{}, err
+	}
+	if err := requireScope(standing.Scope(), scope); err != nil {
+		return sk.DataScope{}, sk.AdmissionDecision{}, err
+	}
+	if !standing.PermitsAdmission() {
 		return sk.DataScope{}, sk.AdmissionDecision{}, ErrTenantNotAdmissible
 	}
 

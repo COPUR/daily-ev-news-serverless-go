@@ -81,10 +81,6 @@ func seed(t *testing.T, store *MemoryStore, scope sk.DataScope) {
 	mustOK(t, err)
 	residency, err := domain.NewResidencyEligibility(region)
 	mustOK(t, err)
-	provisioned, err := domain.ProvisionAccount(scope, residency)
-	mustOK(t, err)
-	account, err := provisioned.Activate()
-	mustOK(t, err)
 	grants, err := sk.NewGrantSet(tenanttest.FullGrants...)
 	mustOK(t, err)
 	membership, err := domain.GrantMembership(scope, sharedSubject, grants)
@@ -102,7 +98,7 @@ func seed(t *testing.T, store *MemoryStore, scope sk.DataScope) {
 	binding, err := domain.BindAuthority(scope, boundedContextOf(t), writer)
 	mustOK(t, err)
 
-	mustOK(t, store.PutAccount(scope, account))
+	bootstrapActive(t, store, scope, residency)
 	mustOK(t, store.PutMembership(scope, membership))
 	mustOK(t, store.PutPlacement(scope, placement))
 	mustOK(t, store.PutEntitlements(scope, profile))
@@ -273,6 +269,8 @@ func TestTenantIsolationOrchPathHoldsNoAuthPath(t *testing.T) {
 	forbidden[reflect.TypeOf(kg.AuthPartitionKey{})] = "an AUTH partition key"
 	forbidden[reflect.TypeOf(authItem{})] = "an AUTH item"
 	forbidden[reflect.TypeOf(inventoryIndex{})] = "the inventory index, whose entries name AUTH keys"
+	forbidden[reflect.TypeOf(ledgerNamespace{})] = "the DATA-16 ledger namespace"
+	forbidden[reflect.TypeOf(kg.ErasurePartitionKey{})] = "a DATA-16 ledger key"
 	for _, root := range []reflect.Type{reflect.TypeOf(accountRegistry{}), reflect.TypeOf(orchNamespace{})} {
 		seen := map[reflect.Type]bool{}
 		reachableTypes(root, seen)
@@ -288,7 +286,8 @@ func TestTenantIsolationOrchPathHoldsNoAuthPath(t *testing.T) {
 	names := map[string]bool{}
 	for _, name := range strings.Fields("TenantAuthPartition AuthPartitionKey authNamespace authPartition singletonKey " +
 		"MemoryStore accountKey membershipKey placementKey entitlementKey authorityKey serviceGrantKeys requireTenant " +
-		"authItem stageAuth stagedAuth inventoryIndex authInventoryKeys InventoryEntry InventoryPartition Inventory") {
+		"authItem stageAuth stagedAuth inventoryIndex authInventoryKeys InventoryEntry InventoryPartition Inventory " +
+		"TenantErasurePartition ErasurePartitionKey ledgerNamespace reservationKey tombstoneKey stageLedger") {
 		names[name] = true
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -551,41 +550,42 @@ func writesOf(log *accessLog) []access {
 }
 
 // Filing a tenant's first account is the one transaction that touches both
-// scopes: the tenant's AUTH account and the platform registry entry for the
-// same tenant. Every later account write, a replacement or an administration
-// save, touches the tenant's AUTH partition alone.
+// scopes: the tenant's DATA-16 never-reuse reservation, its AUTH account and
+// the platform registry entry for the same tenant. Every later account write,
+// an administration save, touches the tenant's AUTH partition alone.
 func TestTenantIsolationOnlyTheBootstrapTransitionReachesPlatformScope(t *testing.T) {
 	p := tenanttest.Paired(t)
 	store := NewMemoryStore()
 	store.log.enabled = true
-	region, err := domain.ParseRegion(sharedRegion)
-	mustOK(t, err)
-	residency, err := domain.NewResidencyEligibility(region)
-	mustOK(t, err)
+	residency := residencyOf(t)
+	ctx := context.Background()
 
 	for _, f := range []tenanttest.Fixture{p.A, p.B} {
 		provisioned, err := domain.ProvisionAccount(f.Scope, residency)
 		mustOK(t, err)
 		authKey, err := accountKey(f.Scope)
 		mustOK(t, err)
+		ledgerKey, err := reservationKey(f.Scope)
+		mustOK(t, err)
 		registry, _, err := accountRegistry{}.entryKeys(sk.PlatformScope(), f.Tenant)
 		mustOK(t, err)
 
 		store.log.entries = nil
-		mustOK(t, store.PutAccount(f.Scope, provisioned))
+		mustOK(t, store.Bootstrapper().Bootstrap(ctx, f.Scope, provisioned, reservationFor(t, f.Scope)))
 		writes := writesOf(store.log)
-		if len(writes) != 2 || writes[0].space != spaceOrch || writes[0].partition != registry.String() ||
-			writes[1].space != spaceAuth || writes[1].partition != authKey.String() {
-			t.Fatalf("%s bootstrap wrote %+v, want the registry entry and the AUTH account", f.Name, writes)
+		if len(writes) != 3 || writes[0].space != spaceErasure || writes[0].partition != ledgerKey.String() ||
+			writes[1].space != spaceOrch || writes[1].partition != registry.String() ||
+			writes[2].space != spaceAuth || writes[2].partition != authKey.String() {
+			t.Fatalf("%s bootstrap wrote %+v, want the reservation, the registry entry and the AUTH account", f.Name, writes)
 		}
 
 		active, err := provisioned.Activate()
 		mustOK(t, err)
 		store.log.entries = nil
-		mustOK(t, store.PutAccount(f.Scope, active))
+		mustOK(t, store.Administration().Save(ctx, f.Scope, active, provisioned.TenantEpoch()))
 		suspending, err := active.RequestSuspension()
 		mustOK(t, err)
-		mustOK(t, store.Administration().Save(context.Background(), f.Scope, suspending, active.TenantEpoch()))
+		mustOK(t, store.Administration().Save(ctx, f.Scope, suspending, active.TenantEpoch()))
 		for _, w := range writesOf(store.log) {
 			if w.space != spaceAuth || w.partition != authKey.String() {
 				t.Errorf("%s: a later account write reached %s %q", f.Name, w.space, w.partition)
@@ -593,17 +593,27 @@ func TestTenantIsolationOnlyTheBootstrapTransitionReachesPlatformScope(t *testin
 		}
 	}
 
-	// A refused bootstrap writes nothing, in either scope.
+	// A refused bootstrap writes nothing, in any namespace or scope.
 	store.log.entries = nil
 	foreign, err := domain.ProvisionAccount(p.A.Scope, residency)
 	mustOK(t, err)
+	own, err := domain.ProvisionAccount(p.B.Scope, residency)
+	mustOK(t, err)
+	activeB, err := own.Activate()
+	mustOK(t, err)
 	fresh := NewMemoryStore()
 	fresh.log.enabled = true
+	bootstrap := fresh.Bootstrapper().Bootstrap
 	for name, attempt := range map[string]func() error{
-		"a zero account":         func() error { return fresh.PutAccount(p.B.Scope, domain.TenantAccount{}) },
-		"another tenant account": func() error { return fresh.PutAccount(p.B.Scope, foreign) },
-		"the platform scope":     func() error { return fresh.PutAccount(sk.PlatformScope(), foreign) },
-		"an unset scope":         func() error { return fresh.PutAccount(sk.DataScope{}, foreign) },
+		"a zero account":             func() error { return bootstrap(ctx, p.B.Scope, domain.TenantAccount{}, reservationFor(t, p.B.Scope)) },
+		"another tenant account":     func() error { return bootstrap(ctx, p.B.Scope, foreign, reservationFor(t, p.B.Scope)) },
+		"a zero reservation":         func() error { return bootstrap(ctx, p.B.Scope, own, domain.TenantErasureRecord{}) },
+		"another tenant reservation": func() error { return bootstrap(ctx, p.B.Scope, own, reservationFor(t, p.A.Scope)) },
+		"an account past provisioning": func() error {
+			return bootstrap(ctx, p.B.Scope, activeB, reservationFor(t, p.B.Scope))
+		},
+		"the platform scope": func() error { return bootstrap(ctx, sk.PlatformScope(), foreign, reservationFor(t, p.A.Scope)) },
+		"an unset scope":     func() error { return bootstrap(ctx, sk.DataScope{}, foreign, reservationFor(t, p.A.Scope)) },
 	} {
 		if err := attempt(); err == nil {
 			t.Errorf("%s: the bootstrap was accepted", name)
@@ -612,7 +622,7 @@ func TestTenantIsolationOnlyTheBootstrapTransitionReachesPlatformScope(t *testin
 	if writes := writesOf(fresh.log); len(writes) != 0 {
 		t.Errorf("refused bootstraps wrote %+v", writes)
 	}
-	if len(fresh.orch.items) != 0 || len(fresh.auth.items) != 0 || len(fresh.auth.inventory.entries) != 0 {
+	if len(fresh.orch.items) != 0 || len(fresh.auth.items) != 0 || len(fresh.auth.inventory.entries) != 0 || len(fresh.ledger.items) != 0 {
 		t.Errorf("refused bootstraps left items behind")
 	}
 }

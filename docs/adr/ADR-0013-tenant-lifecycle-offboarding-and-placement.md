@@ -285,9 +285,17 @@ RES-TEN-002.
 - Never-reuse fixtures: re-provisioning a tombstoned ID must be denied; a restore
   carrying a pre-tombstone image must be quarantined by the erasure-ledger replay
   (RB-17); an orphan bootstrap receipt must reserve or deny the ID instead of
-  selecting a new one. **No such fixtures exist yet:** they are WP-2.5A and
-  WP-2.7 deliverables, first evidenced at G7, with the RB-17 restore drill in
-  WP-9.3 at G9.
+  selecting a new one. **The first exists, in the in-memory harness only:**
+  Tenant Management's store keeps the DATA-16 reservation and tombstone in
+  their own `TENANT#<t>#ERASURE#...` namespace, created once by the bootstrap
+  and terminal transactions and outside the tenant inventory, and
+  `internal/tenantmanagement/adapters/outbound/ledger_internal_test.go` and
+  `test/pipeline/erasure_replay_test.go` deny re-provisioning a tombstoned or
+  live ID with Tenant A/B/Platform fixtures. That is Proposed code with no
+  authority, not the real-credential ledger negatives above. The restore
+  quarantine and the orphan-receipt fixtures do not exist yet: they are
+  WP-2.5A and WP-2.7 deliverables, first evidenced at G7, with the RB-17
+  restore drill in WP-9.3 at G9.
 - Placement drill or tabletop rehearsal against RB-18 and NFR-TEN-008:
   pending-placement rows must be invisible to every business read and dispatcher
   filter; a missing, duplicate or disagreeing prepared, fenced, ready or activated

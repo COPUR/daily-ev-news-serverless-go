@@ -65,6 +65,13 @@ func authGaps(t *testing.T, store *MemoryStore, fixtures ...tenanttest.Fixture) 
 			}
 		}
 	}
+	for pk, partition := range store.ledger.items {
+		for sortKey := range partition {
+			if _, ok := listed[pk+"|"+sortKey]; ok {
+				gaps = append(gaps, pk+"|"+sortKey+" is a DATA-16 ledger item and is inventoried")
+			}
+		}
+	}
 	for key := range listed {
 		if !stored[key] {
 			gaps = append(gaps, key+" is listed but not stored")

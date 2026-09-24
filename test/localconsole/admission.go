@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -44,6 +45,10 @@ const (
 	// something; no stage reads the profile yet, so the name is the harness's.
 	seedFeature = "localconsole-pages"
 	seedQuota   = 1000
+	// seedBootstrapReceipt is the identity of the bootstrap receipt each
+	// seeded tenant is provisioned against. The console has no security
+	// journal; the receipt is the harness's, like the rest of the seed.
+	seedBootstrapReceipt = "sjr-localconsole-bootstrap"
 )
 
 // admissions is the seeded store and the use case over it. For yields the
@@ -72,7 +77,8 @@ func newAdmissions(tenants, subjects []string, placement string, contexts []stri
 		}
 	}
 	svc, err := application.NewAdmissionService(
-		store.Accounts(), store.Memberships(), store.Placements(), store.Entitlements(), store.Authorities(), store.Allowlist(), clock,
+		store.Accounts(), store.Memberships(), store.Placements(), store.Entitlements(), store.Authorities(), store.Allowlist(),
+		store.Ledger(), clock,
 	)
 	if err != nil {
 		return nil, err
@@ -85,9 +91,11 @@ func (a *admissions) For(boundedContext string) (httpauth.AdmissionSource, error
 	return inbound.NewInProcessAdmission(a.svc, boundedContext, a.ids)
 }
 
-// seedTenant writes one admissible tenant: an active account, a placement in
-// the console's cell inside its residency, an entitlement profile, an
-// authority binding per context, and one membership per subject.
+// seedTenant writes one admissible tenant: an account filed by the bootstrap
+// transaction with its never-reuse reservation and then activated, a
+// placement in the console's cell inside its residency, an entitlement
+// profile, an authority binding per context, and one membership per subject.
+// A tenant named twice is refused, as re-provisioning an identifier is.
 func seedTenant(store *outbound.MemoryStore, tenant string, subjects []string, placement string, contexts []string) error {
 	requested, err := domain.ParseRequestedTenant(tenant)
 	if err != nil {
@@ -133,8 +141,20 @@ func seedTenant(store *outbound.MemoryStore, tenant string, subjects []string, p
 	if err != nil {
 		return err
 	}
+	bootstrap, err := domain.NewSecurityReceipt(scope, domain.ReceiptTenantBootstrap, 1, seedBootstrapReceipt)
+	if err != nil {
+		return err
+	}
+	reservation, err := domain.ReserveErasureRecord(scope, bootstrap)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	if err := store.Bootstrapper().Bootstrap(ctx, scope, provisioned, reservation); err != nil {
+		return fmt.Errorf("localconsole: CONSOLE_TENANTS entry %q: %w", tenant, err)
+	}
 	steps := []error{
-		store.PutAccount(scope, account),
+		store.Administration().Save(ctx, scope, account, provisioned.TenantEpoch()),
 		store.PutPlacement(scope, placed),
 		store.PutEntitlements(scope, profile),
 	}
