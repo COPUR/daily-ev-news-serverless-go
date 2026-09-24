@@ -131,7 +131,7 @@ func (s *Service) CreateNewsletter(ctx context.Context, tctx sk.TenantContext, c
 	if err := s.content.Put(ctx, scope, hash, cmd.Body); err != nil {
 		return DocumentResult{}, s.translate(err, "the body could not be stored")
 	}
-	if err := s.documents.Create(ctx, scope, doc, events); err != nil {
+	if err := s.documents.Create(ctx, scope, tctx.Epochs(), doc, events); err != nil {
 		return DocumentResult{}, s.translate(err, "the newsletter could not be recorded")
 	}
 	return resultOf(doc), nil
@@ -163,7 +163,7 @@ func (s *Service) AddVersion(ctx context.Context, tctx sk.TenantContext, cmd Add
 	if err := s.content.Put(ctx, scope, hash, cmd.Body); err != nil {
 		return DocumentResult{}, s.translate(err, "the body could not be stored")
 	}
-	return s.commit(ctx, scope, doc, cmd.ExpectedVersion, events)
+	return s.commit(ctx, tctx, scope, doc, cmd.ExpectedVersion, events)
 }
 
 // RollBack creates a new version holding what an earlier one held.
@@ -197,7 +197,7 @@ func (s *Service) RollBack(ctx context.Context, tctx sk.TenantContext, cmd RollB
 	if err != nil {
 		return DocumentResult{}, s.translate(err, "the rollback was refused")
 	}
-	return s.commit(ctx, scope, doc, cmd.ExpectedVersion, events)
+	return s.commit(ctx, tctx, scope, doc, cmd.ExpectedVersion, events)
 }
 
 // Approve binds a person's approval to one exact version.
@@ -233,7 +233,7 @@ func (s *Service) Approve(ctx context.Context, tctx sk.TenantContext, cmd Approv
 	if err != nil {
 		return DocumentResult{}, s.translate(err, "the approval was refused")
 	}
-	return s.commit(ctx, scope, doc, cmd.ExpectedVersion, events)
+	return s.commit(ctx, tctx, scope, doc, cmd.ExpectedVersion, events)
 }
 
 // MarkSent records that readers received the approved version.
@@ -254,7 +254,7 @@ func (s *Service) MarkSent(ctx context.Context, tctx sk.TenantContext, cmd MarkS
 	if err != nil {
 		return DocumentResult{}, s.translate(err, "the send was refused")
 	}
-	return s.commit(ctx, scope, doc, cmd.ExpectedVersion, events)
+	return s.commit(ctx, tctx, scope, doc, cmd.ExpectedVersion, events)
 }
 
 // Archive withdraws a document from use.
@@ -275,7 +275,7 @@ func (s *Service) Archive(ctx context.Context, tctx sk.TenantContext, cmd Archiv
 	if err != nil {
 		return DocumentResult{}, s.translate(err, "the archival was refused")
 	}
-	return s.commit(ctx, scope, doc, cmd.ExpectedVersion, events)
+	return s.commit(ctx, tctx, scope, doc, cmd.ExpectedVersion, events)
 }
 
 // GetNewsletter reads one document.
@@ -371,11 +371,13 @@ func (s *Service) loadVersion(ctx context.Context, scope sk.DataScope, doc *doma
 	return version, nil
 }
 
-func (s *Service) commit(ctx context.Context, scope sk.DataScope, doc *domain.NewsletterDocument, expected uint64, events []domain.Event) (DocumentResult, error) {
+func (s *Service) commit(ctx context.Context, tctx sk.TenantContext, scope sk.DataScope, doc *domain.NewsletterDocument, expected uint64, events []domain.Event) (DocumentResult, error) {
 	if expected == 0 {
-		expected = doc.Version() - uint64(len(events))
+		// A change is one step of the aggregate however many facts it
+		// produces: a new version after approval is two facts of one step.
+		expected = doc.Version() - 1
 	}
-	if err := s.documents.Save(ctx, scope, doc, expected, events); err != nil {
+	if err := s.documents.Save(ctx, scope, tctx.Epochs(), doc, expected, events); err != nil {
 		return DocumentResult{}, s.translate(err, "the change could not be recorded")
 	}
 	return resultOf(doc), nil

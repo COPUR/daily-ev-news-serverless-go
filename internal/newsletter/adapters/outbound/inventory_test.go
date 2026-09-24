@@ -12,7 +12,8 @@ import (
 )
 
 // The clause 9 inventory attribute on every newsletter base item (ADR-0003
-// clause 11.7; data key design slice DKP-09, the record half of DKB-08).
+// clause 11.7; data key design slice DKP-09, the record half of DKB-08, and
+// DKP-15, which brought the outbox rows into the document partition).
 // These tests read the store's rows directly, so the inventory is checked
 // against everything that was stored rather than against a list the test
 // keeps in step with the store.
@@ -21,7 +22,7 @@ const secondNewsletter = "nws_9k2m9q4x7b3vn8htgpr61z"
 
 // populateNewsletters gives one tenant the golden document id with three
 // versions and, for Tenant A, a second document. Every version renders a
-// body, so the store holds META, VER and BODY items and the legacy outbox.
+// body, so the store holds META, VER, OUTBOX and BODY items.
 func populateNewsletters(t *testing.T, store *Store, who tenanttest.Fixture, second bool) {
 	t.Helper()
 	svc := newService(t, store)
@@ -33,8 +34,9 @@ func populateNewsletters(t *testing.T, store *Store, who tenanttest.Fixture, sec
 
 // inventoryGaps compares every stored row with the tenants' inventories and
 // describes each disagreement: a base item without the attribute, one missing
-// from its owner's inventory or listed in another's, an outbox row that is
-// listed, an entry that points at nothing, and an entry listed twice.
+// from its owner's inventory or listed in another's, an entry that points at
+// nothing, and an entry listed twice. Outbox rows are base items like any
+// other.
 func inventoryGaps(t *testing.T, store *Store, fixtures ...tenanttest.Fixture) []string {
 	t.Helper()
 	var gaps []string
@@ -59,12 +61,6 @@ func inventoryGaps(t *testing.T, store *Store, fixtures ...tenanttest.Fixture) [
 		key := r.pk + "|" + r.sk
 		stored[key] = true
 		owner, ok := listed[key]
-		if r.kind == kindOutbox {
-			if ok {
-				gaps = append(gaps, key+" is a legacy outbox row and is inventoried")
-			}
-			continue
-		}
 		if invPK, invSK := r.inventoryKeys(); invPK == "" || invSK == "" {
 			gaps = append(gaps, key+" carries no inventory attribute")
 		}
@@ -86,11 +82,11 @@ func inventoryGaps(t *testing.T, store *Store, fixtures ...tenanttest.Fixture) [
 // TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems
 // gives Tenant A and Tenant B the identical document id, identical version
 // numbers and identical body hashes. Each tenant's inventory lists exactly
-// its own META, VER and BODY items, the legacy outbox rows are asserted
-// absent, and the platform and unset scopes have no inventory at all.
+// its own META, VER, OUTBOX and BODY items, and the platform and unset scopes
+// have no inventory at all.
 func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := NewStore()
+	store := newStore(t)
 	populateNewsletters(t, store, p.A, true)
 	populateNewsletters(t, store, p.B, false)
 	ctx := context.Background()
@@ -101,13 +97,15 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *t
 
 	// Tenant A: two documents (META + 3 VER, META + 1 VER) and three bodies,
 	// because the second document's body is the first one's first body.
-	// Tenant B: one document (META + 3 VER) and three bodies.
+	// Tenant B: one document (META + 3 VER) and three bodies. Each document
+	// has one outbox row per event: a draft is two (drafted, version created)
+	// and each further version one, so 4 + 2 for Tenant A and 4 for Tenant B.
 	for _, c := range []struct {
 		fixture tenanttest.Fixture
 		want    map[string]int
 	}{
-		{p.A, map[string]int{kindDocument: 2, kindVersion: 4, kindBody: 3}},
-		{p.B, map[string]int{kindDocument: 1, kindVersion: 3, kindBody: 3}},
+		{p.A, map[string]int{kindDocument: 2, kindVersion: 4, kindBody: 3, kindOutbox: 6}},
+		{p.B, map[string]int{kindDocument: 1, kindVersion: 3, kindBody: 3, kindOutbox: 4}},
 	} {
 		entries, err := store.Inventory(ctx, c.fixture.Scope)
 		if err != nil {
@@ -134,18 +132,9 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *t
 				t.Errorf("%s: the inventory lists %d %s items, want %d", c.fixture.Name, got[kind], kind, n)
 			}
 		}
-		if got[kindOutbox] != 0 {
-			t.Errorf("%s: the inventory lists %d outbox rows", c.fixture.Name, got[kindOutbox])
+		if len(got) != len(c.want) {
+			t.Errorf("%s: the inventory lists kinds %v, want %v", c.fixture.Name, got, c.want)
 		}
-	}
-	outbox := 0
-	for _, r := range store.rows {
-		if r.kind == kindOutbox {
-			outbox++
-		}
-	}
-	if outbox == 0 {
-		t.Error("the fixture wrote no outbox row, so their absence was not tested")
 	}
 
 	for name, c := range map[string]struct {
@@ -166,7 +155,7 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *t
 // without the attribute, whether the index keeps a stale entry or (as a
 // sparse DynamoDB index would) drops it, is reported, and nothing else is.
 func TestTenantIsolationANewsletterItemStrippedOfItsInventoryAttributeIsDetected(t *testing.T) {
-	for _, kind := range []string{kindDocument, kindVersion, kindBody} {
+	for _, kind := range []string{kindDocument, kindVersion, kindBody, kindOutbox} {
 		for _, stale := range []bool{false, true} {
 			name := kind + ", dropped from the index"
 			if stale {
@@ -174,7 +163,7 @@ func TestTenantIsolationANewsletterItemStrippedOfItsInventoryAttributeIsDetected
 			}
 			t.Run(name, func(t *testing.T) {
 				p := tenanttest.Paired(t)
-				store := NewStore()
+				store := newStore(t)
 				populateNewsletters(t, store, p.A, true)
 				populateNewsletters(t, store, p.B, false)
 
@@ -198,6 +187,10 @@ func TestTenantIsolationANewsletterItemStrippedOfItsInventoryAttributeIsDetected
 						record := *r.body
 						record.InvPK, record.InvSK = "", ""
 						r.body = &record
+					case r.outbox != nil:
+						record := *r.outbox
+						record.InvPK, record.InvSK = "", ""
+						r.outbox = &record
 					}
 					if stale {
 						store.rows[key] = r

@@ -259,10 +259,10 @@ func (s stubDocuments) LoadVersion(_ context.Context, _ sk.DataScope, _ domain.N
 	}
 	return domain.Version{}, application.ErrNotFound
 }
-func (s stubDocuments) Create(context.Context, sk.DataScope, *domain.NewsletterDocument, []domain.Event) error {
+func (s stubDocuments) Create(context.Context, sk.DataScope, sk.Epochs, *domain.NewsletterDocument, []domain.Event) error {
 	return s.createErr
 }
-func (s stubDocuments) Save(context.Context, sk.DataScope, *domain.NewsletterDocument, uint64, []domain.Event) error {
+func (s stubDocuments) Save(context.Context, sk.DataScope, sk.Epochs, *domain.NewsletterDocument, uint64, []domain.Event) error {
 	return nil
 }
 func (s stubDocuments) List(context.Context, sk.DataScope, application.PageRequest) (application.DocumentPage, error) {

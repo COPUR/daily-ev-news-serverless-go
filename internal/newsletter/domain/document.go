@@ -248,6 +248,11 @@ func (d *NewsletterDocument) checkCanGrow() error {
 func (d *NewsletterDocument) append(next Version, now time.Time) []Event {
 	d.created = append(d.created, next)
 	d.latest = next.Head()
+	// The change is one step of the aggregate, and every fact it produces
+	// announces the version that step makes. A supersession stamped with the
+	// version before it would name the approval's commit, not this one, and
+	// two facts of two commits would claim one aggregate version.
+	d.touch(now)
 	events := []Event{}
 	if d.state == StateApproved {
 		// The approval is dropped rather than kept: content nobody approved
@@ -256,12 +261,11 @@ func (d *NewsletterDocument) append(next Version, now time.Time) []Event {
 		d.approval = Approval{}
 		d.state = StateDraft
 		events = append(events, ApprovalSuperseded{
-			eventBase:  d.base(EventApprovalSuperseded, now.UTC()),
+			eventBase:  d.base(EventApprovalSuperseded, d.updatedAt),
 			Version:    withdrawn.VersionNumber(),
 			ApprovedBy: withdrawn.ApprovedBy(),
 		})
 	}
-	d.touch(now)
 	return append(events, VersionCreated{eventBase: d.base(EventVersionCreated, d.updatedAt), Version: versionFactOf(next)})
 }
 

@@ -119,7 +119,10 @@ func wire(t *testing.T) *platform {
 		t.Fatalf("projector: %v", err)
 	}
 
-	nwsStore := nwsout.NewStore()
+	nwsStore, err := nwsout.NewStore(cell)
+	if err != nil {
+		t.Fatalf("newsletter store: %v", err)
+	}
 	newsletter, err := nwsapp.NewService(nwsStore.Documents(), nwsStore.Bodies(), clock, ids)
 	if err != nil {
 		t.Fatalf("newsletter: %v", err)

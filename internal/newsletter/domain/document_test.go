@@ -156,6 +156,15 @@ func TestANewVersionAfterApprovalDropsTheApproval(t *testing.T) {
 	if !ok || superseded.ApprovedBy != "editor-7" || superseded.Version != 1 {
 		t.Errorf("the superseded fact is %+v", events[0])
 	}
+	// Both facts are one change, so both announce the version it made: the
+	// outbox keys its rows by that version, and a supersession stamped with
+	// the approval's version would collide with the approval's own row.
+	for _, e := range events {
+		if e.AggregateVersion() != d.Version() || !e.OccurredAt().Equal(d.UpdatedAt()) {
+			t.Errorf("%s announces version %d at %s; the change made version %d at %s",
+				e.EventName(), e.AggregateVersion(), e.OccurredAt(), d.Version(), d.UpdatedAt())
+		}
+	}
 
 	// Approving the old version now is refused: a newer draft exists.
 	if _, err := d.Approve("editor-7", current(t, d), 1, hash, items, t0); !errors.Is(err, domain.ErrApprovalStale) {

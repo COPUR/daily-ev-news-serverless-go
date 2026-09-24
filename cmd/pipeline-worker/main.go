@@ -263,9 +263,9 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing acquisition: %w", err)
 	}
 
-	// The cell this process runs in is the cell Content's store commits in:
-	// every fact it renders at commit names it, and it keys the pending
-	// outbox index the relay reads.
+	// The cell this process runs in is the cell every store here commits in:
+	// Content's and the newsletter's. Every fact they render at commit names
+	// it, and it keys the pending outbox indexes the relays read.
 	cell, err := keygrammar.ParseCellId(cfg.placement)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline-worker: the placement is not a cell id: %w", err)
@@ -294,7 +294,13 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing the article projector: %w", err)
 	}
 
-	nwsStore := nwsout.NewStore()
+	// The newsletter store commits in the same cell: EVT-NWS-001 names it and
+	// the pending outbox index is keyed by it. Nothing in this process relays
+	// that fact yet, because nothing consumes it (ADR-0025 decision 9).
+	nwsStore, err := nwsout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the newsletter store: %w", err)
+	}
 	newsletter, err := nwsapp.NewService(nwsStore.Documents(), nwsStore.Bodies(), clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("composing the newsletter: %w", err)

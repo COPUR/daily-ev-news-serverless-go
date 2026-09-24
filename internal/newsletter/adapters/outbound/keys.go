@@ -23,7 +23,8 @@ import (
 //	listing   GSI1PK = TENANT#<tenantId>#NEWSLETTERS#<bucket>  GSI1SK = NEWSLETTER#<newsletterId>
 //	body      PK = TENANT#<tenantId>#BODY#<sha256:...>         SK = META
 //	inventory INVPK = TENANT#<tenantId>#INVENTORY#<bucket>     INVSK = <TYPE>#<id>#<PK>#<SK>
-//	outbox    see outbox.go (legacy form until DKP-15)
+//	outbox    PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = OUTBOX#V#<020d version>#<03d ordinal>
+//	pending   OPSPK = CELL#<cellId>#OUTBOX#<YYYY-MM-DD>#<shard>  (see outbox.go)
 //
 // NEWSLETTER is the context's own word for the aggregate: the NewsletterDocument
 // is identified by a NewsletterId (nws_), and a document is what a tenant calls
@@ -38,12 +39,12 @@ import (
 // the fixed bucket segment from the first schema version, with one bucket
 // (clause 11.6), and it projects the summary attributes only (clause 11.3).
 //
-// Every base item above, META, each VER child and each body, carries the
-// ADR-0003 clause 9 inventory attribute from its first write (clause 11.7;
-// data key design slice DKP-09), so restore, export and offboarding enumerate
-// a tenant's newsletters without knowing this layout. The listing index entry
-// is a projection of META, not an item, and carries none. The legacy outbox
-// rows carry none either until DKP-15 moves them into the document partition.
+// Every base item above, META, each VER child, each outbox row and each body,
+// carries the ADR-0003 clause 9 inventory attribute from its first write
+// (clause 11.7; data key design slices DKP-09 and DKP-15), so restore, export
+// and offboarding enumerate a tenant's newsletters without knowing this
+// layout. The listing and pending outbox index entries are projections, not
+// items, and carry none.
 //
 // A body is addressed by the hash of its own bytes, which makes storing it
 // idempotent: two versions with identical content, in one document or in two
@@ -61,10 +62,14 @@ const (
 
 // Record schema versions. The document, version and body records took their
 // aggregate-partition shape in DKP-03 and the inventory attribute in DKP-09,
-// so they are version 2. The outbox row keeps version 1 until DKP-15 re-keys it.
+// so they are version 2. The outbox row has its own version: it moved from 1
+// to 2 in DKP-15, when it left the tenant-wide TENANT#<t>#NEWSLETTER#OUTBOX
+// partition for the document partition, lost its sequence and its stored
+// domain event, and began to carry the rendered event record, the inventory
+// attribute, the message and the pending-index attributes.
 const (
 	schemaVersion       = 2
-	outboxSchemaVersion = 1
+	outboxSchemaVersion = 2
 )
 
 // listBuckets is the listing index's bucket scheme. Its count is one; raising
