@@ -3,6 +3,7 @@ package inbound_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/inbound"
@@ -354,6 +356,28 @@ type rig struct {
 	logs       *lockedBuffer
 }
 
+// cursorKey is a fixed page-cursor key. Its material is derived from a label
+// at run time, so no key material is written in a source file.
+func cursorKey(t testing.TB, id, label string) cursor.Key {
+	t.Helper()
+	sum := sha256.Sum256([]byte("workflowops cursor fixture " + label))
+	key, err := cursor.NewKey(id, sum[:])
+	if err != nil {
+		t.Fatalf("cursor key: %v", err)
+	}
+	return key
+}
+
+// cursorKeys is a ring of fixed keys: the first signs, the rest still verify.
+func cursorKeys(t testing.TB, signing cursor.Key, previous ...cursor.Key) cursor.KeyRing {
+	t.Helper()
+	ring, err := cursor.NewStaticKeyRing(signing, previous...)
+	if err != nil {
+		t.Fatalf("cursor key ring: %v", err)
+	}
+	return ring
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	p := tenanttest.Paired(t)
@@ -375,6 +399,7 @@ func newRig(t *testing.T) *rig {
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -555,7 +580,8 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	principals, admission, clock := &stubPrincipals{}, &stubAdmission{}, sk.NewFixedClock(p.Now)
-	good := inbound.Options{MaxStaleness: time.Minute}
+	keys := cursorKeys(t, cursorKey(t, "k1", "one"))
+	good := inbound.Options{MaxStaleness: time.Minute, CursorKeys: keys}
 
 	cases := map[string]func() (*inbound.Handler, error){
 		"no service":    func() (*inbound.Handler, error) { return inbound.NewHandler(nil, principals, admission, clock, good) },
@@ -563,7 +589,14 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		"no admission":  func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, nil, clock, good) },
 		"no clock":      func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, admission, nil, good) },
 		"unbounded staleness": func() (*inbound.Handler, error) {
-			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{})
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{CursorKeys: keys})
+		},
+		"no cursor key ring": func() (*inbound.Handler, error) {
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute})
+		},
+		"a cursor key ring with no signing key": func() (*inbound.Handler, error) {
+			var empty *cursor.StaticKeyRing
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute, CursorKeys: empty})
 		},
 	}
 	for name, build := range cases {
@@ -681,17 +714,22 @@ func TestListRunsPagesInRunIdOrderAndClampsTheLimit(t *testing.T) {
 	if got := first.Items[0]; got.IdempotencyKey == "" || got.State != "ACCEPTED" || got.Stage != "ACQUIRE" || got.Version != 1 {
 		t.Errorf("summary = %+v", got)
 	}
-	// The cursor passes back verbatim; the transport never interprets it.
 	if lastSeen := r.store.lastPage(); lastSeen.Cursor != "" || lastSeen.Limit != 2 {
 		t.Errorf("the port saw %+v for the first page", lastSeen)
 	}
-	// The cursor is opaque bytes; a client query-escapes it like any value.
+	// The caller holds a sealed token, never the port's key (DKP-17).
+	storeCursor := "RUN#" + ids[1]
+	if *first.NextCursor == storeCursor || strings.Contains(*first.NextCursor, "#") || strings.Contains(*first.NextCursor, ids[1]) {
+		t.Fatalf("the caller was handed the port's key: %q", *first.NextCursor)
+	}
+	// The token is opaque bytes; a client query-escapes it like any value, and
+	// the transport opens it back into the port's own cursor.
 	second := r.page(runsPath(a) + "?limit=2&cursor=" + url.QueryEscape(*first.NextCursor))
 	if len(second.Items) != 1 || second.Items[0].RunId != ids[2] || second.NextCursor != nil {
 		t.Fatalf("second page = %+v", second)
 	}
-	if lastSeen := r.store.lastPage(); lastSeen.Cursor != *first.NextCursor {
-		t.Errorf("the cursor reached the port as %q, want %q", lastSeen.Cursor, *first.NextCursor)
+	if lastSeen := r.store.lastPage(); lastSeen.Cursor != storeCursor {
+		t.Errorf("the cursor reached the port as %q, want %q", lastSeen.Cursor, storeCursor)
 	}
 
 	// The summary shape is closed: seven fields.

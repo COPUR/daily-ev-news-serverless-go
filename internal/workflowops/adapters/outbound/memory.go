@@ -6,6 +6,7 @@ package outbound
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
@@ -260,12 +261,19 @@ func (s *Store) Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, 
 
 // List pages a tenant's runs through the runs index: every bucket of the
 // scheme, merged in sort-key order, which is start time and then run id. The
-// cursor is the last row's index sort key; it is plain text until DKP-17 signs
-// cursors at the inbound adapter.
+// cursor is the last row's index sort key, and one is accepted only if it
+// re-renders as a key this adapter would build. It is adapter-internal: the
+// inbound adapter seals it before a caller sees it and opens it before it
+// arrives here (DKP-17), so no caller holds a raw key.
 func (s *Store) List(ctx context.Context, scope sk.DataScope, page application.PageRequest) (application.RunPage, error) {
 	partitions, err := runsIndexPartitions(scope)
 	if err != nil {
 		return application.RunPage{}, err
+	}
+	if page.Cursor != "" {
+		if err := checkRunsCursor(page.Cursor); err != nil {
+			return application.RunPage{}, err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -293,6 +301,29 @@ func (s *Store) List(ctx context.Context, scope sk.DataScope, page application.P
 		})
 	}
 	return out, nil
+}
+
+// checkRunsCursor accepts only a runs index sort key this adapter would
+// render.
+func checkRunsCursor(cursor string) error {
+	invalid := &application.Error{Code: application.CodeInvalidCommand, Detail: "the page cursor is not one this listing issued"}
+	parts := strings.Split(cursor, "#")
+	if len(parts) != 4 {
+		return invalid
+	}
+	at, err := keygrammar.ParseKeyTime(parts[1])
+	if err != nil {
+		return invalid
+	}
+	id, err := domain.ParseRunId(parts[3])
+	if err != nil {
+		return invalid
+	}
+	want, err := RunsIndexSortKey(at, id)
+	if err != nil || want.String() != cursor {
+		return invalid
+	}
+	return nil
 }
 
 func runsIndexPartitions(scope sk.DataScope) (map[string]bool, error) {
