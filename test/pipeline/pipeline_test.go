@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +35,8 @@ import (
 	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	cntdomain "github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+
 	dedin "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/inbound"
 	dedout "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
 	dedapp "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
@@ -42,6 +46,9 @@ import (
 )
 
 var at = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+// placement is the cell every store here commits in.
+const placement = "eu-west-1a"
 
 // coverRaw is a validated cover asset correlation. Approval requires one,
 // because an approved article is one someone saw in full.
@@ -83,7 +90,14 @@ func wire(t *testing.T) *platform {
 		t.Fatalf("acquisition: %v", err)
 	}
 
-	contentRepo := cntout.NewMemoryArticleRepository()
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		t.Fatalf("cell: %v", err)
+	}
+	contentRepo, err := cntout.NewMemoryArticleRepository(cell)
+	if err != nil {
+		t.Fatalf("content store: %v", err)
+	}
 	media := cntout.NewStaticMediaGateway()
 	content, err := cntapp.NewService(contentRepo, media, clock, ids)
 	if err != nil {
@@ -163,7 +177,9 @@ func TestAStoryTravelsFromSourceToNewsletter(t *testing.T) {
 	}
 
 	// 4. Content's facts reach Duplicate resolution, which sees two candidates.
+	//    The relay marks what it delivered, so a second pass finds nothing.
 	plat.relayContent(t, ctx, p.A, 2)
+	plat.relayContent(t, ctx, p.A, 0)
 	candidates, err := plat.dedStore.Candidates().Candidates(ctx, p.A.Scope, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +279,7 @@ func TestTenantIsolationAFactNeverCrossesIntoAnotherTenant(t *testing.T) {
 	var accepted *events.Envelope
 	var payload events.RawItemAcceptedV1
 	for _, record := range pending {
-		publication, ok, err := acqout.ToIntegrationEvent(p.A.Scope, acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+		publication, ok, err := acqout.ToIntegrationEvent(p.A.Scope, acqout.Origin{Placement: placement, AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,6 +341,17 @@ func TestRedeliveryOfOneCollectedItemProducesOneArticle(t *testing.T) {
 	}
 	if len(page.Items) != 1 {
 		t.Fatalf("three deliveries left %d articles", len(page.Items))
+	}
+	// The message was claimed once, with the article it produced; the two
+	// redeliveries were recorded no-ops that wrote nothing (ADR-0004 clause 6).
+	claims := 0
+	for _, row := range plat.contentRepo.Rows() {
+		if strings.Contains(row, "#INBOX#") {
+			claims++
+		}
+	}
+	if claims != 1 {
+		t.Fatalf("three deliveries of one message left %d inbox claims", claims)
 	}
 }
 
@@ -409,7 +436,7 @@ func (p *platform) collectOne(t *testing.T, ctx context.Context, fixture tenantt
 	}
 	for _, record := range pending {
 		publication, ok, err := acqout.ToIntegrationEvent(fixture.Scope,
-			acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+			acqout.Origin{Placement: placement, AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,8 +458,12 @@ func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture t
 	}
 	seen := map[string]struct{}{}
 	for _, record := range pending {
+		// Each fact carries its own stable identity, as the durable outbox
+		// Acquisition gains in DKP-13 will render at commit: Content's inbox
+		// claims by it, so two facts sharing one id would be one message.
+		eventId := fmt.Sprintf("evt_acq_%020d", record.Sequence)
 		publication, ok, err := acqout.ToIntegrationEvent(fixture.Scope,
-			acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+			acqout.Origin{Placement: placement, AuthorityEpoch: 1, TenantEpoch: 1}, eventId, record.Event)
 		if err != nil {
 			t.Fatalf("mapping %s: %v", record.EventName, err)
 		}
@@ -458,31 +489,61 @@ func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture t
 	return out
 }
 
-// relayContent delivers Content's normalization facts to Duplicate resolution,
-// also twice each.
+// relayContent is Content's outbox relay, standing in for FN-EVT-01/02, and
+// it follows the relay contract: discover through the worker-only pending
+// index, take only this tenant's entries, reload each row under the tenant
+// its entry names, deliver the message the commit rendered, then mark the row
+// dispatched. Normalization facts go to Duplicate resolution, twice each on
+// purpose; a fact nobody here subscribes to is dispatched to nobody, as a bus
+// with no matching rule would. It checks how many normalization facts it
+// delivered.
 func (p *platform) relayContent(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) {
 	t.Helper()
-	pending, err := p.contentRepo.PendingOutbox(fixture.Scope)
+	bucket, err := cntout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := cntout.PendingOutboxShards()
 	if err != nil {
 		t.Fatal(err)
 	}
 	delivered := 0
-	for _, record := range pending {
-		publication, ok, err := cntout.ToIntegrationEvent(fixture.Scope,
-			cntout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("mapping %s: %v", record.EventName, err)
-		}
-		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
-			continue
-		}
-		payload := publication.Payload.(events.ArticleNormalizedV1)
-		for delivery := 0; delivery < 2; delivery++ {
-			if err := p.projector.Handle(ctx, fixture.Context, publication.Envelope, payload); err != nil {
-				t.Fatalf("projecting %s (delivery %d): %v", payload.ArticleId, delivery+1, err)
+	for _, shard := range shards {
+		after := ""
+		for {
+			page, err := p.contentRepo.PendingOutbox(ctx, cntout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+			if err != nil {
+				t.Fatal(err)
 			}
+			for _, fact := range page.Facts {
+				if !fact.Tenant.Equal(fixture.Tenant) {
+					continue
+				}
+				msg, err := p.contentRepo.LoadPending(ctx, fact.Scope(), fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s: %v", fact.EventId, err)
+				}
+				if msg.Envelope.EventType == events.ArticleNormalized {
+					payload, err := events.DecodePayload[events.ArticleNormalizedV1](msg.Envelope)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for delivery := 0; delivery < 2; delivery++ {
+						if err := p.projector.Handle(ctx, fixture.Context, msg.Envelope, payload); err != nil {
+							t.Fatalf("projecting %s (delivery %d): %v", payload.ArticleId, delivery+1, err)
+						}
+					}
+					delivered++
+				}
+				if err := p.contentRepo.MarkDispatched(ctx, fact.Scope(), fact.Key); err != nil {
+					t.Fatalf("marking %s dispatched: %v", fact.EventId, err)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			after = page.NextCursor
 		}
-		delivered++
 	}
 	if delivered != want {
 		t.Fatalf("content published %d normalization facts, want %d", delivered, want)
@@ -523,23 +584,31 @@ func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest
 }
 
 // recordsItsOrigin asks the store whether the article still carries the raw
-// item it was normalized from, which is the end of the chain this test follows.
+// item it was normalized from, which is the end of the chain this test
+// follows: the drafting row its commit wrote names the origin, whether or not
+// the relay has dispatched it since.
 func recordsItsOrigin(t *testing.T, ctx context.Context, plat *platform, fixture tenanttest.Fixture, articleId string) bool {
 	t.Helper()
-	pending, err := plat.contentRepo.PendingOutbox(fixture.Scope)
+	id, err := cntdomain.ParseArticleId(articleId)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range pending {
-		publication, ok, err := cntout.ToIntegrationEvent(fixture.Scope,
-			cntout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+	rows, err := plat.contentRepo.OutboxOf(ctx, fixture.Scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.EventName != cntdomain.EventArticleDrafted || row.Message == "" {
+			continue
+		}
+		envelope, err := events.Decode([]byte(row.Message))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
-			continue
+		payload, err := events.DecodePayload[events.ArticleNormalizedV1](envelope)
+		if err != nil {
+			t.Fatal(err)
 		}
-		payload := publication.Payload.(events.ArticleNormalizedV1)
 		if payload.ArticleId == articleId && payload.RawItemId != "" && payload.SourceHash != "" {
 			return true
 		}

@@ -11,7 +11,9 @@
 package domain
 
 import (
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
@@ -496,6 +498,9 @@ func (a *Article) ProposeEnrichment(provenance Provenance, proposal string, expe
 	if provenance.IsZero() {
 		return nil, newError(CodeInvalidActor, "an enrichment names its provenance")
 	}
+	if err := checkProposal(proposal); err != nil {
+		return nil, err
+	}
 	switch a.state {
 	case StateDraft, StateUnderReview:
 	default:
@@ -512,6 +517,22 @@ func (a *Article) ProposeEnrichment(provenance Provenance, proposal string, expe
 		Provenance: provenance,
 		Proposal:   proposal,
 	}}, nil
+}
+
+// checkProposal holds a proposal to MaxProposalBytes of valid UTF-8 and
+// refuses an empty one: a proposal of nothing records nothing, and a proposal
+// the outbox row cannot hold is refused here rather than at the storage edge.
+// The error names the bound, never the proposal: it is model output.
+func checkProposal(proposal string) error {
+	switch {
+	case strings.TrimSpace(proposal) == "":
+		return newError(CodeInvalidProposal, "an enrichment proposal is empty")
+	case len(proposal) > MaxProposalBytes:
+		return newError(CodeInvalidProposal, "an enrichment proposal is %d bytes, maximum %d", len(proposal), MaxProposalBytes)
+	case !utf8.ValidString(proposal):
+		return newError(CodeInvalidProposal, "an enrichment proposal is not valid UTF-8")
+	}
+	return nil
 }
 
 // RehydrateRevision rebuilds a stored revision. It is for outbound adapters, and

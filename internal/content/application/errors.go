@@ -14,6 +14,9 @@ const (
 	CodeMediaUnavailable Code = "editorial_media_gateway_unavailable"
 	CodeInvalidCommand   Code = "editorial_invalid_command"
 	CodeMisconfigured    Code = "editorial_service_misconfigured"
+	// CodeAlreadyConsumed: an inbox claim for this consumer and message
+	// already exists in this scope, so the delivery is a redelivery.
+	CodeAlreadyConsumed Code = "editorial_message_already_consumed"
 )
 
 // Error carries a stable Code and a detail safe to log.
@@ -58,4 +61,5 @@ var (
 	ErrMediaUnavailable = &Error{Code: CodeMediaUnavailable}
 	ErrInvalidCommand   = &Error{Code: CodeInvalidCommand}
 	ErrMisconfigured    = &Error{Code: CodeMisconfigured}
+	ErrAlreadyConsumed  = &Error{Code: CodeAlreadyConsumed}
 )

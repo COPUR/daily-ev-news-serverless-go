@@ -21,7 +21,7 @@ func seed(t *testing.T, repo *outbound.MemoryArticleRepository, scope sk.DataSco
 	if err != nil {
 		t.Fatalf("DraftArticle: %v", err)
 	}
-	if err := repo.Create(context.Background(), scope, article, events); err != nil {
+	if err := repo.Create(context.Background(), scope, testFences, article, events); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	return article
@@ -29,11 +29,11 @@ func seed(t *testing.T, repo *outbound.MemoryArticleRepository, scope sk.DataSco
 
 func TestCreateRefusesADuplicateAndSaveRequiresTheStoredVersion(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	article := seed(t, repo, p.A.Scope, p.Now)
 
-	if err := repo.Create(ctx, p.A.Scope, article, nil); !errors.Is(err, application.ErrAlreadyExists) {
+	if err := repo.Create(ctx, p.A.Scope, testFences, article, nil); !errors.Is(err, application.ErrAlreadyExists) {
 		t.Errorf("duplicate Create = %v, want ErrAlreadyExists", err)
 	}
 
@@ -41,10 +41,10 @@ func TestCreateRefusesADuplicateAndSaveRequiresTheStoredVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
-	if err := repo.Save(ctx, p.A.Scope, article, 99, events); !errors.Is(err, application.ErrVersionConflict) {
+	if err := repo.Save(ctx, p.A.Scope, testFences, article, 99, events); !errors.Is(err, application.ErrVersionConflict) {
 		t.Errorf("Save with a stale version = %v, want ErrVersionConflict", err)
 	}
-	if err := repo.Save(ctx, p.A.Scope, article, 1, events); err != nil {
+	if err := repo.Save(ctx, p.A.Scope, testFences, article, 1, events); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -59,51 +59,21 @@ func TestCreateRefusesADuplicateAndSaveRequiresTheStoredVersion(t *testing.T) {
 
 func TestSaveOfAnUnknownArticleIsNotFound(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	article, events, err := domain.DraftArticle(p.A.Scope, mustArticleId(t, articleARaw),
 		mustHeadline(t, "h"), mustBody(t, "b"), mustLocale(t, "en"), mustHumanProvenance(t, "e"), p.Now)
 	if err != nil {
 		t.Fatalf("DraftArticle: %v", err)
 	}
-	if err := repo.Save(context.Background(), p.A.Scope, article, 1, events); !errors.Is(err, application.ErrNotFound) {
+	if err := repo.Save(context.Background(), p.A.Scope, testFences, article, 1, events); !errors.Is(err, application.ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
-	}
-}
-
-// Delivery is at least once, so marking a fact delivered twice is a no-op.
-func TestOutboxDeliveryIsIdempotent(t *testing.T) {
-	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
-	seed(t, repo, p.A.Scope, p.Now)
-
-	pending, err := repo.PendingOutbox(p.A.Scope)
-	if err != nil {
-		t.Fatalf("PendingOutbox: %v", err)
-	}
-	if len(pending) != 1 {
-		t.Fatalf("pending = %d, want 1", len(pending))
-	}
-	for range 2 {
-		if err := repo.MarkDelivered(p.A.Scope, pending[0].SK); err != nil {
-			t.Fatalf("MarkDelivered: %v", err)
-		}
-	}
-	after, err := repo.PendingOutbox(p.A.Scope)
-	if err != nil {
-		t.Fatalf("PendingOutbox: %v", err)
-	}
-	if len(after) != 0 {
-		t.Errorf("pending after delivery = %d, want 0", len(after))
-	}
-	if err := repo.MarkDelivered(p.A.Scope, "SEQ#00000000000000000099#nope"); !errors.Is(err, application.ErrNotFound) {
-		t.Errorf("marking an unknown fact = %v, want ErrNotFound", err)
 	}
 }
 
 // The whole stack, wired the way cmd wires it: real repository, real gateway.
 func TestServiceOverTheRealRepositoryRunsTheWorkflow(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newRepo(t), outbound.NewStaticMediaGateway()
 	if err := gw.Validate(p.A.Scope, mustCover(t)); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -143,44 +113,60 @@ func TestServiceOverTheRealRepositoryRunsTheWorkflow(t *testing.T) {
 		t.Fatalf("state = %s", res.State)
 	}
 
-	pending, err := repo.PendingOutbox(p.A.Scope)
+	// Every committed event has a row in the article's partition, in version
+	// order; the ones that cross the boundary are pending. A person typed
+	// this article, so its drafting stays local (ADR-0026 decision 2).
+	id := mustArticleId(t, res.ArticleId)
+	rows, err := repo.OutboxOf(ctx, p.A.Scope, id)
 	if err != nil {
-		t.Fatalf("PendingOutbox: %v", err)
+		t.Fatalf("OutboxOf: %v", err)
 	}
-	want := []string{
-		domain.EventArticleDrafted,
-		domain.EventArticleSubmittedForReview,
-		domain.EventArticleRevisionApproved,
-		domain.EventArticlePublished,
+	want := []struct {
+		name    string
+		pending bool
+	}{
+		{domain.EventArticleDrafted, false},
+		{domain.EventArticleSubmittedForReview, true},
+		{domain.EventArticleRevisionApproved, true},
+		{domain.EventArticlePublished, true},
 	}
-	if len(pending) != len(want) {
-		t.Fatalf("pending facts = %d, want %d", len(pending), len(want))
+	if len(rows) != len(want) {
+		t.Fatalf("outbox rows = %d, want %d", len(rows), len(want))
 	}
-	for i, name := range want {
-		if pending[i].EventName != name {
-			t.Errorf("fact %d = %q, want %q", i, pending[i].EventName, name)
+	for i, w := range want {
+		if rows[i].EventName != w.name || rows[i].Pending() != w.pending || (rows[i].Message != "") != w.pending {
+			t.Errorf("row %d = %q pending=%v, want %q pending=%v", i, rows[i].EventName, rows[i].Pending(), w.name, w.pending)
 		}
-		if pending[i].AggregateVersion != uint64(i+1) {
-			t.Errorf("fact %d version = %d, want %d", i, pending[i].AggregateVersion, i+1)
+		if rows[i].AggregateVersion != uint64(i+1) || rows[i].Ordinal != 0 {
+			t.Errorf("row %d is at version %d ordinal %d, want %d and 0", i, rows[i].AggregateVersion, rows[i].Ordinal, i+1)
 		}
+	}
+	facts := allPending(t, repo, p.Now)
+	if len(facts) != 3 {
+		t.Fatalf("pending facts = %d, want 3", len(facts))
 	}
 
 	// Tenant B sees none of it.
 	if _, err := svc.GetArticle(ctx, p.B.Context, "", res.ArticleId); !application.IsNotFound(err) {
 		t.Errorf("tenant B read tenant A's published article: %v", err)
 	}
-	bPending, err := repo.PendingOutbox(p.B.Scope)
+	bRows, err := repo.OutboxOf(ctx, p.B.Scope, id)
 	if err != nil {
-		t.Fatalf("PendingOutbox for B: %v", err)
+		t.Fatalf("OutboxOf for B: %v", err)
 	}
-	if len(bPending) != 0 {
-		t.Errorf("tenant B's outbox has %d facts from tenant A's work", len(bPending))
+	if len(bRows) != 0 {
+		t.Errorf("tenant B's partition holds %d outbox rows from tenant A's work", len(bRows))
+	}
+	for _, fact := range facts {
+		if !fact.Tenant.Equal(p.A.Tenant) {
+			t.Errorf("a pending fact of tenant A's work names %s", fact.Tenant)
+		}
 	}
 }
 
 func TestListingPagesWithinOneScope(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	at := p.Now
 
@@ -193,7 +179,7 @@ func TestListingPagesWithinOneScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DraftArticle: %v", err)
 		}
-		if err := repo.Create(ctx, p.A.Scope, article, events); err != nil {
+		if err := repo.Create(ctx, p.A.Scope, testFences, article, events); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 	}

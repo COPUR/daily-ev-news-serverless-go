@@ -125,32 +125,6 @@ type PublicationRecord struct {
 	PublishedAt string `json:"publishedAt" dynamodbav:"publishedAt"`
 }
 
-// OutboxRecord is one pending integration fact, written in the same atomic
-// commit as the aggregate that produced it.
-//
-// Event is the domain event the row announces, carried in memory only. A relay
-// needs it to build the message: a row that records that a fact happened but
-// cannot reproduce the fact is a log line, not an outbox.
-//
-// Holding it in memory is a stand-in, and a known one. A durable outbox stores
-// the rendered envelope and payload at commit time, so that what is sent is
-// decided by the transaction rather than by whichever version of the mapper the
-// relay happens to be running. That change belongs with the storage adapter
-// (ADR-0003/0004), which is cloud-tier work.
-type OutboxRecord struct {
-	Event            domain.Event `json:"-" dynamodbav:"-"`
-	PK               string       `json:"pk" dynamodbav:"pk"`
-	SK               string       `json:"sk" dynamodbav:"sk"`
-	SchemaVersion    int          `json:"schemaVersion" dynamodbav:"schemaVersion"`
-	TenantId         string       `json:"tenantId" dynamodbav:"tenantId"`
-	EventName        string       `json:"eventName" dynamodbav:"eventName"`
-	AggregateId      string       `json:"aggregateId" dynamodbav:"aggregateId"`
-	AggregateVersion uint64       `json:"aggregateVersion" dynamodbav:"aggregateVersion"`
-	OccurredAt       string       `json:"occurredAt" dynamodbav:"occurredAt"`
-	Sequence         uint64       `json:"sequence" dynamodbav:"sequence"`
-	Delivered        bool         `json:"delivered" dynamodbav:"delivered"`
-}
-
 // formatTime renders a timestamp attribute. It is not a key format: keys use
 // keygrammar.KeyTime, which is fixed width (ADR-0003 clause 11.4).
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -537,30 +511,4 @@ func fromPublicationRecord(pr PublicationRecord) (domain.Publication, error) {
 		return domain.Publication{}, err
 	}
 	return domain.RehydratePublication(revision, hash, cover, actor, publishedAt)
-}
-
-// ToOutboxRecord maps a domain event to its stored form.
-func ToOutboxRecord(scope sk.DataScope, sequence uint64, e domain.Event) (OutboxRecord, error) {
-	if e == nil {
-		return OutboxRecord{}, &KeyError{detail: "no event to map"}
-	}
-	if !e.Scope().Equal(scope) {
-		return OutboxRecord{}, &KeyError{detail: "the event does not belong to the scope it is being written under"}
-	}
-	pk, err := OutboxPartitionKey(scope)
-	if err != nil {
-		return OutboxRecord{}, err
-	}
-	sortKey, err := OutboxSortKey(sequence, e.EventName())
-	if err != nil {
-		return OutboxRecord{}, err
-	}
-	tenant, _ := scope.TenantId()
-	return OutboxRecord{
-		Event: e,
-		PK:    pk, SK: sortKey, SchemaVersion: outboxSchemaVersion,
-		TenantId: tenant.String(), EventName: e.EventName(),
-		AggregateId: e.AggregateId().String(), AggregateVersion: e.AggregateVersion().Uint(),
-		OccurredAt: formatTime(e.OccurredAt()), Sequence: sequence,
-	}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
+	cntout "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -440,5 +441,89 @@ func TestArticleTextsRefusesARevisionThatIsNotCurrent(t *testing.T) {
 	// Nor is it readable under the platform scope.
 	if _, _, _, err := texts.Text(ctx, sk.PlatformScope(), state.articleId, state.revision); err == nil {
 		t.Error("the platform scope read tenant A's article text")
+	}
+}
+
+// pendingContentFacts counts the pending content facts of each tenant in the
+// cell's index for the test clock's day.
+func pendingContentFacts(t *testing.T, plat *platform) map[string]int {
+	t.Helper()
+	bucket, err := cntout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := cntout.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, shard := range shards {
+		page, err := plat.contentRepo.PendingOutbox(context.Background(), cntout.PendingPageRequest{Bucket: bucket, Shard: shard, Limit: cntapp.MaxPageLimit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.NextCursor != "" {
+			t.Fatal("the fixture outgrew one page")
+		}
+		for _, fact := range page.Facts {
+			out[fact.Tenant.String()]++
+		}
+	}
+	return out
+}
+
+// The inline content relay marks what it delivered, so a second pass sends
+// nothing and reads no row; and it relays only the admitted tenant's facts,
+// leaving another tenant's pending entry in the same cell to that tenant's
+// relay. It used to re-project every historical fact on every run.
+func TestTenantIsolationTheContentRelayMarksWhatItDeliveredAndOnlyItsOwnTenants(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+
+	stateB := &pipelineState{}
+	if err := plat.acquire(ctx, p.B.Context, stateB); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.normalize(ctx, p.B.Context, stateB); err != nil {
+		t.Fatal(err)
+	}
+	stateA := &pipelineState{}
+	if err := plat.acquire(ctx, p.A.Context, stateA); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.normalize(ctx, p.A.Context, stateA); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingContentFacts(t, plat); got[p.A.Tenant.String()] != 1 || got[p.B.Tenant.String()] != 1 {
+		t.Fatalf("pending before the relay = %v", got)
+	}
+
+	if err := plat.deduplicate(ctx, p.A.Context, stateA); err != nil {
+		t.Fatalf("deduplicate: %v", err)
+	}
+	got := pendingContentFacts(t, plat)
+	if got[p.A.Tenant.String()] != 0 {
+		t.Errorf("tenant A's delivered fact is still pending: %v", got)
+	}
+	if got[p.B.Tenant.String()] != 1 {
+		t.Errorf("tenant A's relay touched tenant B's pending fact: %v", got)
+	}
+
+	plat.contentRepo.ResetReads()
+	if err := plat.relayContent(ctx, p.A.Context, stateA.normalizedAt); err != nil {
+		t.Fatalf("a second relay pass: %v", err)
+	}
+	for _, read := range plat.contentRepo.Reads() {
+		if !read.Index {
+			t.Errorf("a second relay pass reloaded %s; nothing was pending", read)
+		}
+	}
+	candidates, err := plat.dedStore.Candidates().Candidates(ctx, p.B.Scope, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 {
+		t.Errorf("tenant B holds %d candidates it never relayed", len(candidates))
 	}
 }

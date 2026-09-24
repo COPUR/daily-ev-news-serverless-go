@@ -32,6 +32,8 @@ type call struct {
 type stubRepo struct {
 	stored   map[string]*domain.Article
 	events   map[string][]domain.Event
+	claims   map[string]bool
+	fences   []sk.Epochs
 	calls    []call
 	lastPage application.PageRequest
 	loadErr  error
@@ -39,7 +41,7 @@ type stubRepo struct {
 }
 
 func newStubRepo() *stubRepo {
-	return &stubRepo{stored: map[string]*domain.Article{}, events: map[string][]domain.Event{}}
+	return &stubRepo{stored: map[string]*domain.Article{}, events: map[string][]domain.Event{}, claims: map[string]bool{}}
 }
 
 // key is scope-leading on purpose: it is the same shape the real adapter builds,
@@ -60,8 +62,9 @@ func (r *stubRepo) Load(_ context.Context, scope sk.DataScope, id domain.Article
 	return a, nil
 }
 
-func (r *stubRepo) Create(_ context.Context, scope sk.DataScope, a *domain.Article, events []domain.Event) error {
+func (r *stubRepo) Create(_ context.Context, scope sk.DataScope, fences sk.Epochs, a *domain.Article, events []domain.Event) error {
 	r.calls = append(r.calls, call{"create", scope})
+	r.fences = append(r.fences, fences)
 	k := key(scope, a.Id())
 	if _, exists := r.stored[k]; exists {
 		return application.ErrAlreadyExists
@@ -71,8 +74,28 @@ func (r *stubRepo) Create(_ context.Context, scope sk.DataScope, a *domain.Artic
 	return nil
 }
 
-func (r *stubRepo) Save(_ context.Context, scope sk.DataScope, a *domain.Article, expected domain.Version, events []domain.Event) error {
+// CreateWithClaim models the one transaction: the claim is checked first, and
+// neither the claim nor the article is written unless both conditions hold.
+func (r *stubRepo) CreateWithClaim(_ context.Context, scope sk.DataScope, fences sk.Epochs, claim application.InboxClaim, a *domain.Article, events []domain.Event) error {
+	r.calls = append(r.calls, call{"create-with-claim", scope})
+	r.fences = append(r.fences, fences)
+	c := scope.String() + "|INBOX|" + string(claim.Consumer()) + "|" + claim.MessageId()
+	if r.claims[c] {
+		return application.ErrAlreadyConsumed
+	}
+	k := key(scope, a.Id())
+	if _, exists := r.stored[k]; exists {
+		return application.ErrAlreadyExists
+	}
+	r.claims[c] = true
+	r.stored[k] = a
+	r.events[k] = append(r.events[k], events...)
+	return nil
+}
+
+func (r *stubRepo) Save(_ context.Context, scope sk.DataScope, fences sk.Epochs, a *domain.Article, expected domain.Version, events []domain.Event) error {
 	r.calls = append(r.calls, call{"save", scope})
+	r.fences = append(r.fences, fences)
 	if r.saveErr != nil {
 		return r.saveErr
 	}

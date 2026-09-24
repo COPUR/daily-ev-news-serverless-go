@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
@@ -24,7 +23,7 @@ type listed struct {
 // instants and never appears in the pages of Tenant A.
 func TestTenantIsolationStateListingPagesEveryRowOnceInTimeOrder(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	day := time.Date(2026, 9, 12, 0, 0, 0, 0, time.UTC)
 	whole := day.Add(10 * time.Hour)
@@ -62,7 +61,7 @@ func TestTenantIsolationStateListingPagesEveryRowOnceInTimeOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DraftArticle: %v", err)
 			}
-			if err := repo.Create(ctx, who.Scope, article, events); err != nil {
+			if err := repo.Create(ctx, who.Scope, testFences, article, events); err != nil {
 				t.Fatalf("Create: %v", err)
 			}
 		}
@@ -113,7 +112,7 @@ func TestTenantIsolationStateListingPagesEveryRowOnceInTimeOrder(t *testing.T) {
 
 func TestListingRefusesAForgedCursorAndAnUnboundedWindow(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 	seed(t, repo, p.A.Scope, p.Now)
 

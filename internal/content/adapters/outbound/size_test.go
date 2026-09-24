@@ -59,7 +59,7 @@ func maxSizeArticle(t *testing.T, repo *outbound.MemoryArticleRepository, scope 
 	if err != nil {
 		t.Fatalf("DraftArticle: %v", err)
 	}
-	if err := repo.Create(ctx, scope, article, events); err != nil {
+	if err := repo.Create(ctx, scope, testFences, article, events); err != nil {
 		t.Fatalf("Create at the maximum size: %v", err)
 	}
 	measureMeta(article)
@@ -74,7 +74,7 @@ func maxSizeArticle(t *testing.T, repo *outbound.MemoryArticleRepository, scope 
 		if err != nil {
 			t.Fatalf("Revise %d: %v", i, err)
 		}
-		if err := repo.Save(ctx, scope, article, expected, events); err != nil {
+		if err := repo.Save(ctx, scope, testFences, article, expected, events); err != nil {
 			t.Fatalf("Save of revision %d at the maximum size: %v", i, err)
 		}
 		measureMeta(article)
@@ -98,7 +98,7 @@ func maxSizeArticle(t *testing.T, repo *outbound.MemoryArticleRepository, scope 
 		if err != nil {
 			t.Fatalf("editorial step: %v", err)
 		}
-		if err := repo.Save(ctx, scope, article, expected, events); err != nil {
+		if err := repo.Save(ctx, scope, testFences, article, expected, events); err != nil {
 			t.Fatalf("Save at the maximum size: %v", err)
 		}
 	}
@@ -110,7 +110,7 @@ func maxSizeArticle(t *testing.T, repo *outbound.MemoryArticleRepository, scope 
 // ways, and META does not grow with history.
 func TestMaximumSizeArticleItemsStayWithinTheItemBudget(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	article, metaSizes := maxSizeArticle(t, repo, p.A.Scope, p.Now)
 
 	items, err := outbound.ToArticleItems(p.A.Scope, article)
@@ -157,7 +157,9 @@ func TestMaximumSizeArticleItemsStayWithinTheItemBudget(t *testing.T) {
 	pk, _ := outbound.ArticlePartitionKey(p.A.Scope, article.Id())
 	count := 0
 	for _, row := range rows {
-		if strings.HasPrefix(row, pk.String()+" ") {
+		// The outbox rows share the partition (DKP-10) and are measured by
+		// their own fixture.
+		if strings.HasPrefix(row, pk.String()+" ") && !strings.Contains(row, " | OUTBOX#") {
 			count++
 		}
 	}
@@ -177,7 +179,7 @@ func TestMaximumSizeArticleItemsStayWithinTheItemBudget(t *testing.T) {
 // sees none of the Tenant A items it produced.
 func TestTenantIsolationMaximumSizeArticleStaysInItsScope(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	article, _ := maxSizeArticle(t, repo, p.A.Scope, p.Now)
 
 	if _, err := repo.Load(context.Background(), p.B.Scope, article.Id()); err == nil {

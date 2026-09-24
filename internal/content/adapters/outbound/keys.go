@@ -23,9 +23,15 @@ import (
 //	revision      PK = TENANT#<t>#ARTICLE#<articleId>  SK = REV#<020d revision>
 //	state index   GSI1PK = TENANT#<t>#STATE#<state>#<YYYY-MM-DD>#<bucket>
 //	              GSI1SK = UPDATED#<key time>#ARTICLE#<articleId>
+//	outbox row    PK = TENANT#<t>#ARTICLE#<articleId>  SK = OUTBOX#V#<020d version>#<03d ordinal>
+//	pending idx   OPSPK = CELL#<cellId>#OUTBOX#<YYYY-MM-DD>#<shard>   (worker-only, sparse)
+//	              OPSSK = <next attempt key time>#TENANT#<t>#<eventId>
+//	inbox claim   PK = TENANT#<t>#INBOX#CONTENT_NORMALIZER#FACT#<messageId>  SK = META
 //	inventory     INVPK = TENANT#<t>#INVENTORY#<bucket>
-//	              INVSK = ARTICLE#<articleId>#<PK>#<SK>  (META and every REV child)
-//	outbox        legacy, see outboxkeys.go (DKP-10 replaces it)
+//	              INVSK = <TYPE>#<id>#<PK>#<SK>  (META, every REV and OUTBOX child, every claim)
+//
+// The outbox and the pending index are described in outbox.go (data key design
+// slice DKP-10), the inbox in inbox.go.
 //
 // META carries the state, the expected version, approval, publication, origin
 // and a summary of the current revision, so a listing never reads a revision.
@@ -39,15 +45,13 @@ import (
 // a later count changes a constant, not a shape. The index projects the
 // summary attributes of StateIndexEntry only (INCLUDE, clause 11.3).
 //
-// META and every REV child carry the ADR-0003 clause 9 inventory attribute
-// from their first write (clause 11.7; data key design slice DKP-09), so
-// restore, export and offboarding enumerate a tenant's articles without
-// knowing this layout. The state index entry is not a base item: it is
-// DynamoDB's projection of META, it is rebuilt from META by the index itself,
-// and its INCLUDE projection names the listing summary only, so it neither
-// carries nor needs the inventory attribute. The legacy outbox rows carry none
-// either: they predate the grammar, and DKP-10 moves them into the article
-// partition, where they gain it.
+// META, every REV child, every outbox row and every inbox claim carry the
+// ADR-0003 clause 9 inventory attribute from their first write (clause 11.7;
+// data key design slices DKP-09 and DKP-10), so restore, export and
+// offboarding enumerate a tenant's items without knowing this layout. The
+// state index and pending outbox index entries are not base items: each is
+// DynamoDB's projection of a base item, rebuilt by the index itself, and
+// neither carries nor needs the inventory attribute.
 //
 // Every key is rendered by internal/platform/keygrammar from a scope and typed
 // segments. A caller never supplies a key, a prefix or a partition: a caller

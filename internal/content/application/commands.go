@@ -34,6 +34,11 @@ type DraftCommand struct {
 // same collected item produce one article instead of many.
 type NormalizeRawItemCommand struct {
 	AssertedTenant string
+	// MessageId is the identity of the fact that delivered the raw item, the
+	// envelope's eventId. It keys the inbox claim that commits with the
+	// article, so a redelivery of the same message is a recorded no-op. It is
+	// required: a normalization is always the consumption of one message.
+	MessageId      string
 	RawItemId      string
 	SourcePolicyId string
 	SourceHash     string

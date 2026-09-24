@@ -78,13 +78,17 @@ func TestTenantIsolationKeysAreTenantLeadingAndNeverCollide(t *testing.T) {
 		t.Errorf("state index sort key = %q, want %q", sortA, want)
 	}
 
-	outA, err := outbound.OutboxPartitionKey(p.A.Scope)
+	// The outbox lives in the article partition (ADR-0003 clause 11.5): its
+	// sort key is the same for both tenants and its partition is not.
+	out, err := outbound.OutboxSortKey(3, 1)
 	if err != nil {
-		t.Fatalf("OutboxPartitionKey: %v", err)
+		t.Fatalf("OutboxSortKey: %v", err)
 	}
-	outB, _ := outbound.OutboxPartitionKey(p.B.Scope)
-	if outA == outB || !strings.HasPrefix(outA, "TENANT#") {
-		t.Errorf("outbox is not tenant-leading: %q vs %q", outA, outB)
+	if out.String() != "OUTBOX#V#00000000000000000003#001" {
+		t.Errorf("outbox sort key = %q", out)
+	}
+	if _, err := outbound.OutboxSortKey(0, 0); err == nil {
+		t.Error("an outbox key was rendered for version zero")
 	}
 }
 
@@ -97,7 +101,7 @@ func TestTenantIsolationKeyBuildersRefuseAnUnusableScope(t *testing.T) {
 	id := mustArticleId(t, articleARaw)
 	bucket := firstStateBucket(t)
 	ctx := context.Background()
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	articleOfA, events, err := domain.DraftArticle(p.A.Scope, id, mustHeadline(t, "A"), mustBody(t, "A"),
 		mustLocale(t, "en"), mustHumanProvenance(t, "editor-a"), p.Now)
 	if err != nil {
@@ -108,6 +112,7 @@ func TestTenantIsolationKeyBuildersRefuseAnUnusableScope(t *testing.T) {
 		t.Fatalf("ToArticleItems: %v", err)
 	}
 	window := application.PageRequest{Limit: 10, Since: p.Now, Until: p.Now}
+	outboxKeyOfA := mustOutboxKey(t, articleOfA.Id(), 1, 0)
 
 	paths := map[string]func(sk.DataScope) error{
 		"article partition": func(s sk.DataScope) error { _, err := outbound.ArticlePartitionKey(s, id); return err },
@@ -115,16 +120,25 @@ func TestTenantIsolationKeyBuildersRefuseAnUnusableScope(t *testing.T) {
 			_, err := outbound.StateIndexPartitionKey(s, domain.StateDraft, p.Now, bucket)
 			return err
 		},
-		"outbox partition": func(s sk.DataScope) error { _, err := outbound.OutboxPartitionKey(s); return err },
-		"article items":    func(s sk.DataScope) error { _, err := outbound.ToArticleItems(s, articleOfA); return err },
-		"from items":       func(s sk.DataScope) error { _, err := outbound.FromArticleItems(s, itemsOfA); return err },
-		"load":             func(s sk.DataScope) error { _, err := repo.Load(ctx, s, id); return err },
+		"outbox rows": func(s sk.DataScope) error {
+			_, err := outbound.ToOutboxRecords(s, testCell(t), testFences, articleOfA, 0, events)
+			return err
+		},
+		"outbox of":       func(s sk.DataScope) error { _, err := repo.OutboxOf(ctx, s, id); return err },
+		"load pending":    func(s sk.DataScope) error { _, err := repo.LoadPending(ctx, s, outboxKeyOfA); return err },
+		"mark dispatched": func(s sk.DataScope) error { return repo.MarkDispatched(ctx, s, outboxKeyOfA) },
+		"create with claim": func(s sk.DataScope) error {
+			return repo.CreateWithClaim(ctx, s, testFences, mustClaim(t, "evt_1"), articleOfA, events)
+		},
+		"article items": func(s sk.DataScope) error { _, err := outbound.ToArticleItems(s, articleOfA); return err },
+		"from items":    func(s sk.DataScope) error { _, err := outbound.FromArticleItems(s, itemsOfA); return err },
+		"load":          func(s sk.DataScope) error { _, err := repo.Load(ctx, s, id); return err },
 		"load revision": func(s sk.DataScope) error {
 			_, err := repo.LoadRevision(ctx, s, id, domain.FirstRevision())
 			return err
 		},
-		"create": func(s sk.DataScope) error { return repo.Create(ctx, s, articleOfA, events) },
-		"save":   func(s sk.DataScope) error { return repo.Save(ctx, s, articleOfA, 1, events) },
+		"create": func(s sk.DataScope) error { return repo.Create(ctx, s, testFences, articleOfA, events) },
+		"save":   func(s sk.DataScope) error { return repo.Save(ctx, s, testFences, articleOfA, 1, events) },
 		"list": func(s sk.DataScope) error {
 			_, err := repo.ListByState(ctx, s, domain.StateDraft, window)
 			return err
@@ -152,7 +166,7 @@ func TestTenantIsolationKeyBuildersRefuseAnUnusableScope(t *testing.T) {
 
 func TestTenantIsolationTheSameArticleIdIsStoredTwiceWithoutCollision(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	for _, who := range []tenanttest.Fixture{p.A, p.B} {
@@ -162,7 +176,7 @@ func TestTenantIsolationTheSameArticleIdIsStoredTwiceWithoutCollision(t *testing
 		if err != nil {
 			t.Fatalf("DraftArticle for %s: %v", who.Name, err)
 		}
-		if err := repo.Create(ctx, who.Scope, article, events); err != nil {
+		if err := repo.Create(ctx, who.Scope, testFences, article, events); err != nil {
 			t.Fatalf("Create for %s: %v", who.Name, err)
 		}
 	}
@@ -183,7 +197,7 @@ func TestTenantIsolationTheSameArticleIdIsStoredTwiceWithoutCollision(t *testing
 
 func TestTenantIsolationLoadUnderAForeignScopeIsNotFound(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	article, events, err := domain.DraftArticle(p.A.Scope, mustArticleId(t, articleARaw),
@@ -192,7 +206,7 @@ func TestTenantIsolationLoadUnderAForeignScopeIsNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DraftArticle: %v", err)
 	}
-	if err := repo.Create(ctx, p.A.Scope, article, events); err != nil {
+	if err := repo.Create(ctx, p.A.Scope, testFences, article, events); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
@@ -209,7 +223,7 @@ func TestTenantIsolationLoadUnderAForeignScopeIsNotFound(t *testing.T) {
 // partition, even if a use case asks for it.
 func TestTenantIsolationWritingAForeignAggregateIsRefused(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	articleOfA, events, err := domain.DraftArticle(p.A.Scope, mustArticleId(t, articleARaw),
@@ -219,7 +233,7 @@ func TestTenantIsolationWritingAForeignAggregateIsRefused(t *testing.T) {
 		t.Fatalf("DraftArticle: %v", err)
 	}
 
-	if err := repo.Create(ctx, p.B.Scope, articleOfA, events); err == nil {
+	if err := repo.Create(ctx, p.B.Scope, testFences, articleOfA, events); err == nil {
 		t.Fatal("tenant A's article was created in tenant B's partition")
 	}
 	if _, err := outbound.ToArticleItems(p.B.Scope, articleOfA); err == nil {
@@ -232,7 +246,7 @@ func TestTenantIsolationWritingAForeignAggregateIsRefused(t *testing.T) {
 
 func TestTenantIsolationOutboxRowsStayInTheirScope(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	for _, who := range []tenanttest.Fixture{p.A, p.B} {
@@ -242,29 +256,29 @@ func TestTenantIsolationOutboxRowsStayInTheirScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DraftArticle: %v", err)
 		}
-		if err := repo.Create(ctx, who.Scope, article, events); err != nil {
+		if err := repo.Create(ctx, who.Scope, testFences, article, events); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 	}
 
 	for _, who := range []tenanttest.Fixture{p.A, p.B} {
-		pending, err := repo.PendingOutbox(who.Scope)
+		rows, err := repo.OutboxOf(ctx, who.Scope, mustArticleId(t, articleARaw))
 		if err != nil {
-			t.Fatalf("PendingOutbox for %s: %v", who.Name, err)
+			t.Fatalf("OutboxOf for %s: %v", who.Name, err)
 		}
-		if len(pending) != 1 {
-			t.Fatalf("%s has %d pending facts, want 1", who.Name, len(pending))
+		if len(rows) != 1 {
+			t.Fatalf("%s has %d outbox rows, want 1", who.Name, len(rows))
 		}
 		tenant, _ := who.Scope.TenantId()
-		if pending[0].TenantId != tenant.String() {
-			t.Errorf("%s read a fact belonging to %s", who.Name, pending[0].TenantId)
+		if rows[0].TenantId != tenant.String() || !strings.HasPrefix(rows[0].PK, "TENANT#"+tenant.String()+"#ARTICLE#") {
+			t.Errorf("%s read an outbox row belonging to %s under %q", who.Name, rows[0].TenantId, rows[0].PK)
 		}
 	}
 }
 
 func TestTenantIsolationListingNeverCrossesScope(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	for _, who := range []tenanttest.Fixture{p.A, p.B} {
@@ -274,7 +288,7 @@ func TestTenantIsolationListingNeverCrossesScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DraftArticle: %v", err)
 		}
-		if err := repo.Create(ctx, who.Scope, article, events); err != nil {
+		if err := repo.Create(ctx, who.Scope, testFences, article, events); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 	}
@@ -323,7 +337,7 @@ func TestTenantIsolationMediaGatewayAnswersOnlyForTheScopeItIsAsked(t *testing.T
 // tenant-leading key.
 func TestTenantIsolationEveryStoredRowKeyIsTenantLeading(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo := outbound.NewMemoryArticleRepository()
+	repo := newRepo(t)
 	ctx := context.Background()
 
 	for _, who := range []tenanttest.Fixture{p.A, p.B} {
@@ -333,13 +347,13 @@ func TestTenantIsolationEveryStoredRowKeyIsTenantLeading(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DraftArticle: %v", err)
 		}
-		if err := repo.Create(ctx, who.Scope, article, events); err != nil {
+		if err := repo.Create(ctx, who.Scope, testFences, article, events); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 	}
 
 	rows := repo.Rows()
-	if len(rows) != 6 { // per tenant: META, one revision, one outbox fact
+	if len(rows) != 6 { // per tenant: META, one revision, one outbox row
 		t.Fatalf("stored %d rows, want 6: %v", len(rows), rows)
 	}
 	for _, row := range append(rows, repo.IndexRows()...) {

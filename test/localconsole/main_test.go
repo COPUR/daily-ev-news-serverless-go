@@ -114,7 +114,7 @@ func harness(t *testing.T) (*Console, *operators, tenanttest.Pair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := newReviewStage(contentAdmission, pair.Clock, log, nil)
+	review, err := newReviewStage(contentAdmission, pair.Clock, log, nil, "cell-local")
 	if err != nil {
 		t.Fatal(err)
 	}

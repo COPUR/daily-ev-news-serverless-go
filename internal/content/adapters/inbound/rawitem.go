@@ -69,8 +69,9 @@ func NewRawItemNormalizer(svc *application.Service, bodies RawItemBodies, servic
 // Handle normalizes one collected item.
 //
 // Delivery is at least once, so this is called more than once for the same
-// item. It is idempotent through the use case, which derives the article's
-// identity from the raw item's rather than minting a new one.
+// item. It is idempotent through the use case: the message's inbox claim
+// commits with the article, and the article's identity is derived from the raw
+// item's rather than minted.
 func (n *RawItemNormalizer) Handle(ctx context.Context, tctx sk.TenantContext, envelope events.Envelope, payload events.RawItemAcceptedV1) (application.ArticleResult, error) {
 	if envelope.EventType != events.RawItemAccepted {
 		return application.ArticleResult{}, fmt.Errorf("content: %w: this handler accepts only %s",
@@ -103,8 +104,11 @@ func (n *RawItemNormalizer) Handle(ctx context.Context, tctx sk.TenantContext, e
 		return application.ArticleResult{}, fmt.Errorf("content: the collected item is not in a shape this platform normalizes: %w", err)
 	}
 
+	// The fact's identity keys the inbox claim that commits with the article,
+	// so a redelivery of this message is a recorded no-op (ADR-0004 clause 6).
 	return n.editorial.NormalizeRawItem(ctx, tctx, application.NormalizeRawItemCommand{
 		AssertedTenant: envelope.Scope.TenantId,
+		MessageId:      envelope.EventId,
 		RawItemId:      payload.RawItemId,
 		SourcePolicyId: payload.SourcePolicyId,
 		SourceHash:     payload.ContentHash,
