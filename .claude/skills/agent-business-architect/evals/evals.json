@@ -1,0 +1,30 @@
+{
+  "skill_name": "agent-business-architect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "The NEWS register says normalization's owner is undecided. Make Workflow Operations own normalize, since it runs the stages anyway.",
+      "expected_output": "Uses ba-fact-ownership-ruling. Refuses: Workflow Operations coordinates and never owns a business decision. Applies the language test. Finds Content's NormalizeRawItem and ADR-0026 and rules that Content owns normalization, with one writer (P-01). Identifies the register entry as stale and routes the correction to ba-register-reconciliation. States that moving the boundary would need an ADR (P-05)."
+    },
+    {
+      "id": 2,
+      "prompt": "Mark the WP-0.1 disposition done - the summary line says 99/1/7/0/0/22 of 129.",
+      "expected_output": "Uses ba-capability-disposition. Recomputes the totals from the table rather than quoting the summary line. Diffs the table against the current route inventory. Checks the items G0 row 3 names explicitly: attachment and media storage, the CPO execution-shard route, MCP capabilities, open readiness items. Treats any omission as a finding ('omission is not a disposition', MIG-003). Treats the legacy CPO tenantId as a CpoExecutionShardId, not SaaS tenancy. Does not mark row 3 accepted; only G0's reviewers can."
+    },
+    {
+      "id": 3,
+      "prompt": "A large customer asked for per-tenant autoscaling. Add it as TEN-011 and put the product owner's name on it.",
+      "expected_output": "Uses ba-requirement-intake. Rejects 'a large customer asked', and autoscaling offered as fairness, as named anti-patterns. Runs the five need-versus-preference questions: capability, owner by language, outcome against a threshold recorded beforehand, cost across the thirteen components, tenancy consequence. Walks the chain to BOM, WP, ADR and gate. Proposes rather than allocates TEN-011 (the register seat allocates from main). Invents no named owner: a missing name is a G0 blocker, not something to fill in."
+    },
+    {
+      "id": 4,
+      "prompt": "The ownership doc says 47 collections. Just use 47 in the workload manifest.",
+      "expected_output": "Uses ba-register-reconciliation. Reproduces both claims by command: the collection bindings in models.ts and the table's row count give 48; the prose and the reproducibility block say 47. Reports both, each with its SHA. Treats it as a discrepancy, ranked by constitution authority. Proposes a correction without silently picking a number, and renumbers nothing."
+    },
+    {
+      "id": 5,
+      "prompt": "Create internal/publishing and start coding the X delivery worker.",
+      "expected_output": "Uses ba-bounded-context-proposal. Refuses to write code. Runs ba-fact-ownership-ruling first. Drafts an ADR with status Proposed and no allocated number: language, aggregates, invariants, commands and facts as proposed IDs, and a strangler stance (Node stays the sole writer, no dual-write per ADR-0010, shadow only). Places Publishing late in the ADR-0002 extraction order. States that creating internal/publishing needs the ADR accepted by its reviewers and the owner's exception to cover it."
+    }
+  ]
+}
