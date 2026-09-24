@@ -11,18 +11,23 @@
 // slice DKP-04, backlog DKB-05).
 //
 // DATA-11 keeps two physically distinct partition-key namespaces so that
-// dynamodb:LeadingKeys can keep API roles out of authority data:
+// dynamodb:LeadingKeys can keep API roles out of authority data, and DATA-16,
+// the erasure ledger, is a third:
 //
-//	ORCH  TENANT#<tenantId>#ORCH#<TYPE>#<id>, PLATFORM#ORCH#<TYPE>#<id>   orch.go
-//	AUTH  TENANT#<tenantId>#AUTH#<TYPE>#<id>                            auth.go
+//	ORCH     TENANT#<tenantId>#ORCH#<TYPE>#<id>, PLATFORM#ORCH#<TYPE>#<id>   orch.go
+//	AUTH     TENANT#<tenantId>#AUTH#<TYPE>#<id>                            auth.go
+//	ERASURE  TENANT#<tenantId>#ERASURE#<TYPE>#<id>   (DATA-16)             ledger.go
 //
 // Each namespace has its own key type, its own item map and its own file.
 // Every tenant-owned AUTH item carries the ADR-0003 clause 9 inventory pair;
 // the index and its worker-side reader are in inventory.go.
 // The orchestration path, accountRegistry, holds only the ORCH namespace and
-// cannot obtain, build or write an AUTH key. MemoryStore is the table itself
-// and the protected writer's path over it: in the proposed deployment that is
-// FN-WRK-29, the sole raw writer of AUTH, which also completes ORCH.
+// cannot obtain, build or write an AUTH or ledger key. MemoryStore is the
+// table itself and the protected writer's path over it: in the proposed
+// deployment that is FN-WRK-29, the sole raw writer of AUTH and of the DATA-16
+// ledger, which also completes ORCH. The ledger is written by two
+// transactions only, the bootstrap and the terminal one, and neither ever
+// updates or deletes a ledger item.
 //
 // What remains harness-shaped: the administration write ports below write
 // AUTH records directly, standing in for the broker aliases the operator
@@ -49,22 +54,25 @@ import (
 // a defect on this side, never as an absent record the caller may create.
 var ErrUnscoped = errors.New("tenantmanagement/outbound: no data scope was supplied")
 
-// MemoryStore is DATA-11 in memory, safely across goroutines: one table, one
-// lock, two namespaces. It implements the six ports admission declares and
-// the two administration declares; the accessors hand each port out as its
-// own narrow interface, so a composition root that wires only admission
-// cannot reach a write.
+// MemoryStore is DATA-11 and DATA-16 in memory, safely across goroutines: one
+// lock over three namespaces, so the bootstrap and terminal transactions that
+// span them are each one critical section. It implements the seven ports
+// admission declares, the two administration declares and the bootstrap and
+// terminal ports (ledger.go); the accessors hand each port out as its own
+// narrow interface, so a composition root that wires only admission cannot
+// reach a write.
 type MemoryStore struct {
-	mu   sync.RWMutex
-	log  *accessLog
-	orch *orchNamespace
-	auth *authNamespace
+	mu     sync.RWMutex
+	log    *accessLog
+	orch   *orchNamespace
+	auth   *authNamespace
+	ledger *ledgerNamespace
 }
 
 // NewMemoryStore builds an empty store.
 func NewMemoryStore() *MemoryStore {
 	log := &accessLog{}
-	return &MemoryStore{log: log, orch: newOrchNamespace(log), auth: newAuthNamespace(log)}
+	return &MemoryStore{log: log, orch: newOrchNamespace(log), auth: newAuthNamespace(log), ledger: newLedgerNamespace(log)}
 }
 
 // registry is the store's orchestration path: the platform account
@@ -90,17 +98,31 @@ func notFoundIfUnkeyable(err error) error {
 	return err
 }
 
-// PutAccount files the account in the protected namespace, replacing any
-// earlier record.
-//
-// Filing a tenant's first account is TENANT_BOOTSTRAP_TRANSITION, the one
+// bootstrapTransition is the harness's TENANT_BOOTSTRAP_TRANSITION, the one
 // mixed-scope transaction ADR-0003 clause 7 and Pool section 3 invariant 2
-// permit: the tenant's AUTH account and the platform registry entry for the
-// same tenant identifier are written in one critical section, or neither is.
-// No other write reaches platform scope, and a later account write touches
-// the tenant's partition alone, because the registry entry holds nothing a
-// later write changes.
-func (s *MemoryStore) PutAccount(scope sk.DataScope, account domain.TenantAccount) error {
+// permit. In one critical section it condition-creates the tenant's DATA-16
+// never-reuse reservation, the tenant's AUTH account and the platform
+// registry entry for the same tenant identifier, or writes none of them.
+//
+// It is create-only (ADR-0013 clause 8). It refuses with
+// application.ErrTenantIdNotReusable when the ledger holds a reservation or a
+// tombstone for the identifier, or an account is already filed under it: an
+// identifier is provisioned once, and a tombstoned one is never provisioned
+// again. It never replaces an account; a later account write is
+// administration.Save, conditioned on the tenant epoch, and touches the
+// tenant's AUTH partition alone.
+//
+// Every key is rendered and every condition checked before anything is
+// written, the AUTH account's inventory pair included, so a refusal writes
+// nothing. The registry entry is platform scope and carries no inventory
+// pair; the reservation is ledger and carries none either (ledger.go). It
+// binds exactly one tenant: every item's identity is the scope's tenant, and
+// the account and the reservation must both carry that scope.
+func (s *MemoryStore) bootstrapTransition(scope sk.DataScope, account domain.TenantAccount, reservation domain.TenantErasureRecord) error {
+	tenant, err := requireTenant(scope)
+	if err != nil {
+		return err
+	}
 	pk, err := accountKey(scope)
 	if err != nil {
 		return err
@@ -108,24 +130,20 @@ func (s *MemoryStore) PutAccount(scope sk.DataScope, account domain.TenantAccoun
 	if err := checkRecord(scope, account.Scope()); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, exists := s.auth.get(pk, kg.Meta()); exists {
-		return s.auth.put(pk, kg.Meta(), account)
+	if err := checkRecord(scope, reservation.Scope()); err != nil {
+		return err
 	}
-	return s.bootstrapTransition(scope, pk, account)
-}
-
-// bootstrapTransition is the harness's TENANT_BOOTSTRAP_TRANSITION. Every key
-// is rendered before anything is written, the AUTH account's inventory pair
-// included, so a refusal writes nothing. The registry entry is platform scope
-// and carries no inventory pair. It binds exactly one tenant: the registry
-// entry's identity is the account's own tenant, read from the scope the
-// account was checked against.
-//
-// The caller holds the lock.
-func (s *MemoryStore) bootstrapTransition(scope sk.DataScope, pk kg.AuthPartitionKey, account domain.TenantAccount) error {
-	tenant, err := requireTenant(scope)
+	// A bootstrap creates an account in provisioning and a reservation with
+	// nothing appended. Anything further along did not come from a bootstrap
+	// receipt, and filing it here would skip the transitions that lead to it.
+	if account.State() != domain.LifecycleProvisioning || reservation.IsTombstoned() || reservation.LastSequence() != 0 {
+		return application.ErrIllegalTransition
+	}
+	reservationPK, err := reservationKey(scope)
+	if err != nil {
+		return err
+	}
+	tombstonePK, err := tombstoneKey(scope)
 	if err != nil {
 		return err
 	}
@@ -133,14 +151,33 @@ func (s *MemoryStore) bootstrapTransition(scope sk.DataScope, pk kg.AuthPartitio
 	if err != nil {
 		return err
 	}
-	staged, err := stageAuth(pk, kg.Meta(), account)
+	stagedAccount, err := stageAuth(pk, kg.Meta(), account)
 	if err != nil {
+		return err
+	}
+	stagedReservation, err := stageLedger(reservationPK, kg.Meta(), idReservation{record: reservation})
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, held := s.ledger.get(reservationPK, kg.Meta()); held {
+		return application.ErrTenantIdNotReusable
+	}
+	if _, held := s.ledger.get(tombstonePK, kg.Meta()); held {
+		return application.ErrTenantIdNotReusable
+	}
+	if _, exists := s.auth.get(pk, kg.Meta()); exists {
+		return application.ErrTenantIdNotReusable
+	}
+	if err := s.ledger.create(stagedReservation); err != nil {
 		return err
 	}
 	if err := s.registry().register(registryPK, registrySK, tenant); err != nil {
 		return err
 	}
-	s.auth.apply(staged)
+	s.auth.apply(stagedAccount)
 	return nil
 }
 
@@ -405,6 +442,13 @@ func (a administration) List(_ context.Context, scope sk.DataScope, page applica
 // tenant epoch. The compare and the write are under one lock, so two callers
 // holding the same epoch cannot both succeed. It writes the tenant's
 // partition alone.
+//
+// It never writes the terminal state, and never writes over it. A tombstoned
+// account is written only by the terminal transaction, together with the
+// ledger tombstone (ledger.go), so an account cannot reach its tombstone
+// without the ledger recording it; and a tenant whose tombstone the ledger
+// holds, or whose stored account is tombstoned, takes no further write, so
+// no save can put a living account back under a tombstoned identifier.
 func (a administration) Save(_ context.Context, scope sk.DataScope, account domain.TenantAccount, expectedTenantEpoch uint64) error {
 	pk, err := accountKey(scope)
 	if err != nil {
@@ -413,14 +457,27 @@ func (a administration) Save(_ context.Context, scope sk.DataScope, account doma
 	if err := checkRecord(scope, account.Scope()); err != nil {
 		return err
 	}
+	if account.IsTombstoned() {
+		return application.ErrIllegalTransition
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	tombstoned, err := a.tombstoned(scope)
+	if err != nil {
+		return err
+	}
+	if tombstoned {
+		return application.ErrTenantTombstoned
+	}
 	stored, err := loadMeta[domain.TenantAccount](a.MemoryStore, pk)
 	if errors.Is(err, application.ErrNotFound) {
 		return application.ErrTenantNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if stored.IsTombstoned() {
+		return application.ErrTenantTombstoned
 	}
 	if stored.TenantEpoch() != expectedTenantEpoch {
 		return application.ErrVersionConflict

@@ -251,6 +251,15 @@ This record re-decides nothing else.
        `TENANT#<tenantId>#INVENTORY#<fixedBucket>` GSI key from its first write,
        so restore, export and offboarding enumerate a tenant without knowing
        each context's partition shapes.
+       *Amended 2026-09-24 (proposed; ADR-0013 clause 8, DATA-16):* the one
+       exception is the DATA-16 erasure ledger,
+       `TENANT#<tenantId>#ERASURE#<TYPE>#<id>` (the never-reuse reservation
+       and the tombstone), which carries no inventory attribute. The inventory
+       is what the erasure and restore workers enumerate; ADR-0013 clause 8
+       excludes the ledger from every tenant deletion role, and clause 9 above
+       replays it from an independently retained copy rather than restoring it
+       with the tenant. `keygrammar.ErasurePartitionKey` is not a
+       `keygrammar.BaseKey`, so no inventory entry can name a ledger item.
 
 **Left open, with the package that closes it.** Exact attribute names, bucket
 counts above clause 11's first value of one, per-query item-size budgets and per-context volume estimates remain Phase 0 and

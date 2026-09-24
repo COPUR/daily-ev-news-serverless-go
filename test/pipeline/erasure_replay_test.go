@@ -18,11 +18,20 @@ package pipeline_test
 // (FN-EVT-06B) do not exist, so nothing here deletes them. What it proves is
 // that the path which could recreate them is closed at admission, which holds
 // whether the rows are gone or not.
+//
+// It also proves ADR-0013 clause 8's never-reuse rule, which the admission
+// argument depends on: an erased tenant's identifier cannot be provisioned
+// again, so no new tenant can inherit the identifier and be admitted to
+// handle the replay. Tenant A reaches its tombstone through the terminal
+// transaction, which appends the DATA-16 tombstone with the account's
+// terminal state, and re-provisioning its identifier is then refused by the
+// exact tenant-id check and by the bootstrap transaction alike.
 
 import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,13 +64,17 @@ const (
 )
 
 // tenantControl is Tenant Management wired as a composition root would wire
-// it: one store, the admission use case over it, and the administration use
-// case an operator's platform context drives lifecycle verbs through.
+// it: one store, the admission use case over it, the administration use case
+// an operator's platform context drives lifecycle verbs through, and the
+// provisioning and terminal use cases the broker's bootstrap and terminal
+// aliases run.
 type tenantControl struct {
-	store     *tmout.MemoryStore
-	admission *tmapp.AdmissionService
-	admin     *tmapp.AdministrationService
-	operator  sk.TenantContext
+	store        *tmout.MemoryStore
+	admission    *tmapp.AdmissionService
+	admin        *tmapp.AdministrationService
+	provisioning *tmapp.ProvisioningService
+	termination  *tmapp.TerminationService
+	operator     sk.TenantContext
 }
 
 func wireTenantControl(t *testing.T, p tenanttest.Pair, tenants ...tenanttest.Fixture) *tenantControl {
@@ -69,7 +82,7 @@ func wireTenantControl(t *testing.T, p tenanttest.Pair, tenants ...tenanttest.Fi
 	store := tmout.NewMemoryStore()
 	admission, err := tmapp.NewAdmissionService(
 		store.Accounts(), store.Memberships(), store.Placements(), store.Entitlements(), store.Authorities(), store.Allowlist(),
-		sk.NewFixedClock(at),
+		store.Ledger(), sk.NewFixedClock(at),
 	)
 	if err != nil {
 		t.Fatalf("admission: %v", err)
@@ -78,17 +91,30 @@ func wireTenantControl(t *testing.T, p tenanttest.Pair, tenants ...tenanttest.Fi
 	if err != nil {
 		t.Fatalf("administration: %v", err)
 	}
-	control := &tenantControl{store: store, admission: admission, admin: admin, operator: p.Platform.Context}
+	provisioning, err := tmapp.NewProvisioningService(store.Ledger(), store.Bootstrapper())
+	if err != nil {
+		t.Fatalf("provisioning: %v", err)
+	}
+	termination, err := tmapp.NewTerminationService(store.Accounts(), store.Termination())
+	if err != nil {
+		t.Fatalf("termination: %v", err)
+	}
+	control := &tenantControl{
+		store: store, admission: admission, admin: admin, provisioning: provisioning, termination: termination,
+		operator: p.Platform.Context,
+	}
 	for _, fixture := range tenants {
 		control.seed(t, fixture)
 	}
 	return control
 }
 
-// seed writes one admissible tenant: an active account, a placement in the
-// fixture's cell inside its residency, an entitlement profile, Content's
-// authority binding, the fixture subject's membership, and the relay's
-// allowlist entry for one command family.
+// seed provisions one admissible tenant through the provisioning use case,
+// the exact tenant-id check and then the bootstrap transaction that files its
+// account with its never-reuse reservation, activates it, and writes a
+// placement in the fixture's cell inside its residency, an entitlement
+// profile, Content's authority binding, the fixture subject's membership, and
+// the relay's allowlist entry for one command family.
 func (c *tenantControl) seed(t *testing.T, fixture tenanttest.Fixture) {
 	t.Helper()
 	region, err := tmdomain.ParseRegion(controlRegion)
@@ -99,9 +125,14 @@ func (c *tenantControl) seed(t *testing.T, fixture tenanttest.Fixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provisioned, err := tmdomain.ProvisionAccount(fixture.Scope, residency)
+	ctx := context.Background()
+	reserved, err := c.provisioning.ReserveTenantId(ctx, c.operator, provisioningRequest(t, fixture))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reserving %s's id: %v", fixture.Name, err)
+	}
+	_, provisioned, err := c.provisioning.Bootstrap(ctx, c.operator, reserved, bootstrapReceipt(t, fixture.Scope), residency)
+	if err != nil {
+		t.Fatalf("bootstrapping %s: %v", fixture.Name, err)
 	}
 	account, err := provisioned.Activate()
 	if err != nil {
@@ -140,7 +171,7 @@ func (c *tenantControl) seed(t *testing.T, fixture tenanttest.Fixture) {
 		t.Fatal(err)
 	}
 	writes := []error{
-		c.store.PutAccount(fixture.Scope, account),
+		c.store.Administration().Save(ctx, fixture.Scope, account, provisioned.TenantEpoch()),
 		c.store.PutPlacement(fixture.Scope, placed),
 		c.store.PutEntitlements(fixture.Scope, profile),
 		c.store.PutAuthority(fixture.Scope, binding),
@@ -150,6 +181,33 @@ func (c *tenantControl) seed(t *testing.T, fixture tenanttest.Fixture) {
 	if err := errors.Join(writes...); err != nil {
 		t.Fatalf("seeding %s: %v", fixture.Name, err)
 	}
+}
+
+// provisioningRequest is the PlatformScope request to create the fixture's
+// tenant. Both fixtures share the request hash on purpose: only the
+// prospective identifier tells them apart.
+func provisioningRequest(t *testing.T, fixture tenanttest.Fixture) tmdomain.TenantProvisioningRequest {
+	t.Helper()
+	hash, err := tmdomain.ParseRequestHash("sha256:" + strings.Repeat("16", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := tmdomain.RequestProvisioning(hash, fixture.Tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
+}
+
+// bootstrapReceipt is the tenant's first security receipt, sequence 1; the
+// terminal path's receipts follow it.
+func bootstrapReceipt(t *testing.T, scope sk.DataScope) tmdomain.SecurityReceipt {
+	t.Helper()
+	r, err := tmdomain.NewSecurityReceipt(scope, tmdomain.ReceiptTenantBootstrap, 1, "sjr-dkp16-bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func boundedContent(t *testing.T) tmdomain.BoundedContext {
@@ -210,13 +268,16 @@ func (c *tenantControl) account(t *testing.T, ctx context.Context, fixture tenan
 }
 
 // lifecycleMove is one step of the terminal path. An operator verb goes
-// through the administration use case; every other step is the broker's
-// (FN-WRK-29), which does not exist yet, so it is the aggregate's own
-// transition saved under the epoch it was read at.
+// through the administration use case; the terminal intent goes through the
+// terminal use case, which appends the DATA-16 tombstone with the account's
+// terminal state; every other step is the broker's (FN-WRK-29), which does
+// not exist yet, so it is the aggregate's own transition saved under the
+// epoch it was read at.
 type lifecycleMove struct {
 	name     string
 	operator tmapp.LifecycleStep
 	broker   func(tmdomain.TenantAccount) (tmdomain.TenantAccount, error)
+	terminal tmdomain.SecurityReceipt
 	reaches  tmdomain.LifecycleState
 }
 
@@ -229,10 +290,10 @@ func terminalPath(t *testing.T, scope sk.DataScope) []lifecycleMove {
 		}
 		return r
 	}
-	startFence := receipt(tmdomain.ReceiptLifecycleStartFence, 1, "sjr-dkp16-start")
-	negative := receipt(tmdomain.ReceiptSecurityNegative, 2, "sjr-dkp16-negative")
-	erasureStart := receipt(tmdomain.ReceiptErasureStartFence, 3, "sjr-dkp16-erasure-start")
-	terminal := receipt(tmdomain.ReceiptErasureTerminalIntent, 4, "sjr-dkp16-terminal")
+	startFence := receipt(tmdomain.ReceiptLifecycleStartFence, 2, "sjr-dkp16-start")
+	negative := receipt(tmdomain.ReceiptSecurityNegative, 3, "sjr-dkp16-negative")
+	erasureStart := receipt(tmdomain.ReceiptErasureStartFence, 4, "sjr-dkp16-erasure-start")
+	terminal := receipt(tmdomain.ReceiptErasureTerminalIntent, 5, "sjr-dkp16-terminal")
 	return []lifecycleMove{
 		{name: "request suspension", operator: tmapp.StepRequestSuspension, reaches: tmdomain.LifecycleStartReceiptPending},
 		{name: "lifecycle start fence", broker: func(a tmdomain.TenantAccount) (tmdomain.TenantAccount, error) {
@@ -251,20 +312,23 @@ func terminalPath(t *testing.T, scope sk.DataScope) []lifecycleMove {
 		{name: "begin deletion", broker: tmdomain.TenantAccount.BeginDeletion, reaches: tmdomain.LifecycleDeleting},
 		{name: "begin verification", broker: tmdomain.TenantAccount.BeginVerification, reaches: tmdomain.LifecycleVerifying},
 		{name: "await terminal intent", broker: tmdomain.TenantAccount.AwaitTerminalIntent, reaches: tmdomain.LifecycleTerminalReceiptPending},
-		{name: "erasure terminal intent", broker: func(a tmdomain.TenantAccount) (tmdomain.TenantAccount, error) {
-			return a.ApplyErasureTerminalIntent(terminal)
-		}, reaches: tmdomain.LifecycleTombstoned},
+		{name: "erasure terminal intent", terminal: terminal, reaches: tmdomain.LifecycleTombstoned},
 	}
 }
 
 func (c *tenantControl) apply(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, move lifecycleMove) tmdomain.TenantAccount {
 	t.Helper()
 	before := c.account(t, ctx, fixture)
-	if move.operator != "" {
+	switch {
+	case move.operator != "":
 		if _, err := c.admin.ChangeLifecycle(ctx, c.operator, fixture.Tenant.String(), move.operator, before.TenantEpoch()); err != nil {
 			t.Fatalf("%s: %v", move.name, err)
 		}
-	} else {
+	case !move.terminal.IsZero():
+		if _, err := c.termination.ApplyErasureTerminalIntent(ctx, c.operator, move.terminal, before.TenantEpoch()); err != nil {
+			t.Fatalf("%s: %v", move.name, err)
+		}
+	default:
 		next, err := move.broker(before)
 		if err != nil {
 			t.Fatalf("%s: %v", move.name, err)
@@ -457,6 +521,61 @@ func TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed(t *testing.T) {
 	if len(page.Items) != 1 || page.Items[0].Id.String() != articleB.ArticleId {
 		t.Fatalf("tenant B holds %+v after normalizing one raw item", page.Items)
 	}
+
+	// 9. Tenant A's identifier is never provisioned again (ADR-0013 clause
+	//    8), so no new tenant can inherit it and be admitted to handle the
+	//    replay. The exact tenant-id check refuses it, and so does the
+	//    bootstrap transaction itself, which writes nothing: A's account is
+	//    still the tombstoned one, the ledger still holds A's tombstone, and
+	//    admission still refuses. Tenant B's identifier, live and reserved, is
+	//    refused as well, and the platform scope has no identifier to
+	//    provision.
+	rowsBeforeReprovisioning := sortedRows(plat)
+	if _, err := control.provisioning.ReserveTenantId(ctx, control.operator, provisioningRequest(t, p.A)); !errors.Is(err, tmapp.ErrTenantIdNotReusable) {
+		t.Fatalf("re-provisioning erased tenant A's id = %v, want ErrTenantIdNotReusable", err)
+	}
+	residency, err := tmdomain.NewResidencyEligibility(mustRegion(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := tmdomain.ProvisionAccount(p.A.Scope, residency)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := tmdomain.ReserveErasureRecord(p.A.Scope, bootstrapReceipt(t, p.A.Scope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := control.store.Bootstrapper().Bootstrap(ctx, p.A.Scope, fresh, reservation); !errors.Is(err, tmapp.ErrTenantIdNotReusable) {
+		t.Fatalf("a bootstrap transaction for erased tenant A's id = %v, want ErrTenantIdNotReusable", err)
+	}
+	if account := control.account(t, ctx, p.A); !account.IsTombstoned() {
+		t.Fatalf("a refused re-provisioning left tenant A's account %s", account.State())
+	}
+	if standing, err := control.store.Ledger().Standing(ctx, p.A.Scope); err != nil || !standing.IsTombstoned() {
+		t.Fatalf("tenant A's ledger standing after the refusal: %+v %v", standing, err)
+	}
+	if err := redeliver(asRelay); !errors.Is(err, tmapp.ErrTenantNotAdmissible) {
+		t.Fatalf("a redelivery after the refused re-provisioning = %v, want ErrTenantNotAdmissible", err)
+	}
+	if _, err := control.provisioning.ReserveTenantId(ctx, control.operator, provisioningRequest(t, p.B)); !errors.Is(err, tmapp.ErrTenantIdNotReusable) {
+		t.Fatalf("re-provisioning live tenant B's id = %v, want ErrTenantIdNotReusable", err)
+	}
+	if _, err := control.store.Ledger().Standing(ctx, p.Platform.Scope); err == nil {
+		t.Fatal("the platform scope has a never-reuse standing")
+	}
+	if after := sortedRows(plat); !slices.Equal(rowsBeforeReprovisioning, after) {
+		t.Fatal("a refused re-provisioning, or the redelivery after it, wrote to Content")
+	}
+}
+
+func mustRegion(t *testing.T) tmdomain.Region {
+	t.Helper()
+	region, err := tmdomain.ParseRegion(controlRegion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return region
 }
 
 // sortedRows is every Content row key, in order, so two snapshots compare.

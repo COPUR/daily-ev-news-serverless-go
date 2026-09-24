@@ -132,3 +132,26 @@ var (
 	// changed something that was already gone.
 	ErrIllegalTransition = &Error{Code: CodeIllegalTransition}
 )
+
+// Codes the never-reuse ledger adds (ADR-0013 clause 8). Neither is answered
+// on any HTTP route yet: provisioning and the terminal transaction are the
+// broker's (FN-WRK-29) aliases, which have no inbound adapter here.
+const (
+	CodeTenantIdNotReusable Code = "tenantmanagement_tenant_id_not_reusable"
+	CodeTenantTombstoned    Code = "tenantmanagement_tenant_tombstoned"
+)
+
+// Sentinels the never-reuse ledger adds.
+var (
+	// ErrTenantIdNotReusable refuses provisioning a tenant identifier the
+	// DATA-16 ledger already holds a reservation for, whether its tenant is
+	// live or tombstoned. It is what the exact tenant-id condition check
+	// and the bootstrap transaction's attribute_not_exists condition both
+	// answer, so a caller cannot tell which of the two refused it.
+	ErrTenantIdNotReusable = &Error{Code: CodeTenantIdNotReusable}
+	// ErrTenantTombstoned refuses any write to a tenant whose terminal
+	// transaction has committed: a second terminal attempt, or an account
+	// save over the tombstone. The tombstone is appended once and nothing
+	// follows it.
+	ErrTenantTombstoned = &Error{Code: CodeTenantTombstoned}
+)
