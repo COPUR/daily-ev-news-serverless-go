@@ -1,5 +1,5 @@
 {
-  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. The rule forbidding internal/workflowops from importing internal/*/adapters/outbound was removed in ADR-0027: its stated intent was that a process manager never reads a FOREIGN repository, which the cross-context rule already enforces, while as written it also forbade Workflow Operations from persisting its own runs. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. The layers table below is read by tools/archcheck, not merely described by it: editing it changes what the analyzer allows.",
+  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. The rule forbidding internal/workflowops from importing internal/*/adapters/outbound was removed in ADR-0027: its stated intent was that a process manager never reads a FOREIGN repository, which the cross-context rule already enforces, while as written it also forbade Workflow Operations from persisting its own runs. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. tools/archcheck reads each layer's mayImport and reason, not merely describes them: editing those changes what the analyzer allows. It does not read a layer's pattern. Which directory belongs to which layer is decided by layerOf in tools/archcheck/main.go; the pattern field records that classification for the reader and must be changed together with it. allowedImportCycles is not read either: it records that no import cycle is admitted, which the Go toolchain already refuses.",
   "schemaVersion": 1,
   "module": "github.com/COPUR/daily-ev-news-serverless-go",
   "layers": {
@@ -130,6 +130,22 @@
       "fromPrefix": "internal/*",
       "toPrefix": "internal/platform/modelgateway/providers",
       "reason": "Model providers are reached only through the governed model-gateway port; no context calls a provider strategy directly (P-23, AI-001..006)."
+    }
+  ],
+  "forbiddenStandardLibrary": [
+    {
+      "layers": [
+        "domain",
+        "application"
+      ],
+      "prefix": "net/http",
+      "reason": "P-12, DEVELOPMENT_PLAN section 2.2, DOMAIN_AND_INTEGRATION_ARCHITECTURE section 9: net/http is a transport. Domain and application import the standard library, but not the part of it that is an inbound or outbound adapter; request, response and client types belong in adapters/inbound, adapters/outbound or internal/platform."
+    }
+  ],
+  "testOnlyPackages": [
+    {
+      "path": "internal/sharedkernel/tenanttest",
+      "reason": "P-06, P-07: tenanttest mints TenantContexts from fabricated admission decisions so tests can exercise Tenant A, Tenant B and Platform. Shipped code that imports it holds a way to obtain a scope without admission. Only _test.go files and the test/ position may import it."
     }
   ],
   "forbiddenPackageNames": {

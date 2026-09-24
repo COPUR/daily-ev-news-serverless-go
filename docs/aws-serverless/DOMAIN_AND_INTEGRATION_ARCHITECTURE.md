@@ -771,7 +771,13 @@ and correlation metadata. Context packages cannot import another context's
 `internal` packages. Cross-context contracts live under `contracts` and use
 primitive/contract types, not domain objects.
 
-A repository-owned `go/analysis` fitness command fails CI for:
+A repository-owned fitness command, `tools/archcheck`, fails CI for the items
+below. It is syntax-only: it reads source with `go/parser` and has no type
+information, so it recognises import paths, declarations and names rather than
+resolved types. It does not yet check every item: direct EventBridge/SQS/provider
+calls outside adapters, business behavior in a `cmd` package, and raw table
+scans, keys, GSI partitions, S3 keys and cache/model keys remain Proposed checks.
+Package cycles are refused by the Go toolchain itself.
 
 - AWS SDK, Lambda events, `net/http`, DynamoDB record, or provider SDK imports in
   domain/application packages.
