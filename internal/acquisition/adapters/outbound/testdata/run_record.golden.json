@@ -1,0 +1,17 @@
+{
+  "PK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "SK": "META",
+  "INVPK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "INVSK": "ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z#META",
+  "schemaVersion": 2,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "runId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "sourcePolicyId": "src_2m9q4x7k3b8vn5htgpr61z",
+  "policyVersion": 2,
+  "state": "FETCHING",
+  "batchLimit": 5,
+  "receiptCount": 1,
+  "version": 3,
+  "acceptedAt": "2026-09-12T08:00:30Z",
+  "updatedAt": "2026-09-12T08:00:30Z"
+}

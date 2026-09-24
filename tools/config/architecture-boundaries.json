@@ -207,12 +207,11 @@
     ],
     "pendingMigration": [
       {
-        "path": "internal/acquisition/adapters/outbound",
+        "path": "internal/acquisition/adapters/outbound/outbox.go",
         "removedBy": [
-          "DKP-05",
           "DKP-13"
         ],
-        "reason": "keys.go files policies and runs under a bare tenant partition, receipts under TENANT#<t>#RUN#<id>, platform definitions under PLATFORM#SOURCE (DKB-11) and a SEQ# outbox. DKP-05 re-keys them to the clause 2 grammar and moves definitions to PLATFORM#SOURCE#<definitionId>; DKP-13 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+        "reason": "outbox.go holds the legacy tenant outbox (TENANT#<t>#OUTBOX, SEQ#<020d>#<event>) and the platform outbox (PLATFORM#SOURCE#OUTBOX) keys, the only hand-built keys left in Acquisition after DKP-05 re-keyed policies, runs and receipts to the clause 2 aggregate partitions and moved platform definitions to their own store under PLATFORM#SOURCE#<definitionId> (DKB-11). DKP-13 co-locates both outboxes in their aggregate partitions as OUTBOX#V#<020d>#<03d> and deletes this entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       },
       {
         "path": "internal/catalog/adapters/outbound",

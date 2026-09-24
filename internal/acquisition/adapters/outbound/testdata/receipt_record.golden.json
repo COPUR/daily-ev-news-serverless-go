@@ -1,0 +1,15 @@
+{
+  "PK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "SK": "RECEIPT#00000000000000000001",
+  "INVPK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "INVSK": "ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACQUISITION_RUN#run_2m9q4x7k3b8vn5htgpr61z#RECEIPT#00000000000000000001",
+  "schemaVersion": 2,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "runId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "ordinal": 1,
+  "rawItemId": "raw_2m9q4x7k3b8vn5htgpr61z",
+  "sourceItemId": "item-1",
+  "contentHash": "sha256:d95a6898f9abcd54eeac33745af437782330ab250fb6aacfc69166ad09bda74f",
+  "objectClass": "raw",
+  "fetchedAt": "2026-09-12T08:00:30Z"
+}

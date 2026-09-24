@@ -1,0 +1,24 @@
+{
+  "PK": "PLATFORM#SOURCE#psd_2m9q4x7k3b8vn5htgpr61z",
+  "SK": "META",
+  "GSI1PK": "PLATFORM#SOURCE_CATALOGUE#000",
+  "GSI1SK": "SOURCE#psd_2m9q4x7k3b8vn5htgpr61z",
+  "schemaVersion": 2,
+  "definitionId": "psd_2m9q4x7k3b8vn5htgpr61z",
+  "key": "epdk",
+  "method": "api",
+  "endpoint": "https://example.com/register",
+  "sourceType": "official",
+  "compliance": {
+    "fetchIntervalSeconds": 60,
+    "requestsPerHour": 30,
+    "userAgent": "daily-ev-news/1.0 (+https://example.com/bot)",
+    "robotsAllowed": true,
+    "robotsCheckedAt": "2026-09-12T07:00:30Z",
+    "requiresCredential": false
+  },
+  "enabled": true,
+  "version": 2,
+  "createdAt": "2026-09-12T08:00:30Z",
+  "updatedAt": "2026-09-12T08:00:30Z"
+}

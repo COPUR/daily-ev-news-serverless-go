@@ -258,7 +258,9 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 	}
 
 	acqStore := acqout.NewStore()
-	acquisition, err := acqapp.NewService(acqStore.Policies(), acqStore.Definitions(), acqStore.Runs(), clock, ids)
+	// Platform source definitions live in their own store, the model of the
+	// separately permissioned acquisition-reference table (DATA-13).
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqout.NewReferenceStore().Definitions(), acqStore.Runs(), clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("composing acquisition: %w", err)
 	}

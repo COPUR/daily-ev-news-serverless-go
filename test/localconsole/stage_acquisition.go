@@ -82,6 +82,7 @@ type acquireStage struct {
 // nothing.
 func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, connectorOptions ...httpclient.Option) (*acquireStage, error) {
 	store := outbound.NewStore()
+	refs := outbound.NewReferenceStore()
 	// The platform catalogue is seeded from the enablement record the way
 	// platform administration would file it (platform_sources.go): DATA-13
 	// in the target, written only by platform-source-api.
@@ -89,7 +90,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err != nil {
 		return nil, err
 	}
-	if err := seedPlatformSources(store, record, clock); err != nil {
+	if err := seedPlatformSources(refs, record, clock); err != nil {
 		return nil, err
 	}
 	// The connector seam. This is the one stage that reads the outside world
@@ -103,7 +104,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 		return nil, err
 	}
 	svc, err := application.NewService(
-		store.Policies(), store.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{},
+		store.Policies(), refs.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{},
 		application.WithConnector(outbound.NewFeedFetcher(connectorOptions...), rawItems),
 	)
 	if err != nil {

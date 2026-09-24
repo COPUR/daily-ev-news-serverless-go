@@ -25,6 +25,7 @@ type rig struct {
 	t     *testing.T
 	pair  tenanttest.Pair
 	store *outbound.Store
+	refs  *outbound.ReferenceStore
 	svc   *application.Service
 	now   time.Time
 }
@@ -33,11 +34,12 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	p := tenanttest.Paired(t)
 	store := outbound.NewStore()
-	svc, err := application.NewService(store.Policies(), store.Definitions(), store.Runs(), p.Clock, p.Ids)
+	refs := outbound.NewReferenceStore()
+	svc, err := application.NewService(store.Policies(), refs.Definitions(), store.Runs(), p.Clock, p.Ids)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	return &rig{t: t, pair: p, store: store, svc: svc, now: p.Now}
+	return &rig{t: t, pair: p, store: store, refs: refs, svc: svc, now: p.Now}
 }
 
 func (r *rig) compliance() application.ComplianceInput {
