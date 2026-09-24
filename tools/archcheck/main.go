@@ -2,7 +2,10 @@
 // tenancy literals described in tools/config/architecture-boundaries.json.
 //
 // It reads the module's own source; it needs no network and no cloud credential,
-// so `make verify` means the same thing on a laptop and in CI.
+// so `make verify` means the same thing on a laptop and in CI. It is
+// syntax-only: files are parsed with go/parser and no type information is
+// loaded, so rules recognise import paths, declarations and names, not
+// resolved types. Each rule's comment states what that leaves out.
 //
 // A finding is never resolved by adding the offending file to an allowlist.
 // Either the import is wrong, or the boundary is wrong and the rule changes with
@@ -56,6 +59,15 @@ type rules struct {
 		ForbiddenStructTags []string `json:"forbiddenStructTags"`
 		Reason              string   `json:"reason"`
 	} `json:"domainPurity"`
+	ForbiddenStandardLibrary []struct {
+		Layers []string `json:"layers"`
+		Prefix string   `json:"prefix"`
+		Reason string   `json:"reason"`
+	} `json:"forbiddenStandardLibrary"`
+	TestOnlyPackages []struct {
+		Path   string `json:"path"`
+		Reason string `json:"reason"`
+	} `json:"testOnlyPackages"`
 }
 
 type finding struct {
@@ -146,6 +158,10 @@ func check(root string, cfg rules) ([]finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Struct fields and package variables declared as a context.Context, per
+	// package directory, so that a Value call on one declared in a sibling
+	// file is still recognised.
+	packageDeclarations := map[string]contextDeclarations{}
 
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -202,7 +218,15 @@ func check(root string, cfg rules) ([]finding, error) {
 			out = append(out, checkScopeParameters(rel, file, line)...)
 		}
 		if (layer == "domain" || layer == "application") && !isTest {
-			out = append(out, checkContextValues(rel, file, line)...)
+			declared, known := packageDeclarations[dir]
+			if !known {
+				declared, err = contextDeclarationsIn(filepath.Dir(path))
+				if err != nil {
+					return fmt.Errorf("parsing %s: %w", dir, err)
+				}
+				packageDeclarations[dir] = declared
+			}
+			out = append(out, checkContextValues(rel, file, declared, line)...)
 		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
 		return nil
@@ -240,6 +264,9 @@ func checkImports(rel, dir, layer, context, module string, cfg rules, inv invent
 		}
 
 		if !strings.HasPrefix(path, module+"/") {
+			if isStdlib(path) {
+				out = append(out, checkStandardLibraryImport(rel, layer, path, at, cfg)...)
+			}
 			// Third-party imports in domain and application are refused outright;
 			// elsewhere they go through dependency admission, not this check.
 			if !isStdlib(path) && (layer == "domain" || layer == "application") {
@@ -254,12 +281,63 @@ func checkImports(rel, dir, layer, context, module string, cfg rules, inv invent
 		target := strings.TrimPrefix(path, module+"/")
 
 		out = append(out, checkLayerImport(rel, at, layer, context, target, cfg)...)
+		out = append(out, checkTestOnlyImport(rel, dir, layer, target, at, isTest, cfg)...)
 		for _, rule := range cfg.ForbiddenImports {
 			if matchPrefix(rule.FromPrefix, dir) && matchPrefix(rule.ToPrefix, target) {
 				out = append(out, finding{rule: "boundary", file: rel, line: at,
 					detail: fmt.Sprintf("%s imports %s", dir, target), reason: rule.Reason})
 			}
 		}
+	}
+	return out
+}
+
+// checkStandardLibraryImport refuses the standard-library packages the import
+// table names for a layer. Being in the standard library is not the same as
+// being inward: net/http is a transport, and a domain or application package
+// that imports it has taken a dependency on one.
+//
+// A prefix covers the package and everything below it, so net/http also
+// refuses net/http/httptest and net/http/httputil.
+func checkStandardLibraryImport(rel, layer, path string, at int, cfg rules) []finding {
+	var out []finding
+	for _, rule := range cfg.ForbiddenStandardLibrary {
+		if path != rule.Prefix && !strings.HasPrefix(path, rule.Prefix+"/") {
+			continue
+		}
+		for _, l := range rule.Layers {
+			if l == layer {
+				out = append(out, finding{rule: "stdlib-in-core", file: rel, line: at,
+					detail: fmt.Sprintf("%s imports the standard-library package %q", layer, path),
+					reason: rule.Reason})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// checkTestOnlyImport refuses a test-support package in shipped code. Such a
+// package builds what production may only obtain through admission — for the
+// tenant fixtures, a TenantContext minted from a fabricated AdmissionDecision —
+// so a shipped importer holds a way around the boundary the fixture exists to
+// test.
+//
+// A _test.go file, the integration-test position and the package itself may
+// import it; nothing else may.
+func checkTestOnlyImport(rel, dir, layer, target string, at int, isTest bool, cfg rules) []finding {
+	if isTest || layer == "test" {
+		return nil
+	}
+	var out []finding
+	for _, pkg := range cfg.TestOnlyPackages {
+		within := func(p string) bool { return p == pkg.Path || strings.HasPrefix(p, pkg.Path+"/") }
+		if !within(target) || within(dir) {
+			continue
+		}
+		out = append(out, finding{rule: "test-only-import", file: rel, line: at,
+			detail: fmt.Sprintf("shipped code imports the test-only package %q", target),
+			reason: pkg.Reason})
 	}
 	return out
 }
@@ -359,35 +437,89 @@ func checkTenantLiterals(rel, dir string, cfg rules, file *ast.File, line func(t
 	}
 
 	var out []finding
-	ast.Inspect(file, func(n ast.Node) bool {
-		lit, ok := n.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
+	seen := map[string]bool{}
+	report := func(pos token.Pos, detail string) {
+		// A folded concatenation and one of its own sub-concatenations can
+		// spell the same sentinel on the same line; one finding says it.
+		key := fmt.Sprintf("%d\x00%s", line(pos), detail)
+		if seen[key] {
+			return
 		}
-		value, err := strconv.Unquote(lit.Value)
-		if err != nil {
+		seen[key] = true
+		out = append(out, finding{rule: "tenant-sentinel", file: rel, line: line(pos),
+			detail: detail, reason: cfg.TenantSentinels.Reason})
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		var value string
+		switch expr := n.(type) {
+		case *ast.BasicLit:
+			if expr.Kind != token.STRING {
+				return true
+			}
+			unquoted, err := strconv.Unquote(expr.Value)
+			if err != nil {
+				return true
+			}
+			value = unquoted
+		case *ast.BinaryExpr:
+			// "glo" + "bal" is the same constant as "global". Only a
+			// concatenation made entirely of string literals is folded; one
+			// that involves a named constant or a variable is not, because
+			// resolving names needs type information this analyzer does not
+			// have.
+			folded, ok := foldStringConcat(expr)
+			if !ok {
+				return true
+			}
+			value = folded
+		default:
 			return true
 		}
 		for _, sentinel := range cfg.TenantSentinels.Literals {
-			if value == sentinel {
-				out = append(out, finding{rule: "tenant-sentinel", file: rel, line: line(lit.Pos()),
-					detail: fmt.Sprintf("the string literal %q is a tenant sentinel", value),
-					reason: cfg.TenantSentinels.Reason})
+			// Case-insensitive: "Global" and "GLOBAL" are the same back door
+			// as "global" to any comparison that normalises case.
+			if strings.EqualFold(value, sentinel) {
+				report(n.Pos(), fmt.Sprintf("the string constant %q is a tenant sentinel", value))
 			}
 		}
 		// A hard-coded tenant id, as opposed to the prefix constant itself.
 		if p := cfg.TenantSentinels.IdPrefix; p != "" && strings.HasPrefix(value, p) && len(value) > len(p) {
-			out = append(out, finding{rule: "tenant-sentinel", file: rel, line: line(lit.Pos()),
-				detail: "a hard-coded tenant id appears in shipped code",
-				reason: cfg.TenantSentinels.Reason})
+			report(n.Pos(), "a hard-coded tenant id appears in shipped code")
 		}
 		return true
 	})
 	return out
 }
 
-// isStdlib reports whether an import path belongs to the standard library. The
-// standard library has no dot in its first path element.
+// foldStringConcat evaluates a + concatenation whose every operand is a string
+// literal, possibly parenthesised. Anything else is not folded.
+func foldStringConcat(expr ast.Expr) (string, bool) {
+	switch typed := expr.(type) {
+	case *ast.BasicLit:
+		if typed.Kind != token.STRING {
+			return "", false
+		}
+		value, err := strconv.Unquote(typed.Value)
+		return value, err == nil
+	case *ast.ParenExpr:
+		return foldStringConcat(typed.X)
+	case *ast.BinaryExpr:
+		if typed.Op != token.ADD {
+			return "", false
+		}
+		left, ok := foldStringConcat(typed.X)
+		if !ok {
+			return "", false
+		}
+		right, ok := foldStringConcat(typed.Y)
+		if !ok {
+			return "", false
+		}
+		return left + right, true
+	}
+	return "", false
+}
+
 // inventory mirrors tools/config/dependency-inventory.json. Only the fields
 // this tool needs are decoded; repocheck reads the rest.
 type inventory struct {
@@ -445,6 +577,8 @@ func checkDependencyAdmission(rel, dir, path string, at int, inv inventory) []fi
 		reason: fmt.Sprintf("The inventory admits %s for %s only. Widening it is an inventory change, reviewed with the reason.", best.Module, strings.Join(best.Usage, ", "))}}
 }
 
+// isStdlib reports whether an import path belongs to the standard library. The
+// standard library has no dot in its first path element.
 func isStdlib(path string) bool {
 	first, _, _ := strings.Cut(path, "/")
 	return !strings.Contains(first, ".")
