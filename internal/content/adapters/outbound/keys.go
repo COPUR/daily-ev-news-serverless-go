@@ -23,6 +23,8 @@ import (
 //	revision      PK = TENANT#<t>#ARTICLE#<articleId>  SK = REV#<020d revision>
 //	state index   GSI1PK = TENANT#<t>#STATE#<state>#<YYYY-MM-DD>#<bucket>
 //	              GSI1SK = UPDATED#<key time>#ARTICLE#<articleId>
+//	inventory     INVPK = TENANT#<t>#INVENTORY#<bucket>
+//	              INVSK = ARTICLE#<articleId>#<PK>#<SK>  (META and every REV child)
 //	outbox        legacy, see outboxkeys.go (DKP-10 replaces it)
 //
 // META carries the state, the expected version, approval, publication, origin
@@ -36,6 +38,16 @@ import (
 // version's fixed bucket (clause 11.6): one bucket, present in the key so that
 // a later count changes a constant, not a shape. The index projects the
 // summary attributes of StateIndexEntry only (INCLUDE, clause 11.3).
+//
+// META and every REV child carry the ADR-0003 clause 9 inventory attribute
+// from their first write (clause 11.7; data key design slice DKP-09), so
+// restore, export and offboarding enumerate a tenant's articles without
+// knowing this layout. The state index entry is not a base item: it is
+// DynamoDB's projection of META, it is rebuilt from META by the index itself,
+// and its INCLUDE projection names the listing summary only, so it neither
+// carries nor needs the inventory attribute. The legacy outbox rows carry none
+// either: they predate the grammar, and DKP-10 moves them into the article
+// partition, where they gain it.
 //
 // Every key is rendered by internal/platform/keygrammar from a scope and typed
 // segments. A caller never supplies a key, a prefix or a partition: a caller
@@ -54,6 +66,11 @@ const (
 
 	// stateIndexBuckets is the fixed bucket scheme of the state index.
 	stateIndexBuckets = keygrammar.BucketSchemeV1
+
+	// inventoryBuckets is the fixed bucket scheme of the clause 9 inventory
+	// index. Its count is one (clause 11.6); a larger count arrives as a new
+	// scheme, never as a change to this one.
+	inventoryBuckets = keygrammar.BucketSchemeV1
 )
 
 // ErrUnscoped is returned by every key builder when it is handed a scope nobody
@@ -181,4 +198,41 @@ func StateIndexSortKey(updatedAt time.Time, id domain.ArticleId) (keygrammar.Sor
 		return keygrammar.SortKey{}, keyFailure("a state index sort key could not be rendered", err)
 	}
 	return key, nil
+}
+
+// inventoryKeys renders the clause 9 inventory pair of one base item:
+// INVPK = TENANT#<t>#INVENTORY#<bucket>, INVSK = ARTICLE#<id>#<PK>#<SK>. The
+// bucket is derived from the article partition, so every item of one article
+// shares it and it never moves.
+func inventoryKeys(scope sk.DataScope, pk keygrammar.PartitionKey, sortKey keygrammar.SortKey) (string, string, error) {
+	if err := requireTenant(scope); err != nil {
+		return "", "", err
+	}
+	invPK, invSK, err := keygrammar.InventoryEntry(scope, inventoryBuckets, pk, sortKey)
+	if err != nil {
+		return "", "", keyFailure("an inventory entry could not be rendered", err)
+	}
+	return invPK.String(), invSK.String(), nil
+}
+
+// InventoryPartitionKeys returns every partition of one tenant's inventory,
+// one per fixed bucket, in order. Restore, export and offboarding read all of
+// them. It refuses the platform scope and an unset scope.
+func InventoryPartitionKeys(scope sk.DataScope) ([]keygrammar.IndexKey, error) {
+	if err := requireTenant(scope); err != nil {
+		return nil, err
+	}
+	buckets, err := inventoryBuckets.Buckets()
+	if err != nil {
+		return nil, keyFailure("the inventory bucket scheme is unknown", err)
+	}
+	out := make([]keygrammar.IndexKey, 0, len(buckets))
+	for _, bucket := range buckets {
+		key, err := keygrammar.InventoryPartition(scope, bucket)
+		if err != nil {
+			return nil, keyFailure("an inventory partition could not be rendered", err)
+		}
+		out = append(out, key)
+	}
+	return out, nil
 }

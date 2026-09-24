@@ -23,6 +23,8 @@ type ArticleMetaRecord struct {
 	SK            string `json:"sk" dynamodbav:"sk"`
 	GSI1PK        string `json:"gsi1pk" dynamodbav:"gsi1pk"`
 	GSI1SK        string `json:"gsi1sk" dynamodbav:"gsi1sk"`
+	InvPK         string `json:"invpk" dynamodbav:"invpk"`
+	InvSK         string `json:"invsk" dynamodbav:"invsk"`
 	SchemaVersion int    `json:"schemaVersion" dynamodbav:"schemaVersion"`
 	BucketScheme  int    `json:"bucketScheme" dynamodbav:"bucketScheme"`
 	TenantId      string `json:"tenantId" dynamodbav:"tenantId"`
@@ -57,6 +59,8 @@ type OriginRecord struct {
 type RevisionRecord struct {
 	PK            string `json:"pk" dynamodbav:"pk"`
 	SK            string `json:"sk" dynamodbav:"sk"`
+	InvPK         string `json:"invpk" dynamodbav:"invpk"`
+	InvSK         string `json:"invsk" dynamodbav:"invsk"`
 	SchemaVersion int    `json:"schemaVersion" dynamodbav:"schemaVersion"`
 	TenantId      string `json:"tenantId" dynamodbav:"tenantId"`
 	ArticleId     string `json:"articleId" dynamodbav:"articleId"`
@@ -168,7 +172,7 @@ func ToArticleItems(scope sk.DataScope, a *domain.Article) (ArticleItems, error)
 	}
 	items := ArticleItems{Meta: meta}
 	for _, r := range a.Revisions() {
-		rec, err := toRevisionRecord(meta, r)
+		rec, err := toRevisionRecord(scope, a.Id(), meta, r)
 		if err != nil {
 			return ArticleItems{}, err
 		}
@@ -208,11 +212,16 @@ func toMetaRecord(scope sk.DataScope, a *domain.Article) (ArticleMetaRecord, err
 	if err != nil {
 		return ArticleMetaRecord{}, err
 	}
+	invPK, invSK, err := inventoryKeys(scope, pk, MetaSortKey())
+	if err != nil {
+		return ArticleMetaRecord{}, err
+	}
 	tenant, _ := scope.TenantId()
 	current := a.CurrentRevision()
 
 	rec := ArticleMetaRecord{
 		PK: pk.String(), SK: MetaSortKey().String(), GSI1PK: gsi1pk.String(), GSI1SK: gsi1sk.String(),
+		InvPK: invPK, InvSK: invSK,
 		SchemaVersion:   articleSchemaVersion,
 		BucketScheme:    int(stateIndexBuckets),
 		TenantId:        tenant.String(),
@@ -251,14 +260,27 @@ func toMetaRecord(scope sk.DataScope, a *domain.Article) (ArticleMetaRecord, err
 }
 
 // toRevisionRecord maps one revision to its child item under the partition of
-// its META item.
-func toRevisionRecord(meta ArticleMetaRecord, r domain.Revision) (RevisionRecord, error) {
+// its META item. The partition is rendered again from the scope and the
+// article id rather than copied from META, because the inventory pair is
+// rendered from the typed key, never from a string.
+func toRevisionRecord(scope sk.DataScope, id domain.ArticleId, meta ArticleMetaRecord, r domain.Revision) (RevisionRecord, error) {
+	pk, err := ArticlePartitionKey(scope, id)
+	if err != nil {
+		return RevisionRecord{}, err
+	}
+	if pk.String() != meta.PK {
+		return RevisionRecord{}, &KeyError{detail: "a revision is not under the partition of its article summary"}
+	}
 	sortKey, err := RevisionSortKey(r.Number())
 	if err != nil {
 		return RevisionRecord{}, err
 	}
+	invPK, invSK, err := inventoryKeys(scope, pk, sortKey)
+	if err != nil {
+		return RevisionRecord{}, err
+	}
 	out := RevisionRecord{
-		PK: meta.PK, SK: sortKey.String(), SchemaVersion: articleSchemaVersion,
+		PK: meta.PK, SK: sortKey.String(), InvPK: invPK, InvSK: invSK, SchemaVersion: articleSchemaVersion,
 		TenantId: meta.TenantId, ArticleId: meta.ArticleId,
 		Number: r.Number().Uint(), Headline: r.Headline().String(), Body: r.Body().String(),
 		Locale: r.Locale().String(), ContentHash: r.ContentHash().String(), CreatedAt: formatTime(r.CreatedAt()),
