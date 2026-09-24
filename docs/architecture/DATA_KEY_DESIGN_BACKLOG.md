@@ -68,6 +68,9 @@ expensive after it. That ordering, not a date, is the backlog's urgency.
 
 ## 4. Suggested order
 
+The [implementation plan](DATA_KEY_DESIGN_IMPLEMENTATION_PLAN.md) turns this
+order into pull-request slices with files, fixtures and exit evidence.
+
 1. DKB-01: the owner's grammar decision. Nothing that changes a key starts
    before it.
 2. DKB-02: the guardrail, so the remaining items cannot drift again.
