@@ -117,9 +117,11 @@ var deployedRuntimeMarkers = []string{"AWS_LAMBDA_FUNCTION_NAME", "AWS_EXECUTION
 
 // ErrNoAdmittedPrincipalSource is why this worker composes but does not drive.
 //
-// Every stage acts under an admitted tenant context, and two of them — the
-// resume of a run that waited for a person, and the approval of what readers
-// receive — refuse a service principal outright. Nothing here may build that
+// Every stage acts under an admitted tenant context. The worker itself never
+// resumes a run or approves anything: a run rests at REVIEW until a person
+// resumes it through Workflow Operations and approves the article through
+// Content, and assembly drafts an issue a person then approves through
+// Newsletter, which refuses a service principal. Nothing here may build that
 // context: it comes from Tenant Management's admission decision over a
 // verified principal, and the authorizer that produces one is ADR-0006 and
 // does not exist. A composition root that assembled one itself would be the
@@ -239,10 +241,6 @@ type platform struct {
 	clock     sk.Clock
 	ids       sk.IdGenerator
 	placement string
-	// coverAsset is the cover an approval binds. The gateway validates the
-	// whole allowlist; an approval names exactly one, and the first named is
-	// the one this worker uses until an editorial profile chooses per issue.
-	coverAsset string
 }
 
 // newPlatform composes the five contexts this pipeline crosses.
@@ -337,7 +335,7 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		workflow:   workflow, wflStore: wflStore,
 		bodies: bodies,
 		clock:  clock, ids: ids,
-		placement: cfg.placement, coverAsset: cfg.coverAssets[0],
+		placement: cfg.placement,
 	}, nil
 }
 
@@ -403,22 +401,32 @@ func (p *platform) deduplicate(ctx context.Context, tctx sk.TenantContext, state
 	return errors.New("the article did not reach duplicate resolution")
 }
 
-// review records the decision a person came back to make.
+// review checks the decision a person came back to make.
 //
-// The run rested at this stage for a person. By the time this runs, that
-// person has already resumed it, which is what the state machine enforced, and
-// the actor recorded is the admitted subject rather than a name this wiring
-// chose.
+// The run rested at this stage for a person, and by the time this runs that
+// person has resumed it. Resuming a run is not approving an article (P-21):
+// the approval is the person's own command to Content, which records the
+// admitted subject and refuses a service principal. This stage only reads
+// that the article was approved, and carries the approved revision forward.
+// An article nobody approved fails the stage rather than being approved here.
 func (p *platform) review(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
-	approved, err := p.approve(ctx, tctx, state.articleId)
+	article, err := p.content.GetArticle(ctx, tctx, "", state.articleId)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading the article: %w", err)
 	}
-	state.revision = approved.CurrentRevision
+	if !article.Approved {
+		return fmt.Errorf("the run was resumed, but the article is %s: a person approves it through Content before the issue is assembled", article.State)
+	}
+	state.revision = article.CurrentRevision
 	return nil
 }
 
-// assemble puts the approved article into an issue a person approves.
+// assemble drafts an issue around the approved article.
+//
+// It does not approve the issue. Approving what readers receive is a separate
+// decision (ADR-0025 decisions 5 and 6), made by a person through Newsletter
+// against the exact version this creates; an approval taken here would let
+// the resumption of a run stand in for it.
 func (p *platform) assemble(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
 	items := []nwsapp.ItemInput{{ArticleId: state.articleId, Revision: state.revision}}
 	issue, err := p.newsletter.CreateNewsletter(ctx, tctx, nwsapp.CreateNewsletterCommand{
@@ -427,17 +435,7 @@ func (p *platform) assemble(ctx context.Context, tctx sk.TenantContext, state *p
 	if err != nil {
 		return fmt.Errorf("creating the issue: %w", err)
 	}
-	// The approval names exactly the version that was created, by number and
-	// by hash, so it cannot land on whatever is there by the time it arrives.
-	approved, err := p.newsletter.Approve(ctx, tctx, nwsapp.ApproveCommand{
-		NewsletterId: issue.Id, ExpectedVersion: issue.Version,
-		VersionNumber: issue.LatestVersion, ContentHash: issue.LatestHash,
-		Items: items,
-	})
-	if err != nil {
-		return fmt.Errorf("approving the issue: %w", err)
-	}
-	state.issueId = approved.Id
+	state.issueId = issue.Id
 	return nil
 }
 
@@ -732,36 +730,6 @@ func (p *platform) relayContentFact(ctx context.Context, tctx sk.TenantContext, 
 		return fmt.Errorf("marking %s dispatched: %w", fact.EventId, err)
 	}
 	return nil
-}
-
-// approve moves one article from DRAFT to APPROVED through the real use cases.
-//
-// Content records the admitted subject as the actor of both decisions and
-// refuses a service principal, so this wiring cannot name anyone else.
-func (p *platform) approve(
-	ctx context.Context, tctx sk.TenantContext, articleId string,
-) (cntapp.ArticleResult, error) {
-	article, err := p.content.GetArticle(ctx, tctx, "", articleId)
-	if err != nil {
-		return cntapp.ArticleResult{}, fmt.Errorf("reading the article: %w", err)
-	}
-	submitted, err := p.content.SubmitForReview(ctx, tctx, cntapp.SubmitForReviewCommand{
-		ArticleId: articleId, ExpectedVersion: article.Version,
-	})
-	if err != nil {
-		return cntapp.ArticleResult{}, fmt.Errorf("submitting the article for review: %w", err)
-	}
-	// An approval names a cover asset the Media context has validated. Here
-	// that is the development allowlist; in the target it is a call to Media.
-	approved, err := p.content.Approve(ctx, tctx, cntapp.ApproveCommand{
-		ArticleId: articleId, ExpectedVersion: submitted.Version,
-		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
-		CoverAsset: p.coverAsset,
-	})
-	if err != nil {
-		return cntapp.ArticleResult{}, fmt.Errorf("approving the article: %w", err)
-	}
-	return approved, nil
 }
 
 // --- ports with no adapter yet ---------------------------------------------------

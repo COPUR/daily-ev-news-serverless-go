@@ -81,8 +81,8 @@ func newOrchestrator(workflow *wflapp.Service, stages map[string]stageWork, budg
 	return &orchestrator{workflow: workflow, stages: wired, budget: budget}, nil
 }
 
-// startAndDrive is the worker's single entry: it starts one run and drives it
-// to a terminal state.
+// startAndDrive is the worker's entry: it starts one run and drives it to a
+// terminal state, or to the review rest where it waits for a person.
 //
 // The command carries the caller's idempotency key, because only the caller
 // knows whether two requests are the same intent. A key that matched an
@@ -100,8 +100,26 @@ func (o *orchestrator) startAndDrive(
 	return final, state, err
 }
 
-// drive walks a run to a terminal state, doing each stage's work and reporting
-// the outcome back to the process manager.
+// continueRun drives a run a person has resumed, from where it rests, with the
+// state the run carried so far.
+//
+// It reads the run under the caller's admitted context, so a run of another
+// tenant is not found rather than driven.
+func (o *orchestrator) continueRun(
+	ctx context.Context, tctx sk.TenantContext, runId string, state *pipelineState,
+) (wflapp.RunResult, error) {
+	if state == nil {
+		return wflapp.RunResult{}, errors.New("pipeline-worker: continuing a run needs the state it carried")
+	}
+	run, err := o.workflow.GetRun(ctx, tctx, "", runId)
+	if err != nil {
+		return wflapp.RunResult{}, fmt.Errorf("reading the run: %w", err)
+	}
+	return o.drive(ctx, tctx, run, state)
+}
+
+// drive walks a run to a terminal state or to the review rest, doing each
+// stage's work and reporting the outcome back to the process manager.
 //
 // Every branch is a command the process manager validates: this loop decides
 // nothing about whether a transition is legal, it only offers one and carries
@@ -124,13 +142,13 @@ func (o *orchestrator) drive(
 			current = next
 
 		case wflapp.StateAwaitingReview:
-			// The run rested here for a person. ResumeRun refuses a service
-			// principal, so this only moves when the admitted context is one.
-			next, err := o.workflow.ResumeRun(ctx, tctx, runCommandFor(current))
-			if err != nil {
-				return current, fmt.Errorf("resuming the run at the %s stage: %w", current.Stage, err)
-			}
-			current = next
+			// The run rests here for a person, and the drive ends with it. The
+			// driver does not resume it, even under a person's context: the
+			// resumption is that person's own command through Workflow
+			// Operations after they have read and approved the article, and a
+			// driver that resumed would turn starting a run into approving its
+			// output (P-21). continueRun picks the run up once resumed.
+			return current, nil
 
 		case wflapp.StateStalled:
 			next, err := o.workflow.RetryStage(ctx, tctx, runCommandFor(current))
