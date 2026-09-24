@@ -101,26 +101,3 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		t.Errorf("statusFor produces %v, want %v", produced, want)
 	}
 }
-
-// decodeCause classifies a decoder failure into a fixed cause so the log never
-// carries a fragment of the body: no field name, no offending character.
-func TestDecodeCauseNeverRepeatsTheBody(t *testing.T) {
-	bodyCauses := []error{
-		errors.New(`json: unknown field "secretField"`),
-		errors.New("invalid character 'z' looking for beginning of value"),
-	}
-	for _, cause := range bodyCauses {
-		status, classified := decodeCause(cause)
-		if status != http.StatusBadRequest {
-			t.Errorf("%v: status %d", cause, status)
-		}
-		for _, leak := range []string{"secretField", "'z'"} {
-			if strings.Contains(classified.Error(), leak) {
-				t.Errorf("the classified cause repeats the body: %v", classified)
-			}
-		}
-	}
-	if status, classified := decodeCause(&http.MaxBytesError{Limit: 4}); status != http.StatusRequestEntityTooLarge || classified != errBodyTooLarge {
-		t.Errorf("an oversized body classified as %d %v", status, classified)
-	}
-}

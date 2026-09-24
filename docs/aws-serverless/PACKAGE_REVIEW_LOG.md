@@ -2767,3 +2767,27 @@ The new log test was run against the adapter before this change and failed
 in both families; `go test -race ./internal/tenantmanagement/...`, then
 `make verify`; `python3 scripts/verify_artifacts.py --write-manifest` was
 run **last**.
+
+## 2026-09-24 — SR-2, step 9: Workflow Operations adopts httpjson
+
+Workflow Operations, like Newsletter, had closed the decode leak its own way:
+`decodeCause` classified a decoder failure into one of seven fixed causes,
+which is the set `httpjson.Decode` now answers with.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-34 | Copies deleted | `decode`'s body, `decodeCause` and its seven `errBody…` sentinels, `write`'s headers and encoder, and `atoiOrZero`. `refuse` and the encoding-failure line log through `causeFor`, `httpjson.Cause` with a hook for Workflow Operations' `application.Error` and `domain.Error` |
+| HJ-35 | **`refuse` still logged `cause.Error()` for everything else** | A port's or a use case's error was logged as its text. It is now the typed chain, with an untyped error by its kind |
+| HJ-36 | The decode causes gain codes | They were untyped `errors.New` values, logged by text; they are now `request_body_*` codes with a fixed detail |
+| HJ-37 | **One existing test removed, deliberately** | `TestDecodeCauseNeverRepeatsTheBody` called `decodeCause`, which no longer exists. The property it held — a decoder failure's cause never repeats the body — is held for every context by `internal/platform/httpjson`'s `TestAnUnknownFieldNamedByTheCallerNeverReachesTheLog` and `FuzzCauseOfAnUnknownFieldIsFixed`, and for this adapter end to end by `TestRefusalsCarryNoInternalDetailAndLogsCarryNoBodyText`, which sends an unknown field and a syntax error and passes unchanged |
+| HJ-38 | Page limit | As Acquisition (HJ-8) |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; the handler
+tests and every `TestTenantIsolation…` test pass unchanged.
+
+### Verification performed
+
+`go test -race ./internal/workflowops/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
