@@ -3,7 +3,7 @@
   "sk": "VER#00000000000000000001",
   "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
   "invsk": "NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z#VER#00000000000000000001",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
   "newsletterId": "nws_5k2m9q4x7b3vn8htgpr61z",
   "number": 1,
