@@ -575,14 +575,16 @@ func tenantEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Lifecycl
 // bytes are not reachable under another's even though one map holds both.
 type rawItemBodies struct {
 	mu     sync.Mutex
-	bodies map[string][]byte
+	bodies map[rawItemBodyKey][]byte
 }
 
-func newRawItemBodies() *rawItemBodies { return &rawItemBodies{bodies: map[string][]byte{}} }
+func newRawItemBodies() *rawItemBodies {
+	return &rawItemBodies{bodies: map[rawItemBodyKey][]byte{}}
+}
 
 // Put records the bytes a collection receipt refers to.
 func (s *rawItemBodies) Put(scope sk.DataScope, rawItemId string, body []byte) error {
-	key, err := bodyKey(scope, rawItemId)
+	key, err := bodyKeyFor(scope, rawItemId)
 	if err != nil {
 		return err
 	}
@@ -596,7 +598,7 @@ func (s *rawItemBodies) Put(scope sk.DataScope, rawItemId string, body []byte) e
 
 // Fetch satisfies the RawItemBodies port.
 func (s *rawItemBodies) Fetch(ctx context.Context, scope sk.DataScope, rawItemId string) ([]byte, error) {
-	key, err := bodyKey(scope, rawItemId)
+	key, err := bodyKeyFor(scope, rawItemId)
 	if err != nil {
 		return nil, err
 	}
@@ -611,16 +613,25 @@ func (s *rawItemBodies) Fetch(ctx context.Context, scope sk.DataScope, rawItemId
 	return out, nil
 }
 
-// bodyKey is tenant-leading, so a read that forgot whose bytes it wanted
-// cannot be written.
-func bodyKey(scope sk.DataScope, rawItemId string) (string, error) {
+// rawItemBodyKey addresses one collected body by scope and raw item id. The
+// scope is part of the map key itself, so a read that forgot whose bytes it
+// wanted cannot be written, and no storage-shaped string is spelled here: a
+// table or object key is rendered by the adapter that owns the store
+// (internal/platform/keygrammar, ADR-0003 clause 2), not by a composition
+// root.
+type rawItemBodyKey struct {
+	scope     sk.DataScope
+	rawItemId string
+}
+
+func bodyKeyFor(scope sk.DataScope, rawItemId string) (rawItemBodyKey, error) {
 	if err := scope.Validate(); err != nil {
-		return "", errors.New("pipeline-worker: a collected body is addressed within a scope")
+		return rawItemBodyKey{}, errors.New("pipeline-worker: a collected body is addressed within a scope")
 	}
 	if rawItemId == "" {
-		return "", errors.New("pipeline-worker: a collected body is addressed by its raw item id")
+		return rawItemBodyKey{}, errors.New("pipeline-worker: a collected body is addressed by its raw item id")
 	}
-	return scope.String() + "#RAWITEM#" + rawItemId, nil
+	return rawItemBodyKey{scope: scope, rawItemId: rawItemId}, nil
 }
 
 // articleTexts reads an article's text back out of Content for comparison.
