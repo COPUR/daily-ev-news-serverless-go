@@ -229,12 +229,11 @@
         "reason": "outboxkeys.go holds the legacy Content outbox layout, PK TENANT#<t>#OUTBOX and SK SEQ#<020d>#<eventName> from a process-local counter (DKB-07), rendered from DataScope.String. DKP-02 re-keyed articles through internal/platform/keygrammar (TENANT#<t>#ARTICLE#<id> with META and REV# children and the day-bucketed state list) and narrowed this entry from the package to this one file. DKP-10 moves the outbox to OUTBOX#V#<020d aggregateVersion>#<03d ordinal> in the article partition and deletes both the file and this entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
       },
       {
-        "path": "internal/dedup/adapters/outbound",
+        "path": "internal/dedup/adapters/outbound/outbox.go",
         "removedBy": [
-          "DKP-06",
           "DKP-14"
         ],
-        "reason": "keys.go and candidates.go file runs, clusters, members, proposals and candidates under #DEDUP partitions, with a SEQ# outbox. DKP-06 re-keys them and adds the ARTICLE# pointer item (DKB-10); DKP-14 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+        "reason": "DKP-06 re-keyed runs, clusters, member reservations, proposals and candidates to the clause 2 aggregate partitions through internal/platform/keygrammar and added the ARTICLE# pointer item (DKB-10); outbox.go alone still holds the legacy TENANT#<t>#DEDUP#OUTBOX partition with its SEQ# sort key. DKP-14 moves the outbox into the aggregate partition as OUTBOX#V#<020d aggregateVersion>#<03d ordinal> and deletes this entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       },
       {
         "path": "internal/newsletter/adapters/outbound/outbox.go",
