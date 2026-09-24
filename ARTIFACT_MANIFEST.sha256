@@ -65,7 +65,7 @@ b9e755087679849640d0b9dfbce3aa87d2cdb533b579efacbbc289a19f538d44  contracts/even
 347ab6f6fc0252c5ddca018700992843f80dab525ae70c95743a047fd4b191f1  docs/SOURCE_PROVENANCE.md
 e6b5d11c91cc860581ac5594e9402e4ebc77d94f4ca2d6e9d203633d62ee0d9f  docs/adr/ADR-0001-workload-evidence-and-compute-choice.md
 d4be20b4ef8931aa043601a0c5d41f44b7c6197d4933b75ca488902d74c618d4  docs/adr/ADR-0002-bounded-context-extraction-order-and-data-ownership.md
-cd048426b23c93ba858f28e4589ae4f6ef7c9e9368424032998bd256925f0234  docs/adr/ADR-0003-dynamodb-keys-indexes-consistency-and-retention.md
+5308c23cac2738ab595a2142c3e241fad178a9dfda052adacd7e2160dfdc3510  docs/adr/ADR-0003-dynamodb-keys-indexes-consistency-and-retention.md
 376589b8ac81e9cb1c2991312f54d496e57d0cb71bc015aa48ca000c3cee1484  docs/adr/ADR-0004-integration-event-envelope-outbox-and-inbox.md
 a1862f3df639efe42d15b790a4a0ab0bb7d289336c083806f98366351aae47e2  docs/adr/ADR-0005-s3-classification-lifecycle-and-audit-retention.md
 6f4597603ec2f25ea4eacf54bb7e48a0ff21c6a8cd8f2b14ad54847a7ffb2453  docs/adr/ADR-0006-edge-identity-authorization-and-token-binding.md
