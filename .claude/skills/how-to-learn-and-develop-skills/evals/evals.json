@@ -1,0 +1,15 @@
+{
+  "skill_name": "how-to-learn-and-develop-skills",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I wrote a new skill for BOM allocation and it passes on the happy path. Can we land it?",
+      "expected_output": "Not yet. Requires the break-it test first: plant a reservation of the candidate ID in a design document and confirm the skill rejects it and moves past the reserved range; then restore the input and confirm it passes. Asks for the six eval cases (known good, known bad, no data, stale data, partial failure, re-run). States that without a baseline comparison the skill is unmeasured, and says so rather than implying otherwise."
+    },
+    {
+      "id": 2,
+      "prompt": "CI caught nothing, but a pasted BOM row was corrupted in the middle. What do we change?",
+      "expected_output": "Runs the incident loop. Records the facts: what happened, what the check said, what was true. Names the routines violated (1 and 7). Finds the skill steps that should have caught it (dso-safe-file-delivery; ta-bom-allocation's scripted insertion with assertions). Amends them with the incident as a worked example. Re-tests with the break-it case. Logs the incident in section 6 in the same PR."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "skill_name": "skillset-agent",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Which skill tells me why artifact-integrity is red, and is there already one for regenerating the manifest, or should I write it?",
+      "expected_output": "Points to dso-ci-failure-triage to find the failing target, then dso-manifest-regeneration for the fix, citing their catalogue rows. Says no new skill is needed and that an existing skill should be amended rather than duplicated."
+    },
+    {
+      "id": 2,
+      "prompt": "Which G0 rows have no skill behind them?",
+      "expected_output": "Row 9 (current views under the pinned renderer), which waits on ADR-0020. Row 10 (named people) and row 12 (licence), which have no skill by design because only the owner can do them. Every other row is mapped to the skill that drafts it, and it notes that acceptance always belongs to G0's reviewers."
+    }
+  ]
+}
