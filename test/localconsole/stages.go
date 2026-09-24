@@ -79,7 +79,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := newCatalogStage(catalogAdmission, clock, log)
+	catalog, err := newCatalogStage(catalogAdmission, clock, log, cfg.placement)
 	if err != nil {
 		return nil, err
 	}

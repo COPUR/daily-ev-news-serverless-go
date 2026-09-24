@@ -19,6 +19,7 @@ import (
 //	source     PK = TENANT#<t>#IMPORT_SOURCE#<sha256:...>  SK = META
 //	catalogue  PK = TENANT#<t>#CATALOG#<t>                 SK = META
 //	  history  PK = TENANT#<t>#CATALOG#<t>                 SK = ACTIVATION#<020d ordinal>
+//	outbox     PK = the import or catalogue partition      SK = OUTBOX#V#<020d version>#<03d ordinal>  (outbox.go, DKP-12)
 //	inventory  INVPK = TENANT#<t>#INVENTORY#<bucket>       INVSK = <TYPE>#<id>#<PK>#<SK>  (every item above)
 //
 // Why each one has this shape:
@@ -57,9 +58,9 @@ import (
 //     this context without knowing any of the shapes above.
 //
 // There is no platform fact in this context, so no PLATFORM# key exists here,
-// and every builder below refuses the platform scope. The legacy outbox in
-// outbox.go is the one key this slice does not move: DKP-12 co-locates it in
-// the aggregate partition as OUTBOX#V#<version>#<ordinal>.
+// and every builder below refuses the platform scope. The outbox rows and the
+// worker-only pending outbox index are laid out in outbox.go (DKP-12); they
+// too are rendered by keygrammar, so no key in this context is spelled by hand.
 
 // The segment tokens. They are typed so a label cannot stand in for a type.
 const (

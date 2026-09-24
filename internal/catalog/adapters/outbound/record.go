@@ -11,9 +11,11 @@ import (
 )
 
 // Keys are the key attributes of one stored item: its base-table key, the
-// listing index attributes when it is in that index, and the inventory pair
-// every tenant-owned item carries from its first write (ADR-0003 clause 11.7).
-// Attribute names are provisional until WP-2.1 fixes them.
+// listing index attributes when it is in that index, the inventory pair
+// every tenant-owned item carries from its first write (ADR-0003 clause 11.7),
+// and the sparse pending outbox index pair an outbox row with a message
+// carries from commit until dispatch (outbox.go). Attribute names are
+// provisional until WP-2.1 fixes them.
 type Keys struct {
 	PK     string `json:"pk"`
 	SK     string `json:"sk"`
@@ -21,6 +23,8 @@ type Keys struct {
 	GSI1SK string `json:"gsi1sk,omitempty"`
 	InvPK  string `json:"invpk"`
 	InvSK  string `json:"invsk"`
+	OpsPK  string `json:"opspk,omitempty"`
+	OpsSK  string `json:"opssk,omitempty"`
 }
 
 // Item is one stored item: its keys and exactly one body.
@@ -32,6 +36,7 @@ type Item struct {
 	Source     *SourceRecord     `json:"source,omitempty"`
 	Catalog    *CatalogRecord    `json:"catalog,omitempty"`
 	Activation *ActivationRecord `json:"activation,omitempty"`
+	Outbox     *OutboxRecord     `json:"outbox,omitempty"`
 }
 
 // ImportRecord is an import's META: its state, expected version, and the
