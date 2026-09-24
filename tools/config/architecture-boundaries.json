@@ -207,12 +207,11 @@
     ],
     "pendingMigration": [
       {
-        "path": "internal/catalog/adapters/outbound",
+        "path": "internal/catalog/adapters/outbound/outbox.go",
         "removedBy": [
-          "DKP-08",
           "DKP-12"
         ],
-        "reason": "memory.go and repository.go file imports, sources and products under #CATALOG partitions with IMPORT#/PRODUCT#/HASH# sort keys and a SEQ# outbox. DKP-08 re-keys them; DKP-12 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+        "reason": "outbox.go alone still spells a key by hand: the legacy outbox, filed under TENANT#<t>#CATALOG#OUTBOX with a SEQ# sort key from an adapter-held counter. DKP-08 moved every other catalog item (imports with CHUNK# and PRODUCT# children, the IMPORT_SOURCE uniqueness claim, the catalogue with ACTIVATION# children, the listing index and the inventory attribute) to internal/platform/keygrammar, and narrowed this entry from the package to this one file. DKP-12 (DKB-07) moves the outbox into the aggregate partition as OUTBOX#V#<020d version>#<03d ordinal> and deletes the entry. archcheck reports the entry as stale once the file holds no key literal, so it cannot outlive the keys it covers."
       }
     ],
     "reason": "ADR-0003 clause 2 and its 2026-09-24 amendment, DKB-02, P-16, P-30: a DynamoDB key is rendered by internal/platform/keygrammar from a DataScope and typed segments, never spelled by hand. Six contexts each hand-built keys that drifted from the grammar the same way and nothing failed. The rule refuses the scope prefixes TENANT# and PLATFORM#, and any upper-case key segment joined by '#' (\"#OUTBOX\", \"ARTICLE#\"), because every context renders its scope through DataScope.String() and appends segments to it, so a rule that looked for TENANT# alone would see one context in six. internal/platform/keygrammar is exempt because it is the renderer, internal/sharedkernel for DataScope.String's rendering. _test.go files are exempt: golden and isolation tests assert literal keys on purpose, and a test writes no table. The pendingMigration list is the explicit, shrinking set of packages whose keys predate the grammar, each with the plan slices that remove it."
