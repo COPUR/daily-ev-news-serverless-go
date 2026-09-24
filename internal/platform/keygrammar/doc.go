@@ -38,6 +38,9 @@
 //	               <TYPE>#<aggregateId>#<basePK>#<baseSK>              InventoryEntry
 //	key time       2006-01-02T15:04:05.000000000Z (30 bytes, UTC)      KeyTime
 //	day bucket     YYYY-MM-DD (UTC)                                    DayBucket
+//	pending outbox CELL#<cellId>#OUTBOX#<timeBucket>#<fixedShard>      CellOutboxPartition
+//	  (worker-only) <key time>#TENANT#<tenantId>#<eventId>             CellOutboxSortKey
+//	time bucket    YYYY-MM-DD under TimeBucketSchemeV1 (one UTC day)   TimeBucketScheme.BucketOf
 //
 // # What makes a rendering injective
 //
@@ -68,8 +71,20 @@
 //
 // # What this package does not decide
 //
-// Bucket counts above one (clause 10 and 11.6), the time-bucket width of the
-// worker-only CELL# discovery indexes (ADR-0004 clause 5), GSI projections
-// (clause 11.3), attribute names and per-query item-size budgets are left to
-// the context slices and WP-2.1 that own them.
+// Bucket counts above one (clause 10 and 11.6), GSI projections (clause
+// 11.3), attribute names and per-query item-size budgets are left to the
+// context slices and WP-2.1 that own them. The time-bucket width of the
+// pending outbox index is decided, one UTC day (TimeBucketSchemeV1, ADR-0003
+// clause 11.5, data key design slice DKP-10); the width of any other worker
+// cell index is decided by the slice that adds it, as a new scheme.
+//
+// # The cell index is routing, not scope
+//
+// CellOutboxPartition is the one builder whose partition does not lead with
+// a scope. It names a cell, which is platform-generated routing (ADR-0004
+// clause 2), and it has its own key type, CellIndexKey, with no Scope method,
+// so it cannot stand in for a tenant or platform index key. Every entry's sort
+// key carries its tenant, and the worker that reads the index reloads the
+// tenant-leading base item under that tenant's scope before any effect
+// (ADR-0003 clause 3).
 package keygrammar

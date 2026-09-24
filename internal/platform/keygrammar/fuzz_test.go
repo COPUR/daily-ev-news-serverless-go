@@ -203,3 +203,87 @@ func FuzzKeyTimeSortsAsTime(f *testing.F) {
 		}
 	})
 }
+
+// FuzzPendingOutboxKeysAreInjectiveAndRoundTrip ranges over the pending outbox
+// index (ADR-0003 clause 11.5): two different (cell, day) pairs never share a
+// partition, two different (next attempt, tenant, event) triples never share a
+// sort key, and every accepted sort key reads back exactly what built it, so
+// the tenant a worker reloads under is the tenant the entry was written for.
+func FuzzPendingOutboxKeysAreInjectiveAndRoundTrip(f *testing.F) {
+	shared := tenanttest.SharedAggregateId
+	base := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
+	f.Add(tenanttest.CellPrimary, base.Unix(), int64(0), uint8(2), []byte(nil), shared,
+		tenanttest.CellPrimary, base.Unix(), int64(0), uint8(3), []byte{1}, shared)
+	f.Add(tenanttest.CellPrimary, base.Unix(), int64(0), uint8(2), []byte(nil), shared,
+		tenanttest.CellSecondary, base.Unix(), int64(0), uint8(2), []byte(nil), shared)
+	f.Add("cell", base.Unix(), int64(0), uint8(2), []byte(nil), "a#TENANT#b",
+		"cell", base.Unix(), int64(500_000_000), uint8(2), []byte(nil), "a")
+	f.Add("cell#01", base.Unix(), int64(0), uint8(1), []byte(nil), "evt",
+		"cell", base.Unix()+86399, int64(999_999_999), uint8(0), []byte(nil), "evt")
+	f.Fuzz(func(t *testing.T, c1 string, s1, n1 int64, sel1 uint8, e1 []byte, id1 string,
+		c2 string, s2, n2 int64, sel2 uint8, e2 []byte, id2 string) {
+		type rendered struct {
+			pk, sk string
+			ok     bool
+			day    string
+			who    string
+			at     time.Time
+		}
+		build := func(c string, s, n int64, sel uint8, e []byte, id string) rendered {
+			scope, who := fuzzScope(t, sel, e)
+			at := fuzzInstant(s, n, 0)
+			out := rendered{who: who, at: at}
+			cell, err := kg.ParseCellId(c)
+			if err != nil {
+				return out
+			}
+			bucket, err := kg.TimeBucketSchemeV1.BucketOf(at)
+			if err != nil {
+				return out
+			}
+			pk, err := kg.CellOutboxPartition(cell, bucket, kg.FixedBucket{})
+			if err == nil {
+				t.Fatalf("a zero shard rendered %q", pk)
+			}
+			shard, _ := kg.BucketSchemeV1.Bucket(0)
+			pk, err = kg.CellOutboxPartition(cell, bucket, shard)
+			if err != nil {
+				t.Fatalf("a valid cell and bucket were refused: %v", err)
+			}
+			sortKey, err := kg.CellOutboxSortKey(at, scope, stringer(id))
+			if err != nil {
+				if sortKey.String() != "" {
+					t.Fatalf("a refused input still rendered %q", sortKey)
+				}
+				return out
+			}
+			if who == "platform" || who == "unset" {
+				t.Fatalf("a %s scope rendered a pending entry %q", who, sortKey)
+			}
+			entry, err := kg.ParseCellOutboxSortKey(sortKey.String())
+			if err != nil {
+				t.Fatalf("an accepted sort key does not read back: %q: %v", sortKey, err)
+			}
+			if entry.Tenant.String() != who || !entry.NextAttempt.Equal(at) || entry.EventId.String() != id {
+				t.Fatalf("%q read back as (%v, %s, %q)", sortKey, entry.NextAttempt, entry.Tenant, entry.EventId)
+			}
+			if got := strings.Count(pk.String(), "#"); got != 4 {
+				t.Fatalf("partition %q has %d separators, want 4", pk, got)
+			}
+			return rendered{pk: pk.String(), sk: sortKey.String(), ok: true, day: bucket.String(), who: who, at: at}
+		}
+		r1 := build(c1, s1, n1, sel1, e1, id1)
+		r2 := build(c2, s2, n2, sel2, e2, id2)
+		if !r1.ok || !r2.ok {
+			return
+		}
+		samePartition := c1 == c2 && r1.day == r2.day
+		if samePartition != (r1.pk == r2.pk) {
+			t.Fatalf("partition injectivity broken: (%q,%s) -> %q, (%q,%s) -> %q", c1, r1.day, r1.pk, c2, r2.day, r2.pk)
+		}
+		sameEntry := r1.at.Equal(r2.at) && r1.who == r2.who && id1 == id2
+		if sameEntry != (r1.sk == r2.sk) {
+			t.Fatalf("sort key injectivity broken: %q vs %q", r1.sk, r2.sk)
+		}
+	})
+}

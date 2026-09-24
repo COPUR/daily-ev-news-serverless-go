@@ -224,6 +224,12 @@ This record re-decides nothing else.
        attributes are set at commit and removed on dispatch, so pending work is
        found without a filter or a `Scan`. The inbox key is ADR-0004 clause 6's
        `TENANT#<tenantId>#INBOX#<consumer>#<kind>#<messageId>`, unchanged.
+       *Amended 2026-09-24 (proposed; data key design slice DKP-10):* the
+       pending index's `<timeBucket>` is the UTC day of the entry's next
+       attempt, rendered `YYYY-MM-DD`, and its `<fixedShard>` count is one;
+       both are schema-versioned constants (`keygrammar.TimeBucketSchemeV1`,
+       `keygrammar.BucketSchemeV1`), so a different width or count is a new
+       scheme plus an amendment here, never a key-shape change.
     6. *A fixed bucket starts at one.* Every fixed bucket or shard segment Pool
        section 6 names — the state list's `#<bucket>`, `INVENTORY#<fixedBucket>`,
        `MEMBERSHIP#<fixedBucket>`, a cell index's `<fixedShard>` — is present in

@@ -33,6 +33,7 @@ test-fuzz: ## Run the seeded fuzz targets briefly
 	$(GO) test -run '^$$' -fuzz 'FuzzTenantIdRoundTrip' -fuzztime 10s ./internal/sharedkernel/
 	$(GO) test -run '^$$' -fuzz 'FuzzDistinctInputsRenderDistinctKeys' -fuzztime 10s ./internal/platform/keygrammar/
 	$(GO) test -run '^$$' -fuzz 'FuzzKeyTimeSortsAsTime' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzPendingOutboxKeysAreInjectiveAndRoundTrip' -fuzztime 10s ./internal/platform/keygrammar/
 
 # The isolation tests live in several packages, so this runs across the module.
 # Pointing it at one directory is how the gate passes while testing nothing.
