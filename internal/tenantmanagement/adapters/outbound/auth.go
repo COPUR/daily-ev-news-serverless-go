@@ -200,33 +200,72 @@ func serviceGrantKeys(scope sk.DataScope, service sk.SystemService, commandFamil
 }
 
 // authNamespace holds the items whose partition key is a DATA-11 AUTH key,
-// and the tenant-leading membership index derived from them. Every method
-// takes kg.AuthPartitionKey. Like orchNamespace it does not lock; the store
-// holds the table's one lock around every call.
+// the tenant-leading membership index derived from them, and the clause 9
+// inventory index every one of them enters (inventory.go). Every method takes
+// kg.AuthPartitionKey. Like orchNamespace it does not lock; the store holds
+// the table's one lock around every call.
 type authNamespace struct {
 	log   *accessLog
-	items map[string]map[string]any
+	items map[string]map[string]authItem
 	// index is the membership listing index: index partition -> index sort
 	// key -> the base item it projects. It is maintained in the same
 	// critical section as the base write, as a GSI is by the table.
 	index map[string]map[string]any
+	// inventory is the clause 9 inventory index over every item above.
+	inventory inventoryIndex
 }
 
 func newAuthNamespace(log *accessLog) *authNamespace {
-	return &authNamespace{log: log, items: map[string]map[string]any{}, index: map[string]map[string]any{}}
+	return &authNamespace{
+		log: log, items: map[string]map[string]authItem{},
+		index: map[string]map[string]any{}, inventory: newInventoryIndex(),
+	}
+}
+
+// stagedAuth is one AUTH item rendered, inventory pair included, and not yet
+// written. Rendering everything before writing anything is what lets a
+// transaction that also writes elsewhere refuse without leaving a half.
+type stagedAuth struct {
+	pk      kg.AuthPartitionKey
+	sortKey kg.SortKey
+	item    authItem
+}
+
+// stageAuth renders an AUTH item and the inventory pair it carries.
+func stageAuth(pk kg.AuthPartitionKey, sortKey kg.SortKey, record any) (stagedAuth, error) {
+	if pk.IsZero() || sortKey.IsZero() {
+		return stagedAuth{}, errKeyNotBuilt
+	}
+	invPK, invSK, err := authInventoryKeys(pk, sortKey)
+	if err != nil {
+		return stagedAuth{}, err
+	}
+	return stagedAuth{pk: pk, sortKey: sortKey, item: authItem{record: record, invPK: invPK.String(), invSK: invSK.String()}}, nil
+}
+
+// apply writes a staged item and keeps the inventory index in step: the entry
+// of the item it replaces is removed and its own is added.
+func (n *authNamespace) apply(staged stagedAuth) {
+	pk, sortKey := staged.pk.String(), staged.sortKey.String()
+	n.log.record(opPut, spaceAuth, pk)
+	partition, ok := n.items[pk]
+	if !ok {
+		partition = map[string]authItem{}
+		n.items[pk] = partition
+	}
+	if old, replaced := partition[sortKey]; replaced {
+		n.inventory.remove(old.invPK, old.invSK)
+	}
+	partition[sortKey] = staged.item
+	n.inventory.add(staged.item.invPK, staged.item.invSK, baseRef{pk: pk, sk: sortKey})
 }
 
 func (n *authNamespace) put(pk kg.AuthPartitionKey, sortKey kg.SortKey, record any) error {
-	if pk.IsZero() || sortKey.IsZero() {
-		return errKeyNotBuilt
+	staged, err := stageAuth(pk, sortKey, record)
+	if err != nil {
+		return err
 	}
-	n.log.record(opPut, spaceAuth, pk.String())
-	partition, ok := n.items[pk.String()]
-	if !ok {
-		partition = map[string]any{}
-		n.items[pk.String()] = partition
-	}
-	partition[sortKey.String()] = record
+	n.apply(staged)
 	return nil
 }
 
@@ -249,8 +288,8 @@ func (n *authNamespace) putIndexed(pk kg.AuthPartitionKey, sortKey kg.SortKey, r
 
 func (n *authNamespace) get(pk kg.AuthPartitionKey, sortKey kg.SortKey) (any, bool) {
 	n.log.record(opGet, spaceAuth, pk.String())
-	record, ok := n.items[pk.String()][sortKey.String()]
-	return record, ok
+	item, ok := n.items[pk.String()][sortKey.String()]
+	return item.record, ok
 }
 
 // queryIndex reads one index partition in sort-key order, strictly after

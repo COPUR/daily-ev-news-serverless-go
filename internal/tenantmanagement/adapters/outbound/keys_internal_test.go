@@ -49,6 +49,10 @@ const (
 	tenantOrchTemplate = "TENANT#{tenantId}#ORCH#"
 	tenantAuthTemplate = "TENANT#{tenantId}#AUTH#"
 	platformOrchPrefix = "PLATFORM#ORCH#"
+	// The clause 9 inventory index partition. It is no LeadingKeys prefix
+	// an API role holds: only the restore, export and offboarding workers
+	// read it (inventory.go).
+	tenantInventoryTemplate = "TENANT#{tenantId}#INVENTORY#"
 )
 
 func prefixFor(template string, tenant sk.TenantId) string {
@@ -115,8 +119,20 @@ func keyPair(pk, sortKey fmt.Stringer) map[string]string {
 	return out
 }
 
+// withInventory adds the clause 9 inventory pair an AUTH item carries,
+// rendered by the builder the store's writer uses.
+func withInventory(t *testing.T, pair map[string]string, pk kg.AuthPartitionKey, sortKey kg.SortKey) map[string]string {
+	t.Helper()
+	invPK, invSK, err := authInventoryKeys(pk, sortKey)
+	mustOK(t, err)
+	pair["invpk"] = invPK.String()
+	pair["invsk"] = invSK.String()
+	return pair
+}
+
 // tenantKeys renders every key Tenant Management files one tenant's records
-// under, through the same builders the store uses.
+// under, through the same builders the store uses, with the inventory pair
+// of every AUTH item.
 func tenantKeys(t *testing.T, scope sk.DataScope) map[string]map[string]string {
 	t.Helper()
 	account, err := accountKey(scope)
@@ -134,12 +150,12 @@ func tenantKeys(t *testing.T, scope sk.DataScope) map[string]map[string]string {
 	grant, family, err := serviceGrantKeys(scope, sk.ServiceScheduler, sharedFamily)
 	mustOK(t, err)
 	out := map[string]map[string]string{}
-	out["auth.account"] = keyPair(account, kg.Meta())
-	out["auth.membership"] = keyPair(membership, kg.Meta())
-	out["auth.placement"] = keyPair(placement, kg.Meta())
-	out["auth.entitlement"] = keyPair(entitlement, kg.Meta())
-	out["auth.authority"] = keyPair(authority, kg.Meta())
-	out["auth.serviceGrant"] = keyPair(grant, family)
+	out["auth.account"] = withInventory(t, keyPair(account, kg.Meta()), account, kg.Meta())
+	out["auth.membership"] = withInventory(t, keyPair(membership, kg.Meta()), membership, kg.Meta())
+	out["auth.placement"] = withInventory(t, keyPair(placement, kg.Meta()), placement, kg.Meta())
+	out["auth.entitlement"] = withInventory(t, keyPair(entitlement, kg.Meta()), entitlement, kg.Meta())
+	out["auth.authority"] = withInventory(t, keyPair(authority, kg.Meta()), authority, kg.Meta())
+	out["auth.serviceGrant"] = withInventory(t, keyPair(grant, family), grant, family)
 	out["index.membershipList"] = keyPair(ipk, isk)
 	return out
 }
@@ -162,6 +178,7 @@ func TestGoldenData11Keys(t *testing.T) {
 	prefixes["tenantOrch"] = tenantOrchTemplate
 	prefixes["tenantAuth"] = tenantAuthTemplate
 	prefixes["platformOrch"] = platformOrchPrefix
+	prefixes["tenantInventoryIndex"] = tenantInventoryTemplate
 	golden := map[string]any{}
 	golden["leadingKeyPrefixes"] = prefixes
 	golden["tenantA"] = tenantKeys(t, p.A.Scope)
@@ -254,6 +271,8 @@ func TestTenantIsolationOrchPathHoldsNoAuthPath(t *testing.T) {
 	forbidden[reflect.TypeOf(authNamespace{})] = "the AUTH namespace"
 	forbidden[reflect.TypeOf(MemoryStore{})] = "the store that owns the AUTH namespace"
 	forbidden[reflect.TypeOf(kg.AuthPartitionKey{})] = "an AUTH partition key"
+	forbidden[reflect.TypeOf(authItem{})] = "an AUTH item"
+	forbidden[reflect.TypeOf(inventoryIndex{})] = "the inventory index, whose entries name AUTH keys"
 	for _, root := range []reflect.Type{reflect.TypeOf(accountRegistry{}), reflect.TypeOf(orchNamespace{})} {
 		seen := map[reflect.Type]bool{}
 		reachableTypes(root, seen)
@@ -268,7 +287,8 @@ func TestTenantIsolationOrchPathHoldsNoAuthPath(t *testing.T) {
 	mustOK(t, err)
 	names := map[string]bool{}
 	for _, name := range strings.Fields("TenantAuthPartition AuthPartitionKey authNamespace authPartition singletonKey " +
-		"MemoryStore accountKey membershipKey placementKey entitlementKey authorityKey serviceGrantKeys requireTenant") {
+		"MemoryStore accountKey membershipKey placementKey entitlementKey authorityKey serviceGrantKeys requireTenant " +
+		"authItem stageAuth stagedAuth inventoryIndex authInventoryKeys InventoryEntry InventoryPartition Inventory") {
 		names[name] = true
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -592,7 +612,7 @@ func TestTenantIsolationOnlyTheBootstrapTransitionReachesPlatformScope(t *testin
 	if writes := writesOf(fresh.log); len(writes) != 0 {
 		t.Errorf("refused bootstraps wrote %+v", writes)
 	}
-	if len(fresh.orch.items) != 0 || len(fresh.auth.items) != 0 {
+	if len(fresh.orch.items) != 0 || len(fresh.auth.items) != 0 || len(fresh.auth.inventory.entries) != 0 {
 		t.Errorf("refused bootstraps left items behind")
 	}
 }
