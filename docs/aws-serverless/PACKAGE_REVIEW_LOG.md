@@ -2758,3 +2758,45 @@ timer that fired first dropped the deadline cause.
 
 `make verify` passes on the integrated branch and the manifest was
 regenerated **last**.
+
+## 2026-09-24 — DKP-10..17: outboxes, inboxes and cursors, and DKB-09 closed by evidence
+
+Phases 4 and 5 of the data key design plan. All of it is Proposed code under
+ADR-0021, backed by in-memory adapters.
+
+| Slice | Backlog | Context | Result |
+| --- | --- | --- | --- |
+| DKP-10 | DKB-07, DKB-08 | Content, keygrammar | Outbox rows co-located in the article partition as `OUTBOX#V#<020d>#<03d>`, one per event, written in the aggregate's transaction with the catalogued fact rendered at commit from the admitted fences and the cell; a worker-only pending index `CELL#<cell>#OUTBOX#<day>#<shard>` replaces the adapter-held counter and the `Delivered` filter; the relay pages the index, reloads each row under its own tenant and marks what it delivered. The raw-item normalizer claims each message (`TENANT#<t>#INBOX#CONTENT_NORMALIZER#FACT#<id>`) in the same transaction as its effect. The pending-index time bucket is one UTC day and the enrichment proposal is bounded at 32,768 bytes, both fixed before any fixture ran |
+| DKP-11 | DKB-07 | Workflow Operations | Same shape; a batch with a foreign-scope event now writes no row (the old partial outbox) |
+| DKP-12 | DKB-07 | Product Catalog | Same shape in the import and catalogue partitions |
+| DKP-13 | DKB-07 | Acquisition, keygrammar | Same shape for the tenant outbox, with a deterministic event id that replaces the relay's per-mapping random id; a platform outbox in the definition partition with its own pending index `PLATFORM#OUTBOX#<day>#<shard>` |
+| DKP-14 | DKB-07 | Duplicate resolution | Same shape inside `SaveCompleted`'s one write; the article projector claims each Content fact |
+| DKP-15 | DKB-07 | Newsletter | Same shape; only EVT-NWS-001 pends (ADR-0025 decision 9). Two domain fixes: every fact of one change carries that change's version, and the fallback expected version is one step back |
+| DKP-16 | DKB-09 | Content (evidence only) | Closed by evidence: erasure exists only per tenant (ADR-0013), and `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` shows a raw-item redelivery for an erased tenant is refused at admission for both a member and the relay, while Tenant B with the identical raw item id is unaffected. Article-level erasure is not a capability today |
+| DKP-17 | DKB-12 | Content, Workflow Operations, `internal/platform/cursor` | Listing cursors are sealed at the inbound adapter with HMAC-SHA256 over the scope, the listing and its filter, through a rotatable key ring; forged, cross-tenant and cross-query cursors are `400 invalid_request`. Local runs read `CONTENT_API_CURSOR_KEY`; a deployed runtime refuses to start until a secret-store key ring exists |
+
+After DKP-15 the `key-literal` exemption list is empty: no context spells a key
+by hand.
+
+### Found, not fixed here
+
+- **Tenant id never-reuse is not enforced** (ADR-0013 clause 8).
+  `MemoryStore.PutAccount` replaces an existing account, `TenantErasureRecord`
+  has no store and admission does not read it, so a tombstoned tenant id could
+  be provisioned and activated again. Tenant Management owns the fix.
+- Listing cursors in Acquisition, Catalog, Duplicate resolution, Newsletter and
+  Tenant Management are still raw keys; the sealed cursor is encoded, not
+  encrypted, so its inner key is readable though not forgeable.
+- No domain byte bound exists for Workflow Operations `Reason`/`EndedBy`,
+  Newsletter `Archived.Reason`/`ArchivedBy`/`SentBy`, Catalog problem and
+  reason text and the activating actor, Dedup merge-proposal model and
+  rationale, or Acquisition `sourceItemId`/`objectClass`. The 64 KiB message cap
+  and the 256 KiB item budget refuse oversized rows at commit.
+- `tenantEpoch` on rendered facts is read as the Lifecycle epoch in every
+  context; the event contract owner should confirm it.
+- Claims carry no TTL, because the replay and DLQ window is not recorded.
+
+### Verification performed
+
+`make verify` passes on the integrated branch and the manifest was
+regenerated **last**.
