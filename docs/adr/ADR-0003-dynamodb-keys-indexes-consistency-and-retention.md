@@ -57,6 +57,23 @@ This record re-decides nothing else.
    (REC-02, P-06). Key builders take a `DataScope` and typed identifiers, never
    strings, so identical aggregate, idempotency, inbox, uniqueness and connection
    identifiers in two tenants cannot collide (TEN-003, NFR-TEN-003).
+   **Amended 2026-09-24** (proposed; data key design backlog DKB-01): the
+   base-table partition is the aggregate, never the tenant or the tenant's
+   context. A partition keyed `TENANT#<tenantId>` or
+   `TENANT#<tenantId>#<CONTEXT>` that holds every aggregate of that tenant
+   does not conform. A tenant-wide listing is a named query answered by a
+   tenant-leading GSI or the inventory index of clause 9, under clause 5. The
+   in-memory adapters written under ADR-0021 each file a tenant, or a tenant's
+   context, under one partition today. They conform when their context is
+   re-keyed, and that happens before WP-2.1 pins their golden records. Clause 11
+   records the child, time and bucket forms the re-keying needs. The one named
+   namespace segment is DATA-11's: Tenant Management keys are
+   `TENANT#<tenantId>#ORCH#<TYPE>#<aggregateId>` and
+   `TENANT#<tenantId>#AUTH#<TYPE>#<aggregateId>`, plus `PLATFORM#ORCH#...` for
+   platform orchestration. These physically distinct namespaces let
+   `dynamodb:LeadingKeys` keep API roles out of `AUTH`, which FN-WRK-29 alone
+   writes. A key builder that renders both namespaces from one function does
+   not conform.
 3. **GSI partitions lead with scope.** Every tenant-facing GSI partition key
    starts `TENANT#<tenantId>#` and every platform GSI partition key starts
    `PLATFORM#`; a tenant-facing GSI without tenant scope in its partition is a
@@ -164,9 +181,65 @@ This record re-decides nothing else.
     are each unavailable without that trigger and record. No bucket count is
     chosen here, because fixing one now would set a number before the measurement
     that justifies it (P-04).
+11. **Child items, key times and fixed buckets have one form.** *Added
+    2026-09-24 (proposed; data key design backlog DKB-01, DKB-03, DKB-04,
+    DKB-06, DKB-07, DKB-08):* these forms were implied by clauses 2, 3, 7 and 9
+    and by Pool section 6 but not written down. Each context therefore
+    invented its own, and three of the inventions break a clause.
+    1. *History is child items, never a growing list.* An aggregate's history
+       lives in child items under the aggregate partition,
+       `SK=<CHILD>#<020d ordinal>`: Content revisions `SK=REV#<020d>`,
+       Newsletter versions `SK=VER#<020d>`. `SK=META` carries the aggregate's
+       state, expected version and a summary of its current child, so a
+       command reload and a list read never read history. No item holds a list
+       attribute bounded only by count: every list attribute has a count bound
+       and a byte bound. A maximum-size fixture proves the item stays within
+       clause 7's 256 KiB budget (NFR-CAP-001).
+    2. *A revision body is stored inline in its child item.* Content's domain
+       bounds a body at 200,000 bytes (`MaxBodyBytes`). That leaves more than
+       60,000 bytes of the 262,144-byte budget for the revision's other
+       attributes. The headline (200 runes), the actor (200 bytes) and the
+       locale (a closed set) are already bounded. The model provenance
+       provider, model and mode are checked only for being non-empty today,
+       and they gain byte bounds in the same change that re-keys Content. With
+       those bounds, the maximum-size fixture proves the item fits, and no S3
+       offload is adopted.
+       Raising the domain bound so a body no longer fits is itself an
+       amendment here, and one that moves bodies to an S3 reference under
+       ADR-0005 by exact version and hash (P-17).
+    3. *GSIs project named attributes.* A tenant-facing GSI uses an `INCLUDE`
+       projection of the attributes its named query returns, never `ALL`, so no
+       body or history is copied into an index.
+    4. *Time in a key is fixed width.* A time in any key or GSI key is
+       rendered in UTC as `2006-01-02T15:04:05.000000000Z` (Go layout; 30
+       bytes), so byte order is time order. A day bucket is `YYYY-MM-DD` in
+       UTC. `time.RFC3339Nano` is not a key format, because it drops trailing
+       zeros and `...:00Z` then sorts after `...:00.5Z`.
+    5. *The semantic outbox item is co-located and version-keyed.* Per ADR-0004
+       clause 5 the context semantic outbox lives in its aggregate's partition,
+       as `SK=OUTBOX#V#<020d aggregateVersion>#<03d ordinal>`. It is written with
+       `attribute_not_exists(SK)` in the aggregate's transaction and ordered by
+       aggregate version. No process-local or cross-aggregate sequence counter
+       exists. The sparse `CELL#<cellId>#OUTBOX#<timeBucket>#<fixedShard>`
+       attributes are set at commit and removed on dispatch, so pending work is
+       found without a filter or a `Scan`. The inbox key is ADR-0004 clause 6's
+       `TENANT#<tenantId>#INBOX#<consumer>#<kind>#<messageId>`, unchanged.
+    6. *A fixed bucket starts at one.* Every fixed bucket or shard segment Pool
+       section 6 names — the state list's `#<bucket>`, `INVENTORY#<fixedBucket>`,
+       `MEMBERSHIP#<fixedBucket>`, a cell index's `<fixedShard>` — is present in
+       the key from the first schema version. Its count is a schema-versioned
+       constant whose first value is 1, which is no application sharding. A
+       count above 1 is a clause 10 amendment made after measured evidence.
+       The segment's presence is fixed now, so that raising the count later
+       changes a constant, not a key shape.
+    7. *Every tenant-owned item carries its inventory attribute.* Each
+       tenant-owned base item carries the clause 9
+       `TENANT#<tenantId>#INVENTORY#<fixedBucket>` GSI key from its first write,
+       so restore, export and offboarding enumerate a tenant without knowing
+       each context's partition shapes.
 
 **Left open, with the package that closes it.** Exact attribute names, bucket
-counts, item-size budgets and per-context volume estimates remain Phase 0 and
+counts above clause 11's first value of one, per-query item-size budgets and per-context volume estimates remain Phase 0 and
 Phase 1 work, driven by WP-0.2 distributions and delivered in WP-2.1; the WP-0.0
 Media access patterns are reviewed in clause 3 and their attribute-level detail
 is WP-7A.0; the optimistic-concurrency requirement row is WP-0.3; RPO and RTO
@@ -210,6 +283,8 @@ against clauses 2–7.
 | A physical table per tenant | Contradicts the Pool default (TEN-001) and multiplies tables, streams, backups and quota against NFR-CAP-006 for isolation the application check already gives; a silo stays Conditional on a measured trigger (TEN-010) |
 | A fabricated platform tenant as the platform prefix | Forbidden sentinel (REC-02, P-06); it puts platform authority inside tenant-wildcard reach |
 | Eventually consistent read on the command path | A stale read plus an unconditional write produces silent divergence no reconciliation fully repairs (P-01) |
+| A tenant-wide or context-wide base partition (`PK=TENANT#<tenantId>` holding every aggregate; considered 2026-09-24) | Puts one tenant's whole write rate on one partition, which clause 10 then gives no remedy for until it is measured. It lets a history list grow inside one item. It hides tenant-wide listing inside the base table instead of naming it as a query (clause 5). Keeping it would need a named-query skew estimate that does not exist, and writing one after seeing the code's shape would breach P-04 |
+| An S3 reference for every revision body (considered 2026-09-24) | Adds an object write, a hash check and a second failure mode to every edit, although the 200,000-byte domain bound already fits the item budget (clause 11.2). It stays the named remedy if that bound is raised |
 | Random or hash-of-identifier write sharding adopted up front | Fixes a shard count before the measurement that justifies it (P-04), breaks the deterministic inventory and export path, and cannot be reversed cheaply |
 | In-place single-tenant PITR rollback | PITR restores a whole table to a new table; overwriting the live pool would discard other tenants' accepted writes |
 | TTL as the deletion mechanism for retention obligations | TTL deletion is asynchronous and unproven; NFR-DAT-006 forbids it as the sole legal deletion or audit-retention mechanism |
@@ -220,7 +295,7 @@ DATA-001, DATA-002, DATA-003, DATA-004, EVT-001, EVT-004, TEN-001, TEN-003,
 TEN-007, TEN-009, TEN-010, QUOTA-003, MIG-001, DR-001. NFR-CAP-001, NFR-CAP-002,
 NFR-CAP-006, NFR-CAP-007, NFR-CAP-009, NFR-TEN-001, NFR-TEN-003, NFR-TEN-006,
 NFR-TEN-007, NFR-DAT-001..007, NFR-REC-001..007, NFR-MNT-001. P-01, P-04, P-06,
-P-08, P-11, P-12, P-13, P-14, P-15, P-16, P-18, P-28, P-29, P-30, P-32. BOM rows
+P-08, P-11, P-12, P-13, P-14, P-15, P-16, P-17, P-18, P-28, P-29, P-30, P-32. BOM rows
 DATA-01..DATA-23. Reconciliations REC-02 and REC-07.
 
 ### Enforcement
@@ -247,6 +322,18 @@ DATA-01..DATA-23. Reconciliations REC-02 and REC-07.
   self-test ship with WP-2.1's first repository, so clause 5 has a mechanical
   check rather than a reviewer's judgement alone; its absence is a WP-2.1
   definition-of-done failure, not a review comment (P-29, P-30).
+- **Added by the 2026-09-24 amendment.** One typed key-grammar package under
+  `internal/platform/` renders every clause 2 and clause 11 form, and a new
+  `tools/archcheck` rule refuses the literals `TENANT#` and `PLATFORM#` in any
+  other package except `internal/sharedkernel`. That makes a hand-built key a
+  build failure instead of a review finding. It ships in the data key design
+  plan's first code slice (DKP-01) with a seeded-violation self-test and a fuzz
+  target: no two distinct scope, type and identifier inputs render the same key,
+  and every clause 11.4 key time sorts as time. Until each context is re-keyed,
+  the rule carries an explicit exemption per context, and each context's
+  re-keying removes its own entry. Each re-keyed context also carries a
+  maximum-size fixture for clause 11.1 and 11.2 and a Tenant A / Tenant B /
+  Platform inventory fixture for clause 11.7 (P-29, P-30).
 - **Review rule.** Per `docs/aws-serverless/DEVELOPMENT_PLAN.md` section 3.3, a
   change touching tenant scope, keys, GSIs, object, cache or model keys requires
   the tenant platform owner and the security owner with Tenant A / Tenant B /
@@ -275,5 +362,8 @@ drill numbers this record leaves to WP-0.2, WP-2.7 and WP-9.3.
 ## Related backlog items
 
 WP-2.1 (needed by), WP-0.2, WP-0.3, WP-0.4, WP-1.2, WP-2.2, WP-2.5A, WP-2.7,
-WP-9.3; G0 evidence row 6 and gates G2, G8, G9; roadmap section 6 row 3;
+WP-9.3; the data key design backlog DKB-01..DKB-13 and its implementation plan
+slice DKP-00 (the 2026-09-24 amendment), recorded in
+[COPUR/daily-ev-news-serverless-go#41](https://github.com/COPUR/daily-ev-news-serverless-go/pull/41);
+G0 evidence row 6 and gates G2, G8, G9; roadmap section 6 row 3;
 reconciliations REC-02 and REC-07; RAID risks R-02, R-09, R-16, R-18.
