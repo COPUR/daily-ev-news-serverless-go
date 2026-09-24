@@ -6,28 +6,50 @@
 package outbound
 
 import (
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// The single-table layout. Both the base table and the state index are
-// tenant-leading: the tenant is part of the identity of the row, so a query that
-// forgets the scope cannot be written — it has nothing to build a key from.
+// The single-table layout (ADR-0003 clauses 2 and 11). An article is its own
+// partition: the root item holds its state and a summary of its current
+// revision, and every revision is a child item, so an edit adds one small item
+// instead of growing one large one. Every key is tenant-leading and rendered by
+// internal/platform/keygrammar.
 //
-//	base table   PK = TENANT#<tenantId>            SK = ARTICLE#<articleId>
-//	state index  PK = TENANT#<tenantId>#STATE#<s>  SK = UPDATED#<rfc3339>#ARTICLE#<articleId>
-//	outbox       PK = TENANT#<tenantId>#OUTBOX     SK = SEQ#<020d>#<eventName>
+//	article      PK = TENANT#<tenantId>#ARTICLE#<articleId>  SK = META
+//	revision     PK = TENANT#<tenantId>#ARTICLE#<articleId>  SK = REV#<020d number>
+//	state index  PK = TENANT#<tenantId>#STATE#<state>        SK = UPDATED#<key time>#ARTICLE#<articleId>
+//	outbox       PK = TENANT#<tenantId>#OUTBOX               SK = SEQ#<020d>#<eventName>
+//
+// The state index has no day bucket yet. Pool section 6 files it by day, which
+// turns "list a state" into a time-windowed query; that changes the listing
+// port and the API, and is its own slice. The outbox keeps its tenant-wide
+// partition and sequence until plan slice DKP-10 co-locates it with the
+// aggregate (ADR-0004 clause 5); until then this context stays in archcheck's
+// pending key-grammar list.
 //
 // Keys are built by these functions from a scope plus a domain identity.
 // A caller never supplies a key, a prefix or a partition: a caller that can name
 // a key can name someone else's.
+var (
+	articleType   = keygrammar.MustSegment("ARTICLE")
+	revisionChild = keygrammar.MustSegment("REV")
+	stateKind     = keygrammar.MustSegment("STATE")
+)
+
 const (
-	articlePrefix = "ARTICLE#"
-	statePrefix   = "#STATE#"
-	outboxPrefix  = "#OUTBOX"
-	schemaVersion = 1
+	outboxPrefix = "#OUTBOX"
+	// schemaVersion 2 is the per-aggregate layout: META plus REV# children.
+	// Version 1 kept every revision inside one tenant-wide item.
+	schemaVersion = 2
+	// outboxSchemaVersion is the outbox row's own version: its shape did not
+	// change with the article's. DKP-10 changes it.
+	outboxSchemaVersion = 1
 )
 
 // ErrUnscoped is returned by every key builder when it is handed a scope nobody
@@ -44,7 +66,20 @@ func (e *KeyError) Is(target error) bool {
 	return ok
 }
 
-// scopeToken renders the scope's partition token, refusing anything unset.
+// keyErr keeps this package's error contract over keygrammar's: an unset scope
+// is ErrUnscoped and any other refusal is a KeyError.
+func keyErr(err error, detail string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, sk.ErrScopeMissing) {
+		return ErrUnscoped
+	}
+	return &KeyError{detail: detail}
+}
+
+// scopeToken renders the scope's partition token for the outbox, refusing
+// anything unset. It goes when DKP-10 moves the outbox into the aggregate.
 func scopeToken(scope sk.DataScope) (string, error) {
 	if err := scope.Validate(); err != nil {
 		return "", ErrUnscoped
@@ -55,42 +90,55 @@ func scopeToken(scope sk.DataScope) (string, error) {
 	return scope.String(), nil // TENANT#<tenantId>
 }
 
-// ArticlePartitionKey is the base-table partition for a scope.
-func ArticlePartitionKey(scope sk.DataScope) (string, error) {
-	return scopeToken(scope)
+// ArticlePartitionKey is one article's partition.
+func ArticlePartitionKey(scope sk.DataScope, id domain.ArticleId) (string, error) {
+	if id.IsZero() {
+		if err := scope.Validate(); err != nil {
+			return "", ErrUnscoped
+		}
+		return "", &KeyError{detail: "an article partition needs an article id"}
+	}
+	pk, err := keygrammar.TenantAggregate(scope, articleType, id)
+	return pk, keyErr(err, "editorial rows are tenant-owned; the platform scope has no editorial partition")
 }
 
-// ArticleSortKey is the base-table sort key for one article.
-func ArticleSortKey(id domain.ArticleId) (string, error) {
-	if id.IsZero() {
-		return "", &KeyError{detail: "an article sort key needs an article id"}
-	}
-	return articlePrefix + id.String(), nil
+// MetaSortKey is the sort key of an article's root item.
+func MetaSortKey() string { return keygrammar.Meta() }
+
+// RevisionSortKey is the sort key of one revision's child item.
+func RevisionSortKey(number domain.RevisionNumber) (string, error) {
+	key, err := keygrammar.Child(revisionChild, number.Uint())
+	return key, keyErr(err, "a revision sort key needs a revision number")
 }
+
+// revisionPrefix selects every revision child of one article.
+func revisionPrefix() string { return revisionChild.String() + "#" }
 
 // StateIndexPartitionKey is the state index partition: still tenant-leading, so
-// the index cannot be scanned across tenants.
+// the index cannot be read across tenants.
 func StateIndexPartitionKey(scope sk.DataScope, state domain.EditorialState) (string, error) {
-	token, err := scopeToken(scope)
-	if err != nil {
-		return "", err
-	}
 	if _, err := domain.ParseEditorialState(string(state)); err != nil {
+		if err := scope.Validate(); err != nil {
+			return "", ErrUnscoped
+		}
 		return "", &KeyError{detail: "a state index key needs a known editorial state"}
 	}
-	return token + statePrefix + string(state), nil
+	pk, err := keygrammar.TenantIndex(scope, stateKind, string(state))
+	return pk, keyErr(err, "editorial rows are tenant-owned; the platform scope has no editorial partition")
 }
 
-// StateIndexSortKey orders a tenant's articles within one state by last change.
-func StateIndexSortKey(updatedAtRFC3339 string, id domain.ArticleId) (string, error) {
-	sk_, err := ArticleSortKey(id)
+// StateIndexSortKey orders a tenant's articles within one state by last
+// change. The time is keygrammar's fixed-width key time, so byte order is time
+// order and a page boundary never skips or repeats a row (DKB-06).
+func StateIndexSortKey(updatedAt time.Time, id domain.ArticleId) (string, error) {
+	if id.IsZero() {
+		return "", &KeyError{detail: "a state index sort key needs an article id"}
+	}
+	at, err := keygrammar.KeyTime(updatedAt)
 	if err != nil {
-		return "", err
+		return "", &KeyError{detail: "a state index sort key needs an update time"}
 	}
-	if updatedAtRFC3339 == "" {
-		return "", &KeyError{detail: "a state index sort key needs an update timestamp"}
-	}
-	return "UPDATED#" + updatedAtRFC3339 + "#" + sk_, nil
+	return "UPDATED#" + at + "#" + articleType.String() + "#" + id.String(), nil
 }
 
 // OutboxPartitionKey is the outbox partition for a scope. The outbox is

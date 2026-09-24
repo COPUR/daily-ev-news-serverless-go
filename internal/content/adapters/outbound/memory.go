@@ -2,150 +2,210 @@ package outbound
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
-// MemoryArticleRepository implements application.ArticleRepository over an
-// in-memory map keyed exactly as the table is keyed.
+// stateIndex is the state index's name in the table definition.
+const stateIndex = "gsi1"
+
+// MemoryArticleRepository implements application.ArticleRepository over
+// internal/platform/memtable, keyed exactly as the table is keyed.
 //
 // It stores records, not aggregates, so every read and write exercises the real
-// mapping, and it builds its keys with the same builders the table adapter uses.
-// That is what makes it a useful test double rather than a second, friendlier
-// implementation: a scope the caller forgot cannot address a row here either.
+// mapping, and it builds its keys with the same builders the table adapter will
+// use. The table refuses what DynamoDB would: a key outside the caller's scope,
+// an item over the 256 KiB budget, a transaction over 50 actions or 2 MiB, a
+// failed condition. That is what makes it a useful stand-in rather than a
+// second, friendlier implementation.
 //
-// It also holds the outbox, and commits the aggregate and its events under one
-// lock — the atomic intent that P-15 asks for, with delivery left at least once.
+// An article's root item, its new revision items and its outbox rows commit in
+// one scoped transaction — the atomic intent P-15 asks for, with delivery left
+// at least once.
 type MemoryArticleRepository struct {
-	mu       sync.RWMutex
-	articles map[string]ArticleRecord
-	outbox   map[string]OutboxRecord
+	table *memtable.Table
+
+	// mu serializes the outbox sequence, which DKP-10 replaces with the
+	// aggregate version, and the record of written keys behind Rows.
+	mu       sync.Mutex
 	sequence uint64
+	written  map[string]struct{}
+	// events holds each outbox row's domain event by row address. The stored
+	// row cannot carry it (OutboxRecord.Event is not serialized), and the
+	// relay needs it to build the message; see OutboxRecord.
+	events map[string]domain.Event
 }
 
 // NewMemoryArticleRepository returns an empty repository.
 func NewMemoryArticleRepository() *MemoryArticleRepository {
-	return &MemoryArticleRepository{
-		articles: map[string]ArticleRecord{},
-		outbox:   map[string]OutboxRecord{},
+	table, err := memtable.New(memtable.IndexSpec{Name: stateIndex, Projection: summaryAttributes})
+	if err != nil {
+		// The definition is a constant; failing to build it is a programming error.
+		panic(err)
 	}
+	return &MemoryArticleRepository{table: table, written: map[string]struct{}{}, events: map[string]domain.Event{}}
 }
 
 var _ application.ArticleRepository = (*MemoryArticleRepository)(nil)
-
-func rowKey(pk, sortKey string) string { return pk + "\x00" + sortKey }
-
-func (r *MemoryArticleRepository) addressOf(scope sk.DataScope, id domain.ArticleId) (string, error) {
-	pk, err := ArticlePartitionKey(scope)
-	if err != nil {
-		return "", err
-	}
-	sortKey, err := ArticleSortKey(id)
-	if err != nil {
-		return "", err
-	}
-	return rowKey(pk, sortKey), nil
-}
 
 // Load returns the article stored in this scope, or ErrNotFound. An article that
 // exists for another tenant is not found here, and nothing distinguishes the two
 // cases to the caller.
 func (r *MemoryArticleRepository) Load(_ context.Context, scope sk.DataScope, id domain.ArticleId) (*domain.Article, error) {
-	address, err := r.addressOf(scope, id)
+	items, found, err := r.loadItems(scope, id)
 	if err != nil {
 		return nil, err
 	}
-	r.mu.RLock()
-	rec, ok := r.articles[address]
-	r.mu.RUnlock()
-	if !ok {
+	if !found {
 		return nil, application.ErrNotFound
 	}
-	return FromArticleRecord(scope, rec)
+	return FromArticleItems(scope, items)
+}
+
+// loadItems reads the root item and every revision child of one article.
+func (r *MemoryArticleRepository) loadItems(scope sk.DataScope, id domain.ArticleId) (ArticleItems, bool, error) {
+	pk, err := ArticlePartitionKey(scope, id)
+	if err != nil {
+		return ArticleItems{}, false, err
+	}
+	var items ArticleItems
+	found, err := r.table.GetInto(scope, pk, MetaSortKey(), &items.Meta)
+	if err != nil || !found {
+		return ArticleItems{}, found, storeErr(err)
+	}
+	q := memtable.Query{PK: pk, SKPrefix: revisionPrefix(), Limit: memtable.MaxPageSize}
+	for {
+		page, err := r.table.Query(scope, q)
+		if err != nil {
+			return ArticleItems{}, false, storeErr(err)
+		}
+		for _, stored := range page.Items {
+			var ri RevisionItem
+			if err := json.Unmarshal(stored.Record, &ri); err != nil {
+				return ArticleItems{}, false, &KeyError{detail: "a stored revision item does not decode"}
+			}
+			items.Revisions = append(items.Revisions, ri)
+		}
+		if page.Next == "" {
+			return items, true, nil
+		}
+		q.After = page.Next
+	}
 }
 
 // Create stores a new article with its events in one commit.
 func (r *MemoryArticleRepository) Create(_ context.Context, scope sk.DataScope, article *domain.Article, events []domain.Event) error {
-	rec, err := ToArticleRecord(scope, article)
+	items, err := ToArticleItems(scope, article)
 	if err != nil {
 		return err
 	}
-	address, err := r.addressOf(scope, article.Id())
-	if err != nil {
-		return err
+	puts := []memtable.Put{metaPut(items.Meta, memtable.Condition{IfAbsent: true})}
+	for _, ri := range items.Revisions {
+		puts = append(puts, revisionPut(ri))
 	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.articles[address]; exists {
+	err = r.commit(scope, puts, events)
+	if errors.Is(err, memtable.ErrConditionFailed) {
 		return application.ErrAlreadyExists
 	}
-	pending, err := r.stageEvents(scope, events)
-	if err != nil {
-		return err
-	}
-	r.commit(address, rec, pending)
-	return nil
+	return err
 }
 
 // Save stores a changed article with its events in one commit, only if the
-// stored version still matches expected.
+// stored version still matches expected. Only revisions newer than the stored
+// ones are written: revision items are append-only.
 func (r *MemoryArticleRepository) Save(_ context.Context, scope sk.DataScope, article *domain.Article, expected domain.Version, events []domain.Event) error {
-	rec, err := ToArticleRecord(scope, article)
+	items, err := ToArticleItems(scope, article)
 	if err != nil {
 		return err
 	}
-	address, err := r.addressOf(scope, article.Id())
+	var stored ArticleRecord
+	found, err := r.table.GetInto(scope, items.Meta.PK, MetaSortKey(), &stored)
 	if err != nil {
-		return err
+		return storeErr(err)
 	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	stored, exists := r.articles[address]
-	if !exists {
+	if !found {
 		return application.ErrNotFound
 	}
 	if stored.Version != expected.Uint() {
 		return application.ErrVersionConflict
 	}
-	pending, err := r.stageEvents(scope, events)
-	if err != nil {
-		return err
+	puts := []memtable.Put{metaPut(items.Meta, memtable.Condition{VersionAttr: "version", Version: expected.Uint()})}
+	for _, ri := range items.Revisions {
+		if ri.Number > stored.RevisionCount {
+			puts = append(puts, revisionPut(ri))
+		}
 	}
-	r.commit(address, rec, pending)
-	return nil
+	err = r.commit(scope, puts, events)
+	if errors.Is(err, memtable.ErrConditionFailed) {
+		// The article moved between the read and the write.
+		return application.ErrVersionConflict
+	}
+	return err
 }
 
-// stageEvents maps the events without publishing them. Callers hold the lock.
-func (r *MemoryArticleRepository) stageEvents(scope sk.DataScope, events []domain.Event) (map[string]OutboxRecord, error) {
-	pending := make(map[string]OutboxRecord, len(events))
+func metaPut(rec ArticleRecord, c memtable.Condition) memtable.Put {
+	return memtable.Put{Item: memtable.Item{
+		PK: rec.PK, SK: rec.SK, Record: rec,
+		Indexes: map[string]memtable.IndexKey{stateIndex: {PK: rec.GSI1PK, SK: rec.GSI1SK}},
+	}, Condition: c}
+}
+
+func revisionPut(ri RevisionItem) memtable.Put {
+	return memtable.Put{Item: memtable.Item{PK: ri.PK, SK: ri.SK, Record: ri}, Condition: memtable.Condition{IfAbsent: true}}
+}
+
+// commit stages the events as outbox rows and writes everything in one scoped
+// transaction. The sequence is only advanced when the transaction lands.
+func (r *MemoryArticleRepository) commit(scope sk.DataScope, puts []memtable.Put, events []domain.Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	next := r.sequence
+	staged := make(map[string]domain.Event, len(events))
 	for _, e := range events {
 		next++
 		out, err := ToOutboxRecord(scope, next, e)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		pending[rowKey(out.PK, out.SK)] = out
+		puts = append(puts, memtable.Put{Item: memtable.Item{PK: out.PK, SK: out.SK, Record: out}, Condition: memtable.Condition{IfAbsent: true}})
+		staged[address(out.PK, out.SK)] = e
 	}
-	return pending, nil
+	if err := r.table.Transact(scope, puts, nil); err != nil {
+		return storeErr(err)
+	}
+	r.sequence = next
+	for _, p := range puts {
+		r.written[address(p.Item.PK, p.Item.SK)] = struct{}{}
+	}
+	for k, e := range staged {
+		r.events[k] = e
+	}
+	return nil
 }
 
-// commit applies the article and its events together. Callers hold the lock.
-func (r *MemoryArticleRepository) commit(address string, rec ArticleRecord, pending map[string]OutboxRecord) {
-	r.articles[address] = rec
-	for k, v := range pending {
-		r.outbox[k] = v
-		if v.Sequence > r.sequence {
-			r.sequence = v.Sequence
-		}
+func address(pk, sortKey string) string { return pk + "\x00" + sortKey }
+
+// storeErr maps the table's refusals onto this package's contract. A
+// condition failure is passed through for the caller to interpret.
+func storeErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, sk.ErrScopeMissing):
+		return ErrUnscoped
+	case errors.Is(err, sk.ErrScopeMismatch):
+		return &KeyError{detail: "a key does not belong to the scope it was used under"}
 	}
+	return err
 }
 
 // ListByState returns a page from the state index, within one scope.
@@ -154,44 +214,43 @@ func (r *MemoryArticleRepository) ListByState(_ context.Context, scope sk.DataSc
 	if err != nil {
 		return application.SummaryPage{}, err
 	}
-
-	r.mu.RLock()
-	matched := make([]ArticleRecord, 0, 8)
-	for _, rec := range r.articles {
-		if rec.GSI1PK == indexPK && rec.GSI1SK > page.Cursor {
-			matched = append(matched, rec)
-		}
+	limit := page.Limit
+	if limit <= 0 || limit > memtable.MaxPageSize {
+		limit = memtable.MaxPageSize
 	}
-	r.mu.RUnlock()
-
-	sort.Slice(matched, func(i, j int) bool { return matched[i].GSI1SK < matched[j].GSI1SK })
-
-	var lastKey string
-
-	out := application.SummaryPage{}
-	for _, rec := range matched {
-		if page.Limit > 0 && len(out.Items) == page.Limit {
-			// The cursor is the last key *included*, and the next page asks for
-			// keys strictly after it. Handing back the first excluded key would
-			// skip a row on every page boundary.
-			out.NextCursor = lastKey
-			break
-		}
-		summary, err := toSummary(rec)
+	after, err := base64.RawURLEncoding.DecodeString(page.Cursor)
+	if err != nil {
+		return application.SummaryPage{}, application.ErrInvalidCommand
+	}
+	got, err := r.table.Query(scope, memtable.Query{Index: stateIndex, PK: indexPK, After: string(after), Limit: limit})
+	if err != nil {
+		return application.SummaryPage{}, storeErr(err)
+	}
+	// The table's continuation carries raw keys and NUL separators; it leaves
+	// the adapter encoded, never as it is. Signing it is DKP-17 (NFR-CAP-009).
+	out := application.SummaryPage{NextCursor: base64.RawURLEncoding.EncodeToString([]byte(got.Next))}
+	for _, stored := range got.Items {
+		summary, err := toSummary(scope, stored.Record)
 		if err != nil {
 			return application.SummaryPage{}, err
 		}
 		out.Items = append(out.Items, summary)
-		lastKey = rec.GSI1SK
 	}
 	return out, nil
 }
 
-func toSummary(rec ArticleRecord) (application.ArticleSummary, error) {
-	if len(rec.Revisions) == 0 {
-		return application.ArticleSummary{}, &KeyError{detail: "a stored article has no revisions"}
+// toSummary builds a summary from the state index's projection alone: the
+// index never carries a body, so a listing cannot read one (ADR-0003 clause
+// 11.3).
+func toSummary(scope sk.DataScope, projected []byte) (application.ArticleSummary, error) {
+	var rec ArticleRecord
+	if err := json.Unmarshal(projected, &rec); err != nil {
+		return application.ArticleSummary{}, &KeyError{detail: "a state index entry does not decode"}
 	}
-	current := rec.Revisions[len(rec.Revisions)-1]
+	tenant, ok := scope.TenantId()
+	if !ok || rec.TenantId != tenant.String() || rec.SchemaVersion != schemaVersion {
+		return application.ArticleSummary{}, &KeyError{detail: "a state index entry does not belong to the scope it was read under"}
+	}
 	id, err := domain.ParseArticleId(rec.ArticleId)
 	if err != nil {
 		return application.ArticleSummary{}, err
@@ -200,19 +259,19 @@ func toSummary(rec ArticleRecord) (application.ArticleSummary, error) {
 	if err != nil {
 		return application.ArticleSummary{}, err
 	}
-	headline, err := domain.ParseHeadline(current.Headline)
+	headline, err := domain.ParseHeadline(rec.Current.Headline)
 	if err != nil {
 		return application.ArticleSummary{}, err
 	}
-	locale, err := domain.ParseLocale(current.Locale)
+	locale, err := domain.ParseLocale(rec.Current.Locale)
 	if err != nil {
 		return application.ArticleSummary{}, err
 	}
-	number, err := domain.ParseRevisionNumber(current.Number)
+	number, err := domain.ParseRevisionNumber(rec.Current.Number)
 	if err != nil {
 		return application.ArticleSummary{}, err
 	}
-	hash, err := domain.ParseContentHash(current.ContentHash)
+	hash, err := domain.ParseContentHash(rec.Current.ContentHash)
 	if err != nil {
 		return application.ArticleSummary{}, err
 	}
@@ -229,14 +288,30 @@ func (r *MemoryArticleRepository) PendingOutbox(scope sk.DataScope) ([]OutboxRec
 	if err != nil {
 		return nil, err
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
 	out := make([]OutboxRecord, 0, 8)
-	for _, rec := range r.outbox {
-		if rec.PK == pk && !rec.Delivered {
+	q := memtable.Query{PK: pk, Limit: memtable.MaxPageSize}
+	for {
+		page, err := r.table.Query(scope, q)
+		if err != nil {
+			return nil, storeErr(err)
+		}
+		for _, stored := range page.Items {
+			var rec OutboxRecord
+			if err := json.Unmarshal(stored.Record, &rec); err != nil {
+				return nil, &KeyError{detail: "a stored outbox row does not decode"}
+			}
+			if rec.Delivered {
+				continue
+			}
+			r.mu.Lock()
+			rec.Event = r.events[address(stored.PK, stored.SK)]
+			r.mu.Unlock()
 			out = append(out, rec)
 		}
+		if page.Next == "" {
+			break
+		}
+		q.After = page.Next
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Sequence < out[j].Sequence })
 	return out, nil
@@ -249,28 +324,30 @@ func (r *MemoryArticleRepository) MarkDelivered(scope sk.DataScope, sortKey stri
 	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	address := rowKey(pk, sortKey)
-	rec, ok := r.outbox[address]
-	if !ok {
+	var rec OutboxRecord
+	found, err := r.table.GetInto(scope, pk, sortKey, &rec)
+	if err != nil {
+		return storeErr(err)
+	}
+	if !found {
 		return application.ErrNotFound
 	}
+	if rec.Delivered {
+		return nil
+	}
 	rec.Delivered = true
-	r.outbox[address] = rec
-	return nil
+	put := memtable.Put{Item: memtable.Item{PK: pk, SK: sortKey, Record: rec}, Condition: memtable.Condition{IfPresent: true}}
+	return storeErr(r.table.Transact(scope, []memtable.Put{put}, nil))
 }
 
-// Rows returns every stored row key. It exists for tests that assert what the
-// key layout actually is, rather than trusting that it is tenant-leading.
+// Rows returns every stored row key this repository has written. It exists for
+// tests that assert what the key layout actually is, rather than trusting that
+// it is tenant-leading; the table itself offers no scan.
 func (r *MemoryArticleRepository) Rows() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]string, 0, len(r.articles)+len(r.outbox))
-	for k := range r.articles {
-		out = append(out, strings.ReplaceAll(k, "\x00", " | "))
-	}
-	for k := range r.outbox {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, len(r.written))
+	for k := range r.written {
 		out = append(out, strings.ReplaceAll(k, "\x00", " | "))
 	}
 	sort.Strings(out)
@@ -281,12 +358,12 @@ func (r *MemoryArticleRepository) Rows() []string {
 // validated correlations, per scope. The real adapter calls Media and Documents.
 type StaticMediaGateway struct {
 	mu        sync.RWMutex
-	validated map[string]map[string]struct{}
+	validated map[sk.DataScope]map[string]struct{}
 }
 
 // NewStaticMediaGateway returns an empty gateway.
 func NewStaticMediaGateway() *StaticMediaGateway {
-	return &StaticMediaGateway{validated: map[string]map[string]struct{}{}}
+	return &StaticMediaGateway{validated: map[sk.DataScope]map[string]struct{}{}}
 }
 
 var _ application.MediaGateway = (*StaticMediaGateway)(nil)
@@ -298,11 +375,10 @@ func (g *StaticMediaGateway) Validate(scope sk.DataScope, cover domain.MediaCorr
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	token := scope.String()
-	if g.validated[token] == nil {
-		g.validated[token] = map[string]struct{}{}
+	if g.validated[scope] == nil {
+		g.validated[scope] = map[string]struct{}{}
 	}
-	g.validated[token][cover.String()] = struct{}{}
+	g.validated[scope][cover.String()] = struct{}{}
 	return nil
 }
 
@@ -313,6 +389,6 @@ func (g *StaticMediaGateway) IsCoverAssetValidated(_ context.Context, scope sk.D
 	}
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	_, ok := g.validated[scope.String()][cover.String()]
+	_, ok := g.validated[scope][cover.String()]
 	return ok, nil
 }

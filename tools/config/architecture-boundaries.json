@@ -210,7 +210,7 @@
       },
       {
         "context": "content",
-        "reason": "Builds a tenant-wide partition from DataScope.String() and keys an in-memory index by it; re-keyed with revisions as child items by data key plan slice DKP-02."
+        "reason": "Articles are re-keyed per aggregate through keygrammar (DKP-02); only the tenant-wide outbox partition still renders DataScope.String(), until data key plan slice DKP-10 co-locates the outbox with the aggregate."
       },
       {
         "context": "dedup",

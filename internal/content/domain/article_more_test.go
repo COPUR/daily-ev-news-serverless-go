@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
@@ -307,5 +308,24 @@ func TestErrorRendersWithAndWithoutDetail(t *testing.T) {
 func TestHumanProvenanceRequiresAnActor(t *testing.T) {
 	if _, err := domain.HumanProvenance(domain.ActorId{}); !errors.Is(err, domain.ErrInvalidActor) {
 		t.Errorf("err = %v, want ErrInvalidActor", err)
+	}
+}
+
+func TestModelProvenanceFieldsAreBounded(t *testing.T) {
+	long := strings.Repeat("m", domain.MaxModelFieldBytes+1)
+	fits := strings.Repeat("m", domain.MaxModelFieldBytes)
+	for name, fields := range map[string][3]string{
+		"provider": {long, "model", "mode"},
+		"model":    {"provider", long, "mode"},
+		"mode":     {"provider", "model", long},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := domain.ModelProvenance(fields[0], fields[1], fields[2]); !errors.Is(err, domain.ErrInvalidActor) {
+				t.Fatalf("an oversized %s was accepted: %v", name, err)
+			}
+		})
+	}
+	if _, err := domain.ModelProvenance(fits, fits, fits); err != nil {
+		t.Fatalf("fields at the bound were refused: %v", err)
 	}
 }

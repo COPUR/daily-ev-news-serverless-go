@@ -20,32 +20,26 @@ func TestTenantIsolationKeysAreTenantLeadingAndNeverCollide(t *testing.T) {
 	p := tenanttest.Paired(t)
 	id := mustArticleId(t, articleARaw)
 
-	pkA, err := outbound.ArticlePartitionKey(p.A.Scope)
+	pkA, err := outbound.ArticlePartitionKey(p.A.Scope, id)
 	if err != nil {
 		t.Fatalf("ArticlePartitionKey: %v", err)
 	}
-	pkB, err := outbound.ArticlePartitionKey(p.B.Scope)
+	pkB, err := outbound.ArticlePartitionKey(p.B.Scope, id)
 	if err != nil {
 		t.Fatalf("ArticlePartitionKey: %v", err)
 	}
+	// The article id is the same for both tenants: that is the point. Only the
+	// tenant segment separates the partitions, and it always does.
 	if pkA == pkB {
 		t.Fatal("two tenants share a partition")
 	}
-	for _, pk := range []string{pkA, pkB} {
-		if !strings.HasPrefix(pk, "TENANT#") {
-			t.Errorf("partition key %q is not tenant-leading", pk)
+	for who, pk := range map[string]string{tenanttest.TenantARaw: pkA, tenanttest.TenantBRaw: pkB} {
+		if want := "TENANT#" + who + "#ARTICLE#" + id.String(); pk != want {
+			t.Errorf("partition key %q, want the per-aggregate form %q (ADR-0003 clause 2)", pk, want)
 		}
 	}
-
-	skA, err := outbound.ArticleSortKey(id)
-	if err != nil {
-		t.Fatalf("ArticleSortKey: %v", err)
-	}
-	// The sort key is the same for both tenants: that is the point. Only the
-	// partition separates them, and it always does.
-	skB, _ := outbound.ArticleSortKey(id)
-	if skA != skB {
-		t.Fatal("the fixtures no longer share an article id; the isolation test is vacuous")
+	if outbound.MetaSortKey() != "META" {
+		t.Errorf("root sort key %q, want META", outbound.MetaSortKey())
 	}
 
 	idxA, err := outbound.StateIndexPartitionKey(p.A.Scope, domain.StateDraft)
@@ -73,9 +67,11 @@ func TestTenantIsolationKeyBuildersRefuseAnUnusableScope(t *testing.T) {
 	var unset sk.DataScope
 
 	builders := map[string]func(sk.DataScope) (string, error){
-		"article partition": outbound.ArticlePartitionKey,
-		"state index":       func(s sk.DataScope) (string, error) { return outbound.StateIndexPartitionKey(s, domain.StateDraft) },
-		"outbox partition":  outbound.OutboxPartitionKey,
+		"article partition": func(s sk.DataScope) (string, error) {
+			return outbound.ArticlePartitionKey(s, mustArticleId(t, articleARaw))
+		},
+		"state index":      func(s sk.DataScope) (string, error) { return outbound.StateIndexPartitionKey(s, domain.StateDraft) },
+		"outbox partition": outbound.OutboxPartitionKey,
 	}
 	for name, build := range builders {
 		t.Run(name+" unset", func(t *testing.T) {
@@ -166,7 +162,7 @@ func TestTenantIsolationWritingAForeignAggregateIsRefused(t *testing.T) {
 	if err := repo.Create(ctx, p.B.Scope, articleOfA, events); err == nil {
 		t.Fatal("tenant A's article was created in tenant B's partition")
 	}
-	if _, err := outbound.ToArticleRecord(p.B.Scope, articleOfA); err == nil {
+	if _, err := outbound.ToArticleItems(p.B.Scope, articleOfA); err == nil {
 		t.Fatal("mapping produced a row for the wrong scope")
 	}
 	if len(repo.Rows()) != 0 {
@@ -283,8 +279,8 @@ func TestTenantIsolationEveryStoredRowKeyIsTenantLeading(t *testing.T) {
 	}
 
 	rows := repo.Rows()
-	if len(rows) != 4 { // two articles, two outbox facts
-		t.Fatalf("stored %d rows, want 4: %v", len(rows), rows)
+	if len(rows) != 6 { // per tenant: the root item, one revision item, one outbox fact
+		t.Fatalf("stored %d rows, want 6: %v", len(rows), rows)
 	}
 	for _, row := range rows {
 		if !strings.HasPrefix(row, "TENANT#") {

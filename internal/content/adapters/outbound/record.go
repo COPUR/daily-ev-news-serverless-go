@@ -13,7 +13,10 @@ import (
 // golden tests — so a change to storage cannot silently change the model, and a
 // change to the model cannot silently change what is on disk.
 
-// ArticleRecord is one stored article.
+// ArticleRecord is an article's root item (SK=META): its state, its expected
+// version and a summary of its current revision. It carries no revision body
+// and no history, so it stays small however many times the article is edited
+// (ADR-0003 clause 11.1). The state index projects only the summary fields.
 type ArticleRecord struct {
 	PK            string             `json:"pk" dynamodbav:"pk"`
 	SK            string             `json:"sk" dynamodbav:"sk"`
@@ -24,13 +27,46 @@ type ArticleRecord struct {
 	ArticleId     string             `json:"articleId" dynamodbav:"articleId"`
 	State         string             `json:"state" dynamodbav:"state"`
 	Version       uint64             `json:"version" dynamodbav:"version"`
-	Revisions     []RevisionRecord   `json:"revisions" dynamodbav:"revisions"`
+	Current       CurrentRecord      `json:"current" dynamodbav:"current"`
+	RevisionCount uint64             `json:"revisionCount" dynamodbav:"revisionCount"`
 	Approval      *ApprovalRecord    `json:"approval,omitempty" dynamodbav:"approval,omitempty"`
 	Publication   *PublicationRecord `json:"publication,omitempty" dynamodbav:"publication,omitempty"`
 	Origin        *OriginRecord      `json:"origin,omitempty" dynamodbav:"origin,omitempty"`
 	CreatedAt     string             `json:"createdAt" dynamodbav:"createdAt"`
 	UpdatedAt     string             `json:"updatedAt" dynamodbav:"updatedAt"`
 }
+
+// CurrentRecord summarizes the current revision on the root item: what a
+// listing shows, and what a load checks the newest child item against.
+type CurrentRecord struct {
+	Number      uint64 `json:"number" dynamodbav:"number"`
+	Headline    string `json:"headline" dynamodbav:"headline"`
+	Locale      string `json:"locale" dynamodbav:"locale"`
+	ContentHash string `json:"contentHash" dynamodbav:"contentHash"`
+}
+
+// RevisionItem is one revision's child item (SK=REV#<020d>), in the article's
+// partition. Revisions are append-only: an item is written once, under
+// attribute_not_exists, and never rewritten.
+type RevisionItem struct {
+	PK            string `json:"pk" dynamodbav:"pk"`
+	SK            string `json:"sk" dynamodbav:"sk"`
+	SchemaVersion int    `json:"schemaVersion" dynamodbav:"schemaVersion"`
+	TenantId      string `json:"tenantId" dynamodbav:"tenantId"`
+	ArticleId     string `json:"articleId" dynamodbav:"articleId"`
+	RevisionRecord
+}
+
+// ArticleItems is one article as stored: its root item and every revision's
+// child item, oldest first.
+type ArticleItems struct {
+	Meta      ArticleRecord
+	Revisions []RevisionItem
+}
+
+// summaryAttributes is the state index's INCLUDE projection (ADR-0003 clause
+// 11.3): enough to render and validate a summary, never a body.
+var summaryAttributes = []string{"schemaVersion", "tenantId", "articleId", "state", "version", "current"}
 
 // OriginRecord is where a stored article was normalized from. It is absent for
 // an article a person typed, which is a legitimate state rather than a gap.
@@ -111,50 +147,61 @@ func parseTime(raw string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// ToArticleRecord maps an aggregate to its stored form, building every key from
-// the scope it is being written under.
-func ToArticleRecord(scope sk.DataScope, a *domain.Article) (ArticleRecord, error) {
+// ToArticleItems maps an aggregate to its stored items, building every key
+// from the scope it is being written under.
+func ToArticleItems(scope sk.DataScope, a *domain.Article) (ArticleItems, error) {
 	if a == nil {
-		return ArticleRecord{}, &KeyError{detail: "no article to map"}
+		return ArticleItems{}, &KeyError{detail: "no article to map"}
 	}
 	// The scope the caller is writing under must be the scope the aggregate
 	// belongs to. A mismatch here is an application defect, and it stops at the
 	// storage edge rather than producing a correctly-shaped row in the wrong
 	// partition.
 	if !a.Scope().Equal(scope) {
-		return ArticleRecord{}, &KeyError{detail: "the article does not belong to the scope it is being written under"}
+		return ArticleItems{}, &KeyError{detail: "the article does not belong to the scope it is being written under"}
 	}
-	pk, err := ArticlePartitionKey(scope)
+	pk, err := ArticlePartitionKey(scope, a.Id())
 	if err != nil {
-		return ArticleRecord{}, err
-	}
-	sortKey, err := ArticleSortKey(a.Id())
-	if err != nil {
-		return ArticleRecord{}, err
+		return ArticleItems{}, err
 	}
 	gsi1pk, err := StateIndexPartitionKey(scope, a.State())
 	if err != nil {
-		return ArticleRecord{}, err
+		return ArticleItems{}, err
 	}
-	updatedAt := formatTime(a.UpdatedAt())
-	gsi1sk, err := StateIndexSortKey(updatedAt, a.Id())
+	gsi1sk, err := StateIndexSortKey(a.UpdatedAt(), a.Id())
 	if err != nil {
-		return ArticleRecord{}, err
+		return ArticleItems{}, err
 	}
 	tenant, _ := scope.TenantId()
+	current := a.CurrentRevision()
+	revisions := a.Revisions()
 
 	rec := ArticleRecord{
-		PK: pk, SK: sortKey, GSI1PK: gsi1pk, GSI1SK: gsi1sk,
+		PK: pk, SK: MetaSortKey(), GSI1PK: gsi1pk, GSI1SK: gsi1sk,
 		SchemaVersion: schemaVersion,
 		TenantId:      tenant.String(),
 		ArticleId:     a.Id().String(),
 		State:         a.State().String(),
 		Version:       a.Version().Uint(),
+		Current: CurrentRecord{
+			Number: current.Number().Uint(), Headline: current.Headline().String(),
+			Locale: current.Locale().String(), ContentHash: current.ContentHash().String(),
+		},
+		RevisionCount: uint64(len(revisions)),
 		CreatedAt:     formatTime(a.CreatedAt()),
-		UpdatedAt:     updatedAt,
+		UpdatedAt:     formatTime(a.UpdatedAt()),
 	}
-	for _, r := range a.Revisions() {
-		rec.Revisions = append(rec.Revisions, toRevisionRecord(r))
+	items := ArticleItems{Revisions: make([]RevisionItem, 0, len(revisions))}
+	for _, r := range revisions {
+		sortKey, err := RevisionSortKey(r.Number())
+		if err != nil {
+			return ArticleItems{}, err
+		}
+		items.Revisions = append(items.Revisions, RevisionItem{
+			PK: pk, SK: sortKey, SchemaVersion: schemaVersion,
+			TenantId: tenant.String(), ArticleId: a.Id().String(),
+			RevisionRecord: toRevisionRecord(r),
+		})
 	}
 	if approval, ok := a.Approval(); ok {
 		rec.Approval = &ApprovalRecord{
@@ -176,7 +223,8 @@ func ToArticleRecord(scope sk.DataScope, a *domain.Article) (ArticleRecord, erro
 			SourceHash: origin.SourceHash().String(),
 		}
 	}
-	return rec, nil
+	items.Meta = rec
+	return items, nil
 }
 
 func toRevisionRecord(r domain.Revision) RevisionRecord {
@@ -195,20 +243,33 @@ func toRevisionRecord(r domain.Revision) RevisionRecord {
 	return out
 }
 
-// FromArticleRecord rebuilds an aggregate from a stored record, validating
+// FromArticleItems rebuilds an aggregate from its stored items, validating
 // through the domain's own constructors. Bytes from storage are untrusted until
-// validated: a row that has been corrupted or hand-edited fails here rather
-// than becoming an impossible article.
-func FromArticleRecord(scope sk.DataScope, rec ArticleRecord) (*domain.Article, error) {
+// validated: an item that has been corrupted, hand-edited, or filed under the
+// wrong article fails here rather than becoming an impossible article.
+func FromArticleItems(scope sk.DataScope, items ArticleItems) (*domain.Article, error) {
 	if err := scope.Validate(); err != nil {
 		return nil, ErrUnscoped
 	}
 	tenant, ok := scope.TenantId()
+	rec := items.Meta
 	if !ok || rec.TenantId != tenant.String() {
 		return nil, &KeyError{detail: "the stored row does not belong to the scope it was read under"}
 	}
 	if rec.SchemaVersion != schemaVersion {
 		return nil, &KeyError{detail: "the stored row has an unsupported schema version"}
+	}
+	if uint64(len(items.Revisions)) != rec.RevisionCount || len(items.Revisions) == 0 {
+		return nil, &KeyError{detail: "the stored article's revision items do not match its root item"}
+	}
+	for _, ri := range items.Revisions {
+		if ri.TenantId != rec.TenantId || ri.ArticleId != rec.ArticleId || ri.SchemaVersion != schemaVersion {
+			return nil, &KeyError{detail: "a stored revision item does not belong to the article it was read with"}
+		}
+	}
+	if last := items.Revisions[len(items.Revisions)-1]; last.Number != rec.Current.Number || last.ContentHash != rec.Current.ContentHash ||
+		last.Headline != rec.Current.Headline || last.Locale != rec.Current.Locale {
+		return nil, &KeyError{detail: "the stored article's summary does not match its newest revision"}
 	}
 
 	id, err := domain.ParseArticleId(rec.ArticleId)
@@ -228,9 +289,9 @@ func FromArticleRecord(scope sk.DataScope, rec ArticleRecord) (*domain.Article, 
 		return nil, err
 	}
 
-	revisions := make([]domain.Revision, 0, len(rec.Revisions))
-	for _, rr := range rec.Revisions {
-		rev, err := fromRevisionRecord(rr)
+	revisions := make([]domain.Revision, 0, len(items.Revisions))
+	for _, ri := range items.Revisions {
+		rev, err := fromRevisionRecord(ri.RevisionRecord)
 		if err != nil {
 			return nil, err
 		}
@@ -382,7 +443,7 @@ func ToOutboxRecord(scope sk.DataScope, sequence uint64, e domain.Event) (Outbox
 	tenant, _ := scope.TenantId()
 	return OutboxRecord{
 		Event: e,
-		PK:    pk, SK: sortKey, SchemaVersion: schemaVersion,
+		PK:    pk, SK: sortKey, SchemaVersion: outboxSchemaVersion,
 		TenantId: tenant.String(), EventName: e.EventName(),
 		AggregateId: e.AggregateId().String(), AggregateVersion: e.AggregateVersion().Uint(),
 		OccurredAt: formatTime(e.OccurredAt()), Sequence: sequence,

@@ -73,11 +73,12 @@ func buildArticle(t *testing.T, scope sk.DataScope) *domain.Article {
 
 func TestGoldenArticleRecord(t *testing.T) {
 	p := tenanttest.Paired(t)
-	rec, err := outbound.ToArticleRecord(p.A.Scope, buildArticle(t, p.A.Scope))
+	items, err := outbound.ToArticleItems(p.A.Scope, buildArticle(t, p.A.Scope))
 	if err != nil {
-		t.Fatalf("ToArticleRecord: %v", err)
+		t.Fatalf("ToArticleItems: %v", err)
 	}
-	assertGolden(t, "article_record.golden.json", rec)
+	assertGolden(t, "article_record.golden.json", items.Meta)
+	assertGolden(t, "revision_items.golden.json", items.Revisions)
 }
 
 func TestGoldenOutboxRecord(t *testing.T) {
@@ -130,24 +131,17 @@ func TestArticleRecordRoundTripsThroughStorage(t *testing.T) {
 	p := tenanttest.Paired(t)
 	original := buildArticle(t, p.A.Scope)
 
-	rec, err := outbound.ToArticleRecord(p.A.Scope, original)
+	items, err := outbound.ToArticleItems(p.A.Scope, original)
 	if err != nil {
-		t.Fatalf("ToArticleRecord: %v", err)
+		t.Fatalf("ToArticleItems: %v", err)
 	}
 	// Go through JSON, so a tag or a type that does not survive serialization is
 	// caught here rather than in production.
-	encoded, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var decoded outbound.ArticleRecord
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
+	decoded := cloneItems(t, items)
 
-	got, err := outbound.FromArticleRecord(p.A.Scope, decoded)
+	got, err := outbound.FromArticleItems(p.A.Scope, decoded)
 	if err != nil {
-		t.Fatalf("FromArticleRecord: %v", err)
+		t.Fatalf("FromArticleItems: %v", err)
 	}
 
 	if got.Id() != original.Id() || got.State() != original.State() || got.Version() != original.Version() {
@@ -191,27 +185,50 @@ func TestArticleRecordRoundTripsThroughStorage(t *testing.T) {
 // Bytes are untrusted until validated, including our own.
 func TestFromArticleRecordRefusesCorruptStorage(t *testing.T) {
 	p := tenanttest.Paired(t)
-	good, err := outbound.ToArticleRecord(p.A.Scope, buildArticle(t, p.A.Scope))
+	good, err := outbound.ToArticleItems(p.A.Scope, buildArticle(t, p.A.Scope))
 	if err != nil {
-		t.Fatalf("ToArticleRecord: %v", err)
+		t.Fatalf("ToArticleItems: %v", err)
 	}
 
-	cases := map[string]func(outbound.ArticleRecord) outbound.ArticleRecord{
-		"foreign tenant": func(r outbound.ArticleRecord) outbound.ArticleRecord { r.TenantId = tenanttest.TenantBRaw; return r },
-		"unknown schema": func(r outbound.ArticleRecord) outbound.ArticleRecord { r.SchemaVersion = 99; return r },
-		"unparseable id": func(r outbound.ArticleRecord) outbound.ArticleRecord { r.ArticleId = "nope"; return r },
-		"unknown state":  func(r outbound.ArticleRecord) outbound.ArticleRecord { r.State = "LIVE"; return r },
-		"bad timestamp":  func(r outbound.ArticleRecord) outbound.ArticleRecord { r.CreatedAt = "yesterday"; return r },
-		"unknown provenance": func(r outbound.ArticleRecord) outbound.ArticleRecord {
+	type items = outbound.ArticleItems
+	cases := map[string]func(items) items{
+		"foreign tenant": func(r items) items { r.Meta.TenantId = tenanttest.TenantBRaw; return r },
+		"unknown schema": func(r items) items { r.Meta.SchemaVersion = 99; return r },
+		"unparseable id": func(r items) items {
+			r.Meta.ArticleId = "nope"
+			for i := range r.Revisions {
+				r.Revisions[i].ArticleId = "nope"
+			}
+			return r
+		},
+		"unknown state": func(r items) items { r.Meta.State = "LIVE"; return r },
+		"bad timestamp": func(r items) items { r.Meta.CreatedAt = "yesterday"; return r },
+		"unknown provenance": func(r items) items {
 			r.Revisions[0].ProvenanceKind = "vibes"
 			return r
 		},
-		"renumbered revisions": func(r outbound.ArticleRecord) outbound.ArticleRecord { r.Revisions[0].Number = 7; return r },
+		"renumbered revisions":       func(r items) items { r.Revisions[0].Number = 7; return r },
+		"missing revision item":      func(r items) items { r.Revisions = r.Revisions[1:]; return r },
+		"no revision items":          func(r items) items { r.Revisions = nil; r.Meta.RevisionCount = 0; return r },
+		"revision of another tenant": func(r items) items { r.Revisions[0].TenantId = tenanttest.TenantBRaw; return r },
+		"revision of another article": func(r items) items {
+			r.Revisions[0].ArticleId = "art_zzzzzzzzzzzzzzzzzzzzzz"
+			return r
+		},
+		"revision of an old schema": func(r items) items { r.Revisions[1].SchemaVersion = 1; return r },
+		"summary behind its newest revision": func(r items) items {
+			r.Meta.Current.Number = 1
+			return r
+		},
+		"summary hash rewritten": func(r items) items {
+			r.Meta.Current.ContentHash = r.Revisions[0].ContentHash
+			return r
+		},
 	}
 	for name, corrupt := range cases {
 		t.Run(name, func(t *testing.T) {
-			rec := cloneRecord(t, good)
-			if _, err := outbound.FromArticleRecord(p.A.Scope, corrupt(rec)); err == nil {
+			rec := cloneItems(t, good)
+			if _, err := outbound.FromArticleItems(p.A.Scope, corrupt(rec)); err == nil {
 				t.Fatal("corrupt storage was accepted")
 			}
 		})
@@ -222,25 +239,25 @@ func TestFromArticleRecordRefusesCorruptStorage(t *testing.T) {
 // underneath its hash must not load at all.
 func TestFromArticleRecordRefusesContentThatDoesNotMatchItsHash(t *testing.T) {
 	p := tenanttest.Paired(t)
-	rec, err := outbound.ToArticleRecord(p.A.Scope, buildArticle(t, p.A.Scope))
+	rec, err := outbound.ToArticleItems(p.A.Scope, buildArticle(t, p.A.Scope))
 	if err != nil {
-		t.Fatalf("ToArticleRecord: %v", err)
+		t.Fatalf("ToArticleItems: %v", err)
 	}
-	tampered := cloneRecord(t, rec)
+	tampered := cloneItems(t, rec)
 	tampered.Revisions[0].Body = "Someone edited this row by hand."
 
-	if _, err := outbound.FromArticleRecord(p.A.Scope, tampered); !errors.Is(err, domain.ErrInvalidContentHash) {
+	if _, err := outbound.FromArticleItems(p.A.Scope, tampered); !errors.Is(err, domain.ErrInvalidContentHash) {
 		t.Fatalf("err = %v, want ErrInvalidContentHash", err)
 	}
 }
 
-func cloneRecord(t *testing.T, rec outbound.ArticleRecord) outbound.ArticleRecord {
+func cloneItems(t *testing.T, rec outbound.ArticleItems) outbound.ArticleItems {
 	t.Helper()
 	encoded, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	var out outbound.ArticleRecord
+	var out outbound.ArticleItems
 	if err := json.Unmarshal(encoded, &out); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}

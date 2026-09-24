@@ -1,37 +1,20 @@
 {
-  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
-  "sk": "ARTICLE#art_2m9q4x7k3b8vn5htgpr61z",
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ARTICLE#art_2m9q4x7k3b8vn5htgpr61z",
+  "sk": "META",
   "gsi1pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#STATE#PUBLISHED",
-  "gsi1sk": "UPDATED#2026-09-12T08:04:00Z#ARTICLE#art_2m9q4x7k3b8vn5htgpr61z",
-  "schemaVersion": 1,
+  "gsi1sk": "UPDATED#2026-09-12T08:04:00.000000000Z#ARTICLE#art_2m9q4x7k3b8vn5htgpr61z",
+  "schemaVersion": 2,
   "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
   "articleId": "art_2m9q4x7k3b8vn5htgpr61z",
   "state": "PUBLISHED",
   "version": 5,
-  "revisions": [
-    {
-      "number": 1,
-      "headline": "Charging corridor opens",
-      "body": "The corridor spans four provinces.",
-      "locale": "en",
-      "contentHash": "c52e7e0e614f69cb44d0f4c23b53f6810e8916dc61621646c0dce2d373beeb0b",
-      "provenanceKind": "human",
-      "actor": "editor-17",
-      "createdAt": "2026-09-12T08:00:00Z"
-    },
-    {
-      "number": 2,
-      "headline": "Charging corridor opens early",
-      "body": "The corridor spans four provinces and opened a week early.",
-      "locale": "en",
-      "contentHash": "f99bd4aae04c470b1812368397fb131ad3b720cc3364b825841012ba1bc1d50c",
-      "provenanceKind": "model",
-      "modelProvider": "bedrock",
-      "modelName": "claude-x",
-      "modelMode": "localise",
-      "createdAt": "2026-09-12T08:01:00Z"
-    }
-  ],
+  "current": {
+    "number": 2,
+    "headline": "Charging corridor opens early",
+    "locale": "en",
+    "contentHash": "f99bd4aae04c470b1812368397fb131ad3b720cc3364b825841012ba1bc1d50c"
+  },
+  "revisionCount": 2,
   "approval": {
     "revision": 2,
     "contentHash": "f99bd4aae04c470b1812368397fb131ad3b720cc3364b825841012ba1bc1d50c",

@@ -14,6 +14,13 @@ const (
 	MaxHeadlineRunes = 200
 	MaxBodyBytes     = 200_000
 	MaxActorIdBytes  = 200
+	// MaxModelFieldBytes bounds each of a model revision's provider, model and
+	// mode. It was fixed before the storage size fixture that depends on it
+	// (P-04): with it, a revision at MaxBodyBytes still fits the 256 KiB item
+	// budget (ADR-0003 clause 11.2, NFR-CAP-001). Provider and model names are
+	// short identifiers; 128 bytes leaves room without making the field a
+	// place to put text.
+	MaxModelFieldBytes = 128
 
 	idAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 	idBodyLen  = 22
@@ -230,6 +237,9 @@ func HumanProvenance(actor ActorId) (Provenance, error) {
 func ModelProvenance(provider, model, mode string) (Provenance, error) {
 	if provider == "" || model == "" || mode == "" {
 		return Provenance{}, newError(CodeInvalidActor, "model provenance needs a provider, a model and a mode")
+	}
+	if len(provider) > MaxModelFieldBytes || len(model) > MaxModelFieldBytes || len(mode) > MaxModelFieldBytes {
+		return Provenance{}, newError(CodeInvalidActor, "a model provenance field is at most %d bytes", MaxModelFieldBytes)
 	}
 	return Provenance{kind: ProvenanceModel, provider: provider, model: model, mode: mode}, nil
 }
