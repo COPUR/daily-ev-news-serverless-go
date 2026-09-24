@@ -40,10 +40,11 @@ type NormalizeRawItemCommand struct {
 	Headline       string
 	Body           string
 	Locale         string
-	// ActorId is the service identity normalization is recorded under. The
-	// composition root configures it; no transport reaches this command.
-	ActorId string
-	Model   ModelAttribution // set when a model performed the normalization
+	// NormalizedBy is the platform service identity the article's service
+	// provenance names. The composition root configures it; no transport
+	// reaches this command, and it is never recorded as a person.
+	NormalizedBy string
+	Model        ModelAttribution // set when a model performed the normalization
 }
 
 // ReviseCommand appends a new revision to a DRAFT.

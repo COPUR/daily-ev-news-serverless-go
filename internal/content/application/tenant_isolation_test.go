@@ -473,3 +473,78 @@ func TestTenantIsolationNoServiceOrPlatformPrincipalMakesAnEditorialDecision(t *
 		t.Error("A's article carries an approval no person made")
 	}
 }
+
+// Normalization is a platform service translating a collected item, so the
+// article is recorded as the service's in every tenant, whoever's context the
+// run was admitted under. Neither the admitted person nor the configured name
+// can turn it into human authorship.
+func TestTenantIsolationNormalizationIsRecordedAsTheServiceNeverAPerson(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	const normalizer = "svc_content_normalizer"
+	normalize := func(c sk.TenantContext) (application.ArticleResult, error) {
+		return f.svc.NormalizeRawItem(ctx, c, application.NormalizeRawItemCommand{
+			RawItemId: "raw_" + idSeed, SourcePolicyId: "src_" + idSeed,
+			SourceHash: sk.ContentHashOf([]byte("collected bytes")).String(),
+			Headline:   "Charging corridor opens", Body: "The corridor spans four provinces.", Locale: "en",
+			NormalizedBy: normalizer,
+		})
+	}
+
+	for _, who := range []tenanttest.Fixture{f.pair.A, f.pair.B} {
+		res, err := normalize(who.Context)
+		if err != nil {
+			t.Fatalf("NormalizeRawItem for %s: %v", who.Name, err)
+		}
+		if res.ArticleId != sharedIdRaw {
+			t.Fatalf("%s: the article id %q was not derived from the raw item", who.Name, res.ArticleId)
+		}
+		id, _ := domain.ParseArticleId(sharedIdRaw)
+		prov := f.repo.stored[key(who.Scope, id)].Revisions()[0].Provenance()
+		if !prov.IsService() || prov.IsHuman() {
+			t.Errorf("%s: normalization is recorded as kind %d, want the service's", who.Name, prov.Kind())
+		}
+		if got := prov.Actor().String(); got != normalizer || got == who.Principal.Subject {
+			t.Errorf("%s: normalization names %q, want the service %q", who.Name, got, normalizer)
+		}
+	}
+
+	if _, err := normalize(f.pair.Platform.Context); !errors.Is(err, application.ErrNotAdmitted) {
+		t.Errorf("platform normalization = %v, want ErrNotAdmitted", err)
+	}
+	if _, err := f.svc.NormalizeRawItem(ctx, f.pair.A.Context, application.NormalizeRawItemCommand{
+		RawItemId: "raw_" + idSeed, SourcePolicyId: "src_" + idSeed,
+		SourceHash: sk.ContentHashOf([]byte("collected bytes")).String(),
+		Headline:   "h", Body: "b", Locale: "en"}); !errors.Is(err, application.ErrInvalidCommand) {
+		t.Errorf("a normalization naming no service = %v, want ErrInvalidCommand", err)
+	}
+}
+
+// Whether an author is a person or a service is read from the admitted
+// context. A service principal's draft is the service's, in the scope it names.
+func TestTenantIsolationAServiceDraftIsRecordedAsTheService(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	for _, who := range []tenanttest.Fixture{f.pair.A, f.pair.B} {
+		scheduler, err := sk.NewSystemTenantContext(sk.ServiceScheduler, who.Scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.Draft(ctx, scheduler, application.DraftCommand{
+			ArticleId: sharedIdRaw, Headline: "h", Body: "b", Locale: "en"}); err != nil {
+			t.Fatalf("Draft by the scheduler in %s: %v", who.Name, err)
+		}
+		id, _ := domain.ParseArticleId(sharedIdRaw)
+		prov := f.repo.stored[key(who.Scope, id)].Revisions()[0].Provenance()
+		if !prov.IsService() || prov.Actor().String() != string(sk.ServiceScheduler) {
+			t.Errorf("%s: a scheduler's draft is recorded as kind %d by %q", who.Name, prov.Kind(), prov.Actor())
+		}
+	}
+
+	res := f.draft(f.pair.A, "art_7h3k9m2q4x8vn5btgpr61z")
+	id, _ := domain.ParseArticleId(res.ArticleId)
+	if prov := f.repo.stored[key(f.pair.A.Scope, id)].Revisions()[0].Provenance(); !prov.IsHuman() {
+		t.Errorf("a member's draft is recorded as kind %d, want a person's", prov.Kind())
+	}
+}

@@ -47,8 +47,8 @@ type RevisionRecord struct {
 	Body        string `json:"body" dynamodbav:"body"`
 	Locale      string `json:"locale" dynamodbav:"locale"`
 	ContentHash string `json:"contentHash" dynamodbav:"contentHash"`
-	// Provenance is flattened: an actor for a human revision, a provider, model
-	// and mode for a model one. Exactly one side is populated.
+	// Provenance is flattened: an actor for a human or service revision, a
+	// provider, model and mode for a model one. Exactly one side is populated.
 	ProvenanceKind string `json:"provenanceKind" dynamodbav:"provenanceKind"`
 	Actor          string `json:"actor,omitempty" dynamodbav:"actor,omitempty"`
 	ModelProvider  string `json:"modelProvider,omitempty" dynamodbav:"modelProvider,omitempty"`
@@ -191,6 +191,9 @@ func toRevisionRecord(r domain.Revision) RevisionRecord {
 		return out
 	}
 	out.ProvenanceKind = "human"
+	if p.IsService() {
+		out.ProvenanceKind = "service"
+	}
 	out.Actor = p.Actor().String()
 	return out
 }
@@ -302,6 +305,14 @@ func fromRevisionRecord(rr RevisionRecord) (domain.Revision, error) {
 			return domain.Revision{}, err
 		}
 		if provenance, err = domain.HumanProvenance(actor); err != nil {
+			return domain.Revision{}, err
+		}
+	case "service":
+		actor, err := domain.ParseActorId(rr.Actor)
+		if err != nil {
+			return domain.Revision{}, err
+		}
+		if provenance, err = domain.ServiceProvenance(actor); err != nil {
 			return domain.Revision{}, err
 		}
 	case "model":
