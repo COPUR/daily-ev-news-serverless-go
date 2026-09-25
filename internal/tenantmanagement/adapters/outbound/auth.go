@@ -1,10 +1,15 @@
 package outbound
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"strings"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
 )
 
@@ -33,8 +38,8 @@ import (
 
 // The aggregate types of the protected namespace. The aggregate is the
 // partition (ADR-0003 clause 2): a singleton per tenant is keyed by the
-// tenant, a membership by its subject, a binding by its bounded context and
-// a service grant by its service.
+// tenant, a membership by its subject's digest, a binding by its bounded
+// context and a service grant by its service's digest.
 const (
 	accountType      kg.AggregateType = "ACCOUNT"
 	membershipType   kg.AggregateType = "MEMBERSHIP"
@@ -45,11 +50,12 @@ const (
 )
 
 // commandFamilyLabel is a service grant's child: one item per command family
-// the service is allowlisted for, SK=FAMILY#<commandFamily>.
+// the service is allowlisted for, SK=FAMILY#<digest of the command family>.
 const commandFamilyLabel kg.Label = "FAMILY"
 
 // The membership listing index (Pool section 6's MEMBERSHIP#<fixedBucket>
-// form): GSIPK=TENANT#<tenantId>#MEMBERSHIP#<bucket>, GSISK=SUBJECT#<subject>.
+// form): GSIPK=TENANT#<tenantId>#MEMBERSHIP#<bucket>,
+// GSISK=SUBJECT#<digest of the subject>.
 // It is tenant-leading, so a listing reads one tenant's memberships and
 // nothing else.
 const (
@@ -63,10 +69,10 @@ const (
 // partition, so a platform-scoped read or write addresses nothing.
 var errPlatformScope = errors.New("tenantmanagement/outbound: the platform scope has no tenant partition")
 
-// errUnkeyable refuses an identity that cannot be a key segment: empty, too
-// long, or carrying '#', a control character or white space. Nothing can
-// have been filed under such an identity, so a read answers not-found and a
-// write is refused.
+// errUnkeyable refuses an identity that cannot be a key segment: a bounded
+// context outside the grammar, or a blank subject, service or command family.
+// Nothing can have been filed under such an identity, so a read answers
+// not-found and a write is refused.
 var errUnkeyable = errors.New("tenantmanagement/outbound: the identity cannot be rendered as a key segment")
 
 // tenantKeyError translates a tenant-key refusal into this adapter's
@@ -140,9 +146,38 @@ func identity(scope sk.DataScope, raw string) (kg.Id, error) {
 	return id, nil
 }
 
-// membershipKey renders TENANT#<t>#AUTH#MEMBERSHIP#<subject>.
+// digest is the key identifier for a value the grammar cannot carry as it
+// is. A membership subject is whatever the identity provider issued, and a
+// service name and a command family are free text; any of them may hold a
+// '#', white space or more than a segment's bytes. The digest is a SHA-256
+// over the length-prefixed parts, rendered as 64 lower-case hex characters,
+// so it can never contain a separator or spell a namespace segment, and
+// ("ab", "c") never meets ("a", "bc"). The record keeps the value itself
+// (COPUR/daily-ev-news-serverless-go#59).
+func digest(scope sk.DataScope, parts ...string) (kg.Id, error) {
+	if _, err := requireTenant(scope); err != nil {
+		return kg.Id{}, err
+	}
+	h := sha256.New()
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			return kg.Id{}, errUnkeyable
+		}
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(part)))
+		_, _ = h.Write(size[:]) // hash.Hash.Write never returns an error
+		_, _ = h.Write([]byte(part))
+	}
+	id, err := kg.ParseId(hex.EncodeToString(h.Sum(nil)))
+	if err != nil {
+		return kg.Id{}, err
+	}
+	return id, nil
+}
+
+// membershipKey renders TENANT#<t>#AUTH#MEMBERSHIP#<digest of the subject>.
 func membershipKey(scope sk.DataScope, subject string) (kg.AuthPartitionKey, kg.Id, error) {
-	id, err := identity(scope, subject)
+	id, err := digest(scope, subject)
 	if err != nil {
 		return kg.AuthPartitionKey{}, kg.Id{}, err
 	}
@@ -151,7 +186,8 @@ func membershipKey(scope sk.DataScope, subject string) (kg.AuthPartitionKey, kg.
 }
 
 // membershipIndexKeys renders a membership's listing entry: the tenant's
-// MEMBERSHIP index partition for the subject's bucket, and SUBJECT#<subject>.
+// MEMBERSHIP index partition for the subject digest's bucket, and
+// SUBJECT#<digest of the subject>.
 func membershipIndexKeys(scope sk.DataScope, subject kg.Id) (kg.IndexKey, kg.SortKey, error) {
 	bucket, err := membershipIndex.BucketFor(subject)
 	if err != nil {
@@ -168,6 +204,27 @@ func membershipIndexKeys(scope sk.DataScope, subject kg.Id) (kg.IndexKey, kg.Sor
 	return ipk, isk, nil
 }
 
+// membershipCursorSortKey is the index sort key a membership listing resumes
+// after: SUBJECT#<digest of the cursor's subject>. An empty cursor starts at
+// the beginning; a blank one names no subject and is malformed.
+func membershipCursorSortKey(scope sk.DataScope, cursor string) (string, error) {
+	if cursor == "" {
+		return "", nil
+	}
+	id, err := digest(scope, cursor)
+	if errors.Is(err, errUnkeyable) {
+		return "", application.ErrMalformedRequest
+	}
+	if err != nil {
+		return "", err
+	}
+	key, err := kg.SortKeyOf(kg.IdPart(subjectLabel, id))
+	if err != nil {
+		return "", application.ErrMalformedRequest
+	}
+	return key.String(), nil
+}
+
 // authorityKey renders TENANT#<t>#AUTH#AUTHORITY#<boundedContext>.
 func authorityKey(scope sk.DataScope, boundedContext domain.BoundedContext) (kg.AuthPartitionKey, error) {
 	id, err := identity(scope, boundedContext.String())
@@ -177,16 +234,16 @@ func authorityKey(scope sk.DataScope, boundedContext domain.BoundedContext) (kg.
 	return authPartition(scope, authorityType, id)
 }
 
-// serviceGrantKeys renders TENANT#<t>#AUTH#SERVICE_GRANT#<service> and
-// SK=FAMILY#<commandFamily>.
+// serviceGrantKeys renders TENANT#<t>#AUTH#SERVICE_GRANT#<digest of the
+// service> and SK=FAMILY#<digest of the command family>.
 func serviceGrantKeys(scope sk.DataScope, service sk.SystemService, commandFamily string) (kg.AuthPartitionKey, kg.SortKey, error) {
-	serviceId, err := identity(scope, string(service))
+	serviceId, err := digest(scope, string(service))
 	if err != nil {
 		return kg.AuthPartitionKey{}, kg.SortKey{}, err
 	}
-	familyId, err := kg.ParseId(commandFamily)
+	familyId, err := digest(scope, commandFamily)
 	if err != nil {
-		return kg.AuthPartitionKey{}, kg.SortKey{}, errUnkeyable
+		return kg.AuthPartitionKey{}, kg.SortKey{}, err
 	}
 	pk, err := authPartition(scope, serviceGrantType, serviceId)
 	if err != nil {
