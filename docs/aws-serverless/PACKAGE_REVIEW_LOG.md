@@ -2827,7 +2827,7 @@ the real-credential negatives of ADR-0013 stay with WP-2.5A.
 
 `make verify` passes and the manifest was regenerated **last**.
 
-## 2026-09-25 — The stack split per bounded context, and the second `TestDoTimesOut` path
+## 2026-09-25 — The stack split per bounded context, the second `TestDoTimesOut` path, and #58
 
 The combined change was split, at the owner's request, into one pull request
 per bounded context over a platform base, stacked in merge order: platform
@@ -2843,9 +2843,11 @@ combined branch except for the fix below.
 | # | Finding | Action |
 | --- | --- | --- |
 | SP-1 | `make verify` on the Catalog branch failed in `make cover`, which named `TestDoTimesOut`: `deadline cause not preserved: httpclient: transport: timeout`. This is the intermittent coverage-step failure left unexplained on 2026-09-24. net/http's response-header timeout matches `context.DeadlineExceeded` through its `Is` method, so `classifyTransportError` took the context branch and recorded `ctx.Err()`, which is still nil when the transport's timer fires a moment before the context does. The earlier regression test used a test double without that `Is` method, so it exercised the other branch | `timeoutCause` returns the context's error once it has one, otherwise the context error the transport's error matches. The test double now has net/http's `Is` method, so the regression test fails deterministically without the fix. A cancellation reported before the context's keeps `context.Canceled` as its cause. Not a re-run: the defect was in the classifier |
+| SP-2 | #58 merged into `main` while the stack was open. It refuses a start-run replay whose idempotency key names a different run, and announces a failed deduplication pass on EVT-DED-001. DKP-07 had already refused a reused key, but it judged "the same request" by the stored request fingerprint, which also refused a replay that dropped or added the run id. #58's tests pin its looser rule. Its Dedup and Workflow Operations tests were written against the stores as they were before DKP-07 and DKP-14 | The owner chose #58's rule. `StartRun` judges a replay by the run id it names (`replayOf`). The claim still stores the fingerprint as a record of the first request, but the fingerprint no longer decides, and `RequestFingerprint.Replays` is removed. DKB-13's stricter reading, which refuses any replay whose body differs, is not enforced; that stays open for the owner. #58's tests were adapted to the co-located outboxes and to DKP-07's port. They now read what a relay reads, through the pending index and the run partitions' outbox rows, and still pin #58's behaviour |
 
 ### Verification performed
 
 The regression tests fail on the old classifier and pass on the new one.
-`TestDoTimesOut` passed 300 consecutive runs. `make verify` passes on every
-branch of the stack, and each branch's manifest was regenerated **last**.
+`TestDoTimesOut` passed 300 consecutive runs. After `main` (#58) was merged
+up the stack, `make verify` passes on every branch, and each branch's
+manifest was regenerated **last**.
