@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Everything here is derived from Proposed code written under the
 ADR-0021 exception, per ADR-0033 decision 3. `docs/gates/G0.md` reads `Status: Not held`. Nothing in this
@@ -149,7 +149,7 @@ Base: `/v1/tenants/{tenantId}/runs`
 
 | Operation | Method and path | Use case | Grant | Success | Request | BOM row |
 | --- | --- | --- | --- | --- | --- | --- |
-| `runs.start` | `POST /runs` | `StartRun` | `pipeline:run` | `202`; `reused: true` on a key replay, same 202; `409 idempotency_conflict` when the key already names a run a different request started | `idempotencyKey` (required), `runId` (optional, never offered on screen) | FN-API-08 `operations-api` (DIA §6; catalogue) |
+| `runs.start` | `POST /runs` | `StartRun` | `pipeline:run` | `202`; `reused: true` on a key replay (no `runId`, or the run's own), same 202; `409 idempotency_conflict` when the key already names a different run | `idempotencyKey` (required), `runId` (optional, never offered on screen) | FN-API-08 `operations-api` (DIA §6; catalogue) |
 | `runs.list` (gap G-41) | `GET /runs?limit&cursor` | `ListRuns` | `pipeline:read` | `200` | `limit` clamped 25/100; `cursor` opaque, sealed and bound to the tenant (DKP-17) | FN-API-01 `query-api` (catalogue, NEW); absent from DIA §6 |
 | `runs.get` | `GET /runs/{runId}` | `GetRun` | `pipeline:read` | `200` | — | FN-API-08 (DIA; catalogue) |
 | `runs.retry-stage` | `POST /runs/{runId}/stage-retries` | `RetryStage` | `pipeline:recover` | `202` | `expectedVersion` | FN-API-08 (DIA; catalogue; CMD-WFL-002) |
@@ -226,10 +226,10 @@ in the log with the tenant as an attribute. Presentation is keyed on the code.
 | `run_not_found` | 404 | no such run | `application.ErrNotFound` from Load, from Save when the row is gone, from `StartRun`'s race re-read. A run another tenant owns is the same answer |
 | `version_conflict` | 409 | the run has changed since the version this request names | `application.ErrVersionConflict` from `Service.load` (`ExpectedVersion != 0` and differs, `service.go`) and from the adapter's Save (`memory.go`); `domain.ErrVersionConflict` (storage) |
 | `illegal_transition` | 409 | the run's state does not allow this operation | `domain.ErrIllegalTransition` (`CheckTransition`; the `CompleteStage`/`StageFailed`/`Retry`/`Resume` guards); `domain.ErrStageNotMonotonic` (defensive). **Ordering rule:** `translate` wraps both as `workflow_version_conflict` (`service.go`) and `Error.Unwrap` exposes the cause, so the adapter matches the domain sentinel *before* `application.ErrVersionConflict`, or every illegal transition reads as a version conflict |
-| `idempotency_conflict` | 409 | the idempotency key was already used for a different request | `application.ErrIdempotencyMismatch` wrapping `domain.ErrIdempotencyMismatch` from `RequestFingerprint.Replays` (`fingerprint.go`) in `StartRun`, on the first key lookup and on the re-read after a lost create: the key's stored request fingerprint differs from this request's. The fingerprint covers the caller-chosen `runId` (or its absence); scope, key and subject are not in it (DKP-07, DKB-13). The catalogue's code for the same case |
+| `idempotency_conflict` | 409 | this idempotency key was already used for a different run; a new run needs a new key | `application.ErrIdempotencyMismatch` (`workflow_idempotency_mismatch`) from `runs.start`: `StartRun`'s `replayOf` (`service.go`), on the key lookup and on the race re-read, when the command names a `runId` other than the run the key already holds in the admitted tenant; `domain.ErrIdempotencyMismatch` via `translate`. The catalogue's code (`API_CATALOGUE.md`, Idempotency row), in this adapter's `{code, message}` shape; the runs path family is still unreconciled (§9). The body and the log name neither run nor the key. Keys are per tenant, so another tenant's use of the same key is never a conflict. The claim also stores the first request's fingerprint (`RequestFingerprint`, DKP-07, DKB-13) as a record of it; the fingerprint does not decide a replay |
 | `retry_exhausted` | 409 | the stage has used its attempt budget; end the run | `domain.ErrRetryExhausted` from `Begin` (`run.go`) via begin, retry, resume; wrapped as `workflow_refused` |
 | `reason_required` | 422 | failing a stage or a run records why | `domain.ErrInvalidReason` from `StageFailed` and `Fail`; wrapped as `workflow_refused` |
-| `invalid_request` | 400 | the request is not a valid pipeline command | `application.ErrInvalidCommand` (idempotency key, supplied run id, path run id; a `runs.list` cursor that does not open under the admitted scope and listing: forged, truncated, another tenant's, another listing's, or signed by a retired key, DKP-17); `domain.ErrInvalidId` |
+| `invalid_request` | 400 | the request is not a valid pipeline command | `application.ErrInvalidCommand` (idempotency key; supplied run id — read before the key lookup, so a malformed one is refused on a replay too; path run id; a `runs.list` cursor that does not open under the admitted scope and listing: forged, truncated, another tenant's, another listing's, or signed by a retired key, DKP-17); `domain.ErrInvalidId` |
 | `invalid_request_body` | 400 / 413 | the request body could not be read as this operation's contract | the bounded strict decoder: an absent body, a truncated one, malformed JSON, a wrong-typed field, an unknown field, a second document; 413 over `DefaultMaxBodyBytes`. Each is logged under a fixed cause (`decodeCause`) |
 | `internal_error` | 500 | the request could not be completed | `application.ErrRefused` wrapping a port failure; `application.ErrMisconfigured`; `domain.ErrInvalidActor` (unreachable by a caller — `NewTenantContext` refuses an empty subject, `tenantcontext.go`); `domain.ErrInvalidStage`, `domain.ErrUnknownState` (storage); anything unmatched |
 
@@ -239,8 +239,12 @@ appears only once the client has re-read and sent the current version with a
 verb the state forbids. Both are screen states; neither is auto-retried.
 
 Declared and deliberately absent from the wire: `workflow_already_exists`
-(consumed by `StartRun`'s race branch, never returned). `retry_exhausted` cannot be produced on a run built only through the
-aggregate; it is kept because the domain declares it and three routes can
+(consumed by `StartRun`'s race branch, never returned).
+`workflow_idempotency_mismatch` is produced by `runs.start` and reaches the
+wire as `idempotency_conflict` (above); the only parameter a start carries
+besides its key is `runId`, so comparing it is the whole of `run.go`'s "same
+key, different parameters is refused" rule. `retry_exhausted` cannot be
+produced on a run built only through the aggregate; it is kept because the domain declares it and three routes can
 return it from a stored record.
 
 ## 7. Screens
@@ -372,6 +376,10 @@ the harness a developer is that something.
   slice) and its missing state filter (gap G-41).
 - `events.replay`: no grant, use case or contract type in this context; it
   needs its owner and an ADR before a route exists.
+- The idempotency window (the catalogue's 24 h) and the catalogue's
+  `(tenantId, subject, operation)` key scope; the Proposed in-memory adapter
+  (`memory.go`) keys per tenant with no expiry. `409 idempotency_conflict` for a key naming a different run
+  is produced (§6) and is not reopened here.
 - How long an idempotency claim is kept. The DATA-08 row records no
   retention for it and ADR-0003 clause 8's TTL list does not name idempotency
   claims; the catalogue's 24-hour window is a client contract. The adapter

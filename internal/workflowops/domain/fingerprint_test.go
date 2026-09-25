@@ -44,25 +44,6 @@ func TestAStartFingerprintIsAFunctionOfTheIntent(t *testing.T) {
 // pinnedNoRunId is SHA-256 of "intent=24:workflowops.start-run.v1\nrunId=0:\n".
 const pinnedNoRunId = "a13b2301431c80f28dc43e84c966fbd74087795ad94761974612bdf392737f5c"
 
-// Replaying the same intent passes; a different one, or one that cannot be
-// checked, is refused with the stable mismatch code.
-func TestReplaysAcceptsTheSameIntentOnly(t *testing.T) {
-	first := domain.StartRunFingerprint(domain.RunId{})
-	if err := domain.StartRunFingerprint(domain.RunId{}).Replays(first); err != nil {
-		t.Errorf("the same intent was refused: %v", err)
-	}
-	for name, pair := range map[string][2]domain.RequestFingerprint{
-		"a different intent":     {domain.StartRunFingerprint(runId(t)), first},
-		"nothing stored":         {first, {}},
-		"nothing presented":      {{}, first},
-		"nothing on either side": {{}, {}},
-	} {
-		if err := pair[0].Replays(pair[1]); !errors.Is(err, domain.ErrIdempotencyMismatch) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-}
-
 func TestARequestFingerprintParsesOnlyItsOwnRendering(t *testing.T) {
 	fp := domain.StartRunFingerprint(runId(t))
 	back, err := domain.ParseRequestFingerprint(fp.String())

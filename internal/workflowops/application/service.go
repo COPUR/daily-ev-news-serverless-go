@@ -92,20 +92,18 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.G
 	return scope, nil
 }
 
-// StartRun admits one run, or returns the run an earlier identical request
-// already started.
+// StartRun admits one run, or returns the run an earlier request with the same
+// key already started.
 //
 // The key is looked up before the run is built, and the create is still allowed
 // to lose: two concurrent requests with one key produce one run, and whichever
 // loses the race reads the winner rather than refusing. That is what makes the
 // command idempotent rather than merely usually idempotent.
 //
-// "Identical" is checked, not assumed. The request's fingerprint is compared
-// with the one stored when the key was first used; a key reused for a
-// different request is refused with the idempotency-mismatch code rather than
-// answered with a run the caller did not ask for (DKB-13). The run id is
-// therefore parsed before the lookup, because a named run id is part of what
-// the request asked for.
+// A run id the caller names is read before the key, so a malformed one is a
+// malformed command whether or not the key already names a run. The request's
+// fingerprint is stored with the claim when the key is first used (DKB-13);
+// a replay is judged by the run id it names (replayOf).
 func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd StartRunCommand) (RunResult, error) {
 	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantRun)
 	if err != nil {
@@ -115,21 +113,20 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 	if err != nil {
 		return RunResult{}, wrapError(CodeInvalidCommand, err, "the command carries no usable idempotency key")
 	}
-	var requested domain.RunId
+	var named domain.RunId
 	if cmd.RunId != "" {
-		if requested, err = domain.ParseRunId(cmd.RunId); err != nil {
+		if named, err = domain.ParseRunId(cmd.RunId); err != nil {
 			return RunResult{}, wrapError(CodeInvalidCommand, err, "the command names no valid run id")
 		}
 	}
-	fingerprint := domain.StartRunFingerprint(requested)
 
 	if claim, err := s.runs.LoadByKey(ctx, scope, key); err == nil {
-		return s.replay(scope, claim, fingerprint)
+		return replayOf(scope, claim, named)
 	} else if !IsNotFound(err) {
 		return RunResult{}, s.translate(err, "the run could not be read")
 	}
 
-	id := requested
+	id := named
 	if id.IsZero() {
 		if id, err = domain.ParseRunId("run_" + s.ids.NewId()); err != nil {
 			return RunResult{}, wrapError(CodeInvalidCommand, err, "the command names no valid run id")
@@ -139,7 +136,7 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 	if err != nil {
 		return RunResult{}, s.translate(err, "the run was not admitted")
 	}
-	err = s.runs.Create(ctx, scope, tctx.Epochs(), run, fingerprint, events)
+	err = s.runs.Create(ctx, scope, tctx.Epochs(), run, domain.StartRunFingerprint(named), events)
 	if err == nil {
 		return resultOf(run), nil
 	}
@@ -147,28 +144,31 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 		return RunResult{}, s.translate(err, "the run could not be recorded")
 	}
 	// Someone else won the race with the same key. Read theirs, and hold it to
-	// the same fingerprint check: winning a race does not make a different
-	// request the same intent.
+	// the same rule: winning a race does not make a different run the same
+	// intent.
 	claim, loadErr := s.runs.LoadByKey(ctx, scope, key)
 	if loadErr != nil {
 		return RunResult{}, s.translate(loadErr, "the run could not be read")
 	}
-	return s.replay(scope, claim, fingerprint)
+	return replayOf(scope, claim, named)
 }
 
-// replay answers a request whose key already names a run: the earlier run if
-// the request is the same intent, the mismatch refusal if it is not. Like load,
-// it re-checks the stored run's scope, so even an adapter that returned a
-// foreign run is refused here.
-func (s *Service) replay(scope sk.DataScope, claim KeyClaim, fingerprint domain.RequestFingerprint) (RunResult, error) {
+// replayOf answers a start whose key already names a run. With no run id, or
+// with that run's own, it is the same intent sent again and gets the run back as
+// a retry. With another run id it is a different intent under a reused key, and
+// it is refused rather than attached to a run the caller did not mean (P-21).
+// The refusal names neither run nor the key. Like load, it re-checks the stored
+// run's scope, so even an adapter that returned a foreign run is refused here.
+func replayOf(scope sk.DataScope, claim KeyClaim, named domain.RunId) (RunResult, error) {
 	if claim.Run == nil {
 		return RunResult{}, newError(CodeRefused, "the idempotency claim names no run")
 	}
 	if !claim.Run.Scope().Equal(scope) {
 		return RunResult{}, newError(CodeNotAdmitted, "the stored run belongs to a different scope than the request")
 	}
-	if err := fingerprint.Replays(claim.Fingerprint); err != nil {
-		return RunResult{}, s.translate(err, "the idempotency key was already used for a different request")
+	if !named.IsZero() && named != claim.Run.Id() {
+		return RunResult{}, newError(CodeIdempotencyMismatch,
+			"the idempotency key already names a different run; a new run needs a new key")
 	}
 	return reused(claim.Run), nil
 }
