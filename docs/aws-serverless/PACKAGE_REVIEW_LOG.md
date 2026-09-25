@@ -2568,6 +2568,44 @@ correct it.
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**.
 
+## 2026-09-24 — Application architecture review: the findings fixed without an ADR
+
+An application-architecture review of the whole implementation at `bf57f43`
+reported one blocking finding and nine that should be fixed. The blocking one
+and the four that need no new decision are fixed here; the rest need an ADR
+first and are listed below with the reason.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AAR-1 | **Content recorded whichever actor the request body named** | Every Content command carried `actorId`, and nothing compared it with the admitted subject, so a member holding `editorial:review` could record an approval or a publication as someone else. A system context could also approve or publish. The actor is now the admitted subject; `person(tctx)` refuses a service principal on every transition; a body naming `actorId` is refused as `invalid_request_body` (P-07, P-21, P-23; the rule ADR-0025 decision 7 set for Newsletter) |
+| AAR-2 | **Normalization was recorded as human authorship** | A normalized article carried human provenance under `svc_content_normalizer`, and whether text was a person's was whatever the caller declared. Content gains `ProvenanceService`; normalization records it by construction of the use case, and a service principal's draft records it from the context (P-23) |
+| AAR-5 | **The pipeline worker approved its own output** | One run resumed its own review rest, approved the article and approved the issue under the context that started it. The drive now stops at `AWAITING_REVIEW`; REVIEW only reads that a person approved the article through Content; ASSEMBLE drafts the issue and leaves its approval to a person (P-21; ADR-0025 decisions 5 and 6) |
+| AAR-7 | **Dedup wrote clusters and their facts in separate writes** | A failure between `SaveAll` and the run's completion left clusters no fact announced and a run stuck in `STARTED`; a retry minted a second primary decision. `SaveCompleted` now commits the clusters, the completion and its events in one validated write, and cluster ids derive from the run (P-15) |
+| AAR-10 | **archcheck missed violations of rules the documents state** | A planted `net/http` import in a domain, an aliased `context` import, a port method without a context, a case or concatenation variant of a tenant sentinel, `.Value` on a context field or `r.Context()`, and shipped code importing `tenanttest` all reported clean. Each now fires, with a positive and a negative test; the real tree stayed clean, so no code needed changing and no waiver was added. The documents now call the analyzer syntax-only and say which listed checks are still Proposed |
+
+### What this does not change, and why
+
+- **AAR-3, a system context built from a bare scope in the worker's
+  article-text port**, and **AAR-4, Dedup reading Content synchronously**:
+  the fix is to replace that port with a Dedup-owned projection over a
+  versioned Content read contract, which amends ADR-0026 decision 6.
+- **AAR-6, five contexts in one deployable and one execution role**: turning
+  `pipeline-worker` into a test harness or into per-context workers driven by
+  `contracts/commands` is a choice between two shapes and needs an ADR.
+- **AAR-8, Newsletter accepting articles Content never approved**: it needs a
+  new seam, a Newsletter projection over `article.review.state.changed.v1`, and
+  the store it keeps.
+- **AAR-9, tenant authority forgeable by construction in the shared kernel**:
+  sealing `Principal` and `AdmissionDecision`, narrowing a system context to one
+  command family and confining `NewSystemTenantContext` revisit ADR-0022.
+- The archcheck rules that police those constructors, and the unimplemented
+  checks for business behaviour in `cmd`, raw keys and bus calls outside
+  adapters, belong with the same decisions.
+
+### Verification performed
+
+`make verify` passes and the manifest was regenerated **last**.
+
 ---
 ## 2026-09-24 — The DynamoDB key design against ADR-0003
 
@@ -2667,3 +2705,147 @@ section 5 item 5).
 
 `gofmt`, `go vet ./...`, `go test -race ./...` and `go run ./tools/archcheck .`
 are clean. `make verify` passes, and the manifest was regenerated **last**.
+
+## 2026-09-24 — DKP-02..09: every context re-keyed to the aggregate partition
+
+The data key design plan's phases 2 and 3 are implemented on the owner's
+choice of option A (the ADR-0003 clause 2 amendment and clause 11 drafted in
+pull request #42). Every context now renders its base keys through
+`internal/platform/keygrammar`; the `key-literal` exemption list names only
+each context's legacy outbox file, which phase 4 removes. All of it is
+Proposed code under ADR-0021, backed by in-memory adapters.
+
+| Slice | Backlog | Context | Result |
+| --- | --- | --- | --- |
+| DKP-02 | DKB-03, DKB-06 | Content | `TENANT#<t>#ARTICLE#<id>` with `META` and `REV#<020d>` children, bodies inline; state index `TENANT#<t>#STATE#<s>#<day>#000` with a fixed-width `KeyTime` sort key and a summary-only projection. Model provenance bounded at 64/128/64 bytes before the size fixture; the largest revision item at a 200,000-byte body is 201,427 attribute bytes |
+| DKP-03 | DKB-04 | Newsletter | `TENANT#<t>#NEWSLETTER#<id>` with `META` and `VER#<020d>` children; bodies `TENANT#<t>#BODY#<hash>`; one version's item list bounded at 64 KiB. At 200 versions × 50 items the largest version item is 4,667 bytes |
+| DKP-04 | DKB-05 | Tenant Management | `TenantPartitionKey` removed; AUTH and ORCH keys have separate types and store paths, and the ORCH path provably holds no AUTH path; account listing reads `PLATFORM#ORCH#TENANTS#000` through the existing bootstrap transition |
+| DKP-05 | DKB-01, DKB-08, DKB-11 | Acquisition | Receipts are `RECEIPT#<020d>` children of their run; platform source definitions moved to their own reference store (`PLATFORM#SOURCE#<id>`, DATA-13) |
+| DKP-06 | DKB-01, DKB-08, DKB-10 | Duplicate resolution | An `ARTICLE#<id>` pointer makes a repeated offer one exact read; candidate order is byte-identical to before |
+| DKP-07 | DKB-01, DKB-08, DKB-13 | Workflow Operations | `TENANT#<t>#IDEMPOTENCY#START_RUN#<key>` with a request fingerprint; a reused key with another body is `409 idempotency_conflict` instead of a 500 |
+| DKP-08 | DKB-01, DKB-08 | Product Catalog | Chunks, products and activations are child items; source-digest uniqueness is its own conditional item |
+| DKP-09 | DKB-08 | Content, Newsletter, Tenant Management | The inventory attribute on every tenant-owned base item; Tenant Management's inventory reader is unreachable from the ORCH path |
+
+Every slice carries Tenant A, Tenant B and platform-scope positive and
+negative fixtures, and its goldens were regenerated and reviewed. The same
+work fixed one of the two paths behind `TestDoTimesOut`, which failed about
+one run in ten: the client's transport timers and its context deadline are the
+same policy timeout, and a timer that fired first dropped the deadline cause.
+The second path was found on 2026-09-25 (entry below).
+
+### Open for the owner (no number was chosen here, P-04)
+
+- Byte bounds are missing for Acquisition `sourceItemId` and `objectClass`,
+  Workflow Operations `Reason` and `EndedBy`, Catalog chunk `Problem` and
+  rejection `Reason`, and Content's enrichment `Proposal` (DKP-10 must bound
+  it). Until they exist those items have no maximum-size fixture.
+- Newsletter `MaxActorBytes` and `MaxModelBytes` (256) were chosen by the
+  slice before its fixture ran; confirm or replace them.
+- No retention is recorded for idempotency claims; the TTL attribute is named
+  and unset. It belongs on the DATA-08 row (ADR-0003 clause 8).
+- Dedup `SaveCompleted` (up to about 500 reservations) and a Catalog chunk (up
+  to 1,000 products) exceed clause 7's 50-action transaction; decide before
+  WP-2.1.
+- Content's command reload and an Acquisition run's reload read their
+  history, against clause 11.1; closing Content's needs a domain change.
+- Tenant Management operator verbs still write AUTH directly where FN-API-09
+  expects an ORCH pending record and FN-WRK-29; whether the registry entry is
+  the bootstrap's one platform item is ADR-0013's call.
+- DKP-01's `key-literal` rule also refuses hand-built segments such as
+  `ARTICLE#`, which is wider than ADR-0003's text; record it there or narrow
+  the rule.
+
+### Verification performed
+
+`make verify` passes on the integrated branch and the manifest was
+regenerated **last**.
+
+## 2026-09-24 — DKP-10..17: outboxes, inboxes and cursors, and DKB-09 closed by evidence
+
+Phases 4 and 5 of the data key design plan. All of it is Proposed code under
+ADR-0021, backed by in-memory adapters.
+
+| Slice | Backlog | Context | Result |
+| --- | --- | --- | --- |
+| DKP-10 | DKB-07, DKB-08 | Content, keygrammar | Outbox rows co-located in the article partition as `OUTBOX#V#<020d>#<03d>`, one per event, written in the aggregate's transaction with the catalogued fact rendered at commit from the admitted fences and the cell; a worker-only pending index `CELL#<cell>#OUTBOX#<day>#<shard>` replaces the adapter-held counter and the `Delivered` filter; the relay pages the index, reloads each row under its own tenant and marks what it delivered. The raw-item normalizer claims each message (`TENANT#<t>#INBOX#CONTENT_NORMALIZER#FACT#<id>`) in the same transaction as its effect. The pending-index time bucket is one UTC day and the enrichment proposal is bounded at 32,768 bytes, both fixed before any fixture ran |
+| DKP-11 | DKB-07 | Workflow Operations | Same shape; a batch with a foreign-scope event now writes no row (the old partial outbox) |
+| DKP-12 | DKB-07 | Product Catalog | Same shape in the import and catalogue partitions |
+| DKP-13 | DKB-07 | Acquisition, keygrammar | Same shape for the tenant outbox, with a deterministic event id that replaces the relay's per-mapping random id; a platform outbox in the definition partition with its own pending index `PLATFORM#OUTBOX#<day>#<shard>` |
+| DKP-14 | DKB-07 | Duplicate resolution | Same shape inside `SaveCompleted`'s one write; the article projector claims each Content fact |
+| DKP-15 | DKB-07 | Newsletter | Same shape; only EVT-NWS-001 pends (ADR-0025 decision 9). Two domain fixes: every fact of one change carries that change's version, and the fallback expected version is one step back |
+| DKP-16 | DKB-09 | Content (evidence only) | Closed by evidence: erasure exists only per tenant (ADR-0013), and `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` shows a raw-item redelivery for an erased tenant is refused at admission for both a member and the relay, while Tenant B with the identical raw item id is unaffected. Article-level erasure is not a capability today |
+| DKP-17 | DKB-12 | Content, Workflow Operations, `internal/platform/cursor` | Listing cursors are sealed at the inbound adapter with HMAC-SHA256 over the scope, the listing and its filter, through a rotatable key ring; forged, cross-tenant and cross-query cursors are `400 invalid_request`. Local runs read `CONTENT_API_CURSOR_KEY`; a deployed runtime refuses to start until a secret-store key ring exists |
+
+After DKP-15 the `key-literal` exemption list is empty: no context spells a key
+by hand.
+
+### Found, not fixed here
+
+- **Tenant id never-reuse is not enforced** (ADR-0013 clause 8).
+  `MemoryStore.PutAccount` replaces an existing account, `TenantErasureRecord`
+  has no store and admission does not read it, so a tombstoned tenant id could
+  be provisioned and activated again. Tenant Management owns the fix.
+- Listing cursors in Acquisition, Catalog, Duplicate resolution, Newsletter and
+  Tenant Management are still raw keys; the sealed cursor is encoded, not
+  encrypted, so its inner key is readable though not forgeable.
+- No domain byte bound exists for Workflow Operations `Reason`/`EndedBy`,
+  Newsletter `Archived.Reason`/`ArchivedBy`/`SentBy`, Catalog problem and
+  reason text and the activating actor, Dedup merge-proposal model and
+  rationale, or Acquisition `sourceItemId`/`objectClass`. The 64 KiB message cap
+  and the 256 KiB item budget refuse oversized rows at commit.
+- `tenantEpoch` on rendered facts is read as the Lifecycle epoch in every
+  context; the event contract owner should confirm it.
+- Claims carry no TTL, because the replay and DLQ window is not recorded.
+
+### Verification performed
+
+`make verify` passes on the integrated branch and the manifest was
+regenerated **last**.
+
+## 2026-09-24 — A tenant id is never reused (ADR-0013 clause 8)
+
+DKP-16 found that nothing enforced ADR-0013 clause 8: `PutAccount` replaced an
+existing account, `TenantErasureRecord` had no store, admission did not read
+it, and `ReserveTenantId` recorded a check nobody performed. A tombstoned
+tenant id could be provisioned and activated again.
+
+| # | Action | Result |
+| --- | --- | --- |
+| NR-1 | **A DATA-16 ledger namespace** | `TENANT#<t>#ERASURE#<TYPE>#<id>` is its own key type from its own builder, is not a `BaseKey` (so no inventory entry can be made for it), and `ERASURE` is a reserved token the generic, ORCH, AUTH and index builders refuse |
+| NR-2 | **Reservation at bootstrap, tombstone at the end** | The existing `TENANT_BOOTSTRAP_TRANSITION` now writes the never-reuse reservation with the account and the registry entry, create-only; an id with a reservation, a tombstone or an account is refused as `tenantmanagement_tenant_id_not_reusable` and nothing is written. The terminal use case writes the tombstoned account and the `TenantErasureRecord` together, once. The ledger has `create` and `get` and nothing else |
+| NR-3 | **Admission reads the ledger** | An account under a tombstoned or never-reserved id is refused even when an account record is present |
+| NR-4 | **The ledger is outside the inventory** | Erasure, export and restore workers enumerate the clause 9 inventory, and clause 8 excludes the ledger from every deletion role; recorded as a dated, Proposed exception to ADR-0003 clause 11.7 |
+
+A simulated erasure worker that deletes everything in Tenant A's inventory
+removes the account and leaves the reservation and tombstone, and re-provisioning
+stays refused. `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` now
+also asserts that. Disabling the bootstrap's three reuse checks fails four
+ledger tests and the DKP-16 pipeline test. This is the in-memory harness only;
+the real-credential negatives of ADR-0013 stay with WP-2.5A.
+
+### Verification performed
+
+`make verify` passes and the manifest was regenerated **last**.
+
+## 2026-09-25 — The stack split per bounded context, and the second `TestDoTimesOut` path
+
+The combined change was split, at the owner's request, into one pull request
+per bounded context over a platform base, stacked in merge order: platform
+(key grammar, cursors, analyzer rules, the data key documents), Content,
+Tenant Management, Newsletter, Acquisition, Duplicate resolution, Workflow
+Operations with `cmd/pipeline-worker`, Product Catalog, and this log. Each
+commit kept its content. Two things changed in the split. The platform key
+grammar part of DKP-13 moved to the platform base. `cmd/pipeline-worker`'s
+unused event-id and fence helpers now go with the Acquisition relay, the
+change that leaves them unused. The code at the top of the stack matches the
+combined branch except for the fix below.
+
+| # | Finding | Action |
+| --- | --- | --- |
+| SP-1 | `make verify` on the Catalog branch failed in `make cover`, which named `TestDoTimesOut`: `deadline cause not preserved: httpclient: transport: timeout`. This is the intermittent coverage-step failure left unexplained on 2026-09-24. net/http's response-header timeout matches `context.DeadlineExceeded` through its `Is` method, so `classifyTransportError` took the context branch and recorded `ctx.Err()`, which is still nil when the transport's timer fires a moment before the context does. The earlier regression test used a test double without that `Is` method, so it exercised the other branch | `timeoutCause` returns the context's error once it has one, otherwise the context error the transport's error matches. The test double now has net/http's `Is` method, so the regression test fails deterministically without the fix. A cancellation reported before the context's keeps `context.Canceled` as its cause. Not a re-run: the defect was in the classifier |
+
+### Verification performed
+
+The regression tests fail on the old classifier and pass on the new one.
+`TestDoTimesOut` passed 300 consecutive runs. `make verify` passes on every
+branch of the stack, and each branch's manifest was regenerated **last**.
