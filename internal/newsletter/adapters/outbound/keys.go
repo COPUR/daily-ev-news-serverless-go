@@ -21,7 +21,6 @@ import (
 //	document  PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = META
 //	version   PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = VER#<020d number>
 //	listing   GSI1PK = TENANT#<tenantId>#NEWSLETTERS#<bucket>  GSI1SK = NEWSLETTER#<newsletterId>
-//	body      PK = TENANT#<tenantId>#BODY#<sha256:...>         SK = META
 //	inventory INVPK = TENANT#<tenantId>#INVENTORY#<bucket>     INVSK = <TYPE>#<id>#<PK>#<SK>
 //	outbox    PK = TENANT#<tenantId>#NEWSLETTER#<newsletterId>  SK = OUTBOX#V#<020d version>#<03d ordinal>
 //	pending   OPSPK = CELL#<cellId>#OUTBOX#<YYYY-MM-DD>#<shard>  (see outbox.go)
@@ -39,22 +38,16 @@ import (
 // the fixed bucket segment from the first schema version, with one bucket
 // (clause 11.6), and it projects the summary attributes only (clause 11.3).
 //
-// Every base item above, META, each VER child, each outbox row and each body,
-// carries the ADR-0003 clause 9 inventory attribute from its first write
+// Every base item above, META, each VER child and each outbox row, carries the ADR-0003 clause 9 inventory attribute from its first write
 // (clause 11.7; data key design slices DKP-09 and DKP-15), so restore, export
 // and offboarding enumerate a tenant's newsletters without knowing this
 // layout. The listing and pending outbox index entries are projections, not
 // items, and carry none.
 //
-// A body is addressed by the hash of its own bytes, which makes storing it
-// idempotent: two versions with identical content, in one document or in two
-// of the same tenant's documents, are one stored body, and a body can never be
-// silently replaced under a hash that no longer describes it. It is addressed
-// per tenant, never across tenants (ADR-0025), and its partition is that one
-// body rather than the tenant's collection of bodies, which clause 2 refuses.
+// Rendered bodies are not table items: a body may be the whole item budget,
+// so it is a content-addressed object (bodies.go).
 const (
 	newsletterType keygrammar.AggregateType = "NEWSLETTER"
-	bodyType       keygrammar.AggregateType = "BODY"
 	versionLabel   keygrammar.Label         = "VER"
 	listQuery      keygrammar.Query         = "NEWSLETTERS"
 	listLabel      keygrammar.Label         = "NEWSLETTER"
@@ -141,15 +134,6 @@ func listKeys(scope sk.DataScope, id domain.NewsletterId) (keygrammar.IndexKey, 
 	}
 	return pk, sortKey, nil
 }
-
-// BodyPartitionKey is the partition of one tenant's body with this hash. It
-// refuses the platform scope and an unset scope.
-func BodyPartitionKey(scope sk.DataScope, hash sk.ContentHash) (keygrammar.PartitionKey, error) {
-	return keygrammar.TenantPartition(scope, bodyType, hash)
-}
-
-// BodySortKey is the sort key of a body's one item.
-func BodySortKey() keygrammar.SortKey { return keygrammar.Meta() }
 
 // inventoryKeys renders the clause 9 inventory pair one base item carries:
 // INVPK = TENANT#<t>#INVENTORY#<bucket>, INVSK = <TYPE>#<id>#<PK>#<SK>. The

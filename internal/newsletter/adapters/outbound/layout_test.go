@@ -131,11 +131,11 @@ func TestGoldenNewsletterRecords(t *testing.T) {
 		assertGolden(t, "document_version_"+strconv.FormatUint(v.Number(), 10)+".golden.json", record)
 	}
 	body := []byte("the corridor opens in March")
-	record, err := toBodyRecord(p.A.Scope, sk.ContentHashOf(body), body)
+	key, err := BodyObjectKey(p.A.Scope, sk.ContentHashOf(body))
 	if err != nil {
-		t.Fatalf("toBodyRecord: %v", err)
+		t.Fatalf("BodyObjectKey: %v", err)
 	}
-	assertGolden(t, "body.golden.json", record)
+	assertGolden(t, "body_object_key.golden.json", key)
 }
 
 func assertGolden(t *testing.T, name string, value any) {
@@ -374,8 +374,8 @@ func TestTheListingReadsNoVersionItem(t *testing.T) {
 		t.Fatalf("the listing is %+v", page)
 	}
 	reads := readsOf(store)
-	if reads[kindVersion] != 0 || reads[kindBody] != 0 {
-		t.Errorf("the listing read %d version and %d body items", reads[kindVersion], reads[kindBody])
+	if reads[kindVersion] != 0 {
+		t.Errorf("the listing read %d version items", reads[kindVersion])
 	}
 	if reads[kindDocument] != 3 {
 		t.Errorf("the listing read %d document items, want 3", reads[kindDocument])
