@@ -10,8 +10,9 @@ import (
 // and what it says to other contexts.
 //
 // The context produces eight domain events. The integration catalogue gives it
-// one fact: a pass finished. Everything else stays local, and that is a
-// deliberate reading of the catalogue rather than an omission.
+// one fact: a pass finished, as COMPLETED or FAILED (EVT-DED-001). Both terminal
+// events map to it; everything else stays local, and that is a deliberate
+// reading of the catalogue rather than an omission.
 //
 // In particular a model's proposal is not published. A suggestion that crossed
 // a context boundary would be acted on somewhere, and the whole point of this
@@ -59,8 +60,30 @@ func ToIntegrationEvent(scope sk.DataScope, origin Origin, eventId string, e dom
 		return Publication{}, false, &KeyError{detail: "an integration fact names the cell that produced it"}
 	}
 
-	completed, ok := e.(domain.RunCompleted)
-	if !ok {
+	var payload events.DedupRunCompletedV1
+	switch fact := e.(type) {
+	case domain.RunCompleted:
+		payload = events.DedupRunCompletedV1{
+			RunId:          fact.AggregateId(),
+			ThresholdBits:  fact.ThresholdBits,
+			CandidateCount: fact.CandidateCount,
+			ClusterCount:   fact.ClusterCount,
+			DuplicateCount: fact.DuplicateCount,
+			Outcome:        domain.StateCompleted.String(),
+		}
+	case domain.RunFailed:
+		// A failed pass decided nothing, so its cluster and duplicate counts
+		// are zero. The reason is one of the fixed strings the application
+		// records (never input or article text), which is why it may travel
+		// under the "internal" classification.
+		payload = events.DedupRunCompletedV1{
+			RunId:          fact.AggregateId(),
+			ThresholdBits:  fact.ThresholdBits,
+			CandidateCount: fact.CandidateCount,
+			Outcome:        domain.StateFailed.String(),
+			TerminalReason: fact.Reason,
+		}
+	default:
 		return Publication{}, false, nil
 	}
 	return Publication{
@@ -74,22 +97,16 @@ func ToIntegrationEvent(scope sk.DataScope, origin Origin, eventId string, e dom
 			Authority:        events.Authority{Context: "dedup", Epoch: origin.AuthorityEpoch},
 			Routing:          events.Routing{ProducerCellId: origin.Placement},
 			AggregateType:    domain.AggregateRun,
-			AggregateId:      completed.AggregateId(),
-			AggregateVersion: completed.AggregateVersion(),
-			OccurredAt:       completed.OccurredAt().UTC(),
+			AggregateId:      e.AggregateId(),
+			AggregateVersion: e.AggregateVersion(),
+			OccurredAt:       e.OccurredAt().UTC(),
 			Producer:         "dedup",
-			// A pass has one completion, so the run id alone identifies the
-			// fact: a redelivered completion is the same fact, not a second one.
-			IdempotencyKey:     completed.AggregateId(),
+			// A pass ends once, as completed or as failed and never both (the
+			// run's transition table), so the run id alone identifies the fact:
+			// a redelivered ending is the same fact, not a second one.
+			IdempotencyKey:     e.AggregateId(),
 			DataClassification: "internal",
 		},
-		Payload: events.DedupRunCompletedV1{
-			RunId:          completed.AggregateId(),
-			ThresholdBits:  completed.ThresholdBits,
-			CandidateCount: completed.CandidateCount,
-			ClusterCount:   completed.ClusterCount,
-			DuplicateCount: completed.DuplicateCount,
-			Outcome:        domain.StateCompleted.String(),
-		},
+		Payload: payload,
 	}, true, nil
 }
