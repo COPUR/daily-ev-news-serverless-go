@@ -230,6 +230,14 @@ This record re-decides nothing else.
        both are schema-versioned constants (`keygrammar.TimeBucketSchemeV1`,
        `keygrammar.BucketSchemeV1`), so a different width or count is a new
        scheme plus an amendment here, never a key-shape change.
+       *Amended 2026-09-24 (proposed; data key design slice DKP-13):* a
+       platform-scope outbox row is co-located in its platform aggregate
+       partition under the same `SK=OUTBOX#V#...` form, carries no inventory
+       attribute, and while pending carries the sparse platform index
+       `PLATFORM#OUTBOX#<timeBucket>#<fixedShard>` with sort key
+       `<next attempt key time>#<eventId>` under the same two schemes
+       (`keygrammar.PlatformOutboxPartition`), never the tenant-only `CELL#`
+       index.
     6. *A fixed bucket starts at one.* Every fixed bucket or shard segment Pool
        section 6 names — the state list's `#<bucket>`, `INVENTORY#<fixedBucket>`,
        `MEMBERSHIP#<fixedBucket>`, a cell index's `<fixedShard>` — is present in

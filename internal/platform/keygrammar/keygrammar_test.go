@@ -130,6 +130,14 @@ func TestEveryFormRendersItsNamedShape(t *testing.T) {
 			k, err := kg.CellOutboxSortKey(day, p.A.Scope, id)
 			return k.String(), err
 		}, "2026-09-24T23:30:00.000000000Z#" + a + "#" + tenanttest.SharedAggregateId},
+		{"platform pending outbox partition", func() (string, error) {
+			k, err := kg.PlatformOutboxPartition(p.Platform.Scope, dayBucket(t, day), bucket0(t))
+			return k.String(), err
+		}, "PLATFORM#OUTBOX#2026-09-24#000"},
+		{"platform pending outbox sort key", func() (string, error) {
+			k, err := kg.PlatformOutboxSortKey(day, p.Platform.Scope, id)
+			return k.String(), err
+		}, "2026-09-24T23:30:00.000000000Z#" + tenanttest.SharedAggregateId},
 		{"time bucket", func() (string, error) { return dayBucket(t, day).String(), nil }, "2026-09-24"},
 	}
 	for _, c := range cases {
@@ -325,8 +333,10 @@ func TestTenantIsolationIndexPartitionsLeadWithTheirScope(t *testing.T) {
 	wantCode(t, err, kg.ErrScopeMissing)
 	_, err = kg.InventoryPartition(p.Platform.Scope, bucket0(t))
 	wantCode(t, err, kg.ErrScopeWrong)
-	for _, reserved := range []kg.Query{"INVENTORY", "ORCH", "AUTH", "INBOX", "IDEMPOTENCY"} {
+	for _, reserved := range []kg.Query{"INVENTORY", "ORCH", "AUTH", "INBOX", "IDEMPOTENCY", "OUTBOX"} {
 		_, err = kg.TenantIndexPartition(p.A.Scope, reserved, bucket0(t))
+		wantCode(t, err, kg.ErrTokenReserved)
+		_, err = kg.PlatformIndexPartition(p.Platform.Scope, reserved, bucket0(t), kg.OnDay(p.Now))
 		wantCode(t, err, kg.ErrTokenReserved)
 	}
 }

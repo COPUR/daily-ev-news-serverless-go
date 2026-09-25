@@ -204,11 +204,58 @@ func FuzzKeyTimeSortsAsTime(f *testing.F) {
 	})
 }
 
+// checkPlatformPendingOutbox is the platform half of the pending outbox fuzz
+// (DKP-13): only the platform scope renders PLATFORM#OUTBOX#<day>#<shard> and
+// <key time>#<eventId>, an accepted sort key reads back exactly what built it,
+// and it never parses as a tenant entry. A tenant or unset scope renders
+// nothing.
+func checkPlatformPendingOutbox(t *testing.T, scope sk.DataScope, who string, at time.Time, id string) {
+	t.Helper()
+	bucket, err := kg.TimeBucketSchemeV1.BucketOf(at)
+	if err != nil {
+		return
+	}
+	shard, _ := kg.BucketSchemeV1.Bucket(0)
+	pk, pkErr := kg.PlatformOutboxPartition(scope, bucket, shard)
+	sortKey, skErr := kg.PlatformOutboxSortKey(at, scope, stringer(id))
+	if who != "platform" {
+		if pkErr == nil || skErr == nil || pk.String() != "" || sortKey.String() != "" {
+			t.Fatalf("a %s scope rendered a platform pending entry %q | %q", who, pk, sortKey)
+		}
+		return
+	}
+	if pkErr != nil {
+		t.Fatalf("the platform scope was refused a pending partition: %v", pkErr)
+	}
+	if want := "PLATFORM#OUTBOX#" + bucket.String() + "#000"; pk.String() != want {
+		t.Fatalf("platform pending partition %q, want %q", pk, want)
+	}
+	if skErr != nil {
+		if sortKey.String() != "" {
+			t.Fatalf("a refused input still rendered %q", sortKey)
+		}
+		return
+	}
+	entry, err := kg.ParsePlatformOutboxSortKey(sortKey.String())
+	if err != nil {
+		t.Fatalf("an accepted platform sort key does not read back: %q: %v", sortKey, err)
+	}
+	if !entry.NextAttempt.Equal(at) || entry.EventId.String() != id || strings.Count(sortKey.String(), "#") != 1 {
+		t.Fatalf("%q read back as (%v, %q)", sortKey, entry.NextAttempt, entry.EventId)
+	}
+	if _, err := kg.ParseCellOutboxSortKey(sortKey.String()); err == nil {
+		t.Fatalf("a platform pending entry %q parsed as a tenant one", sortKey)
+	}
+}
+
 // FuzzPendingOutboxKeysAreInjectiveAndRoundTrip ranges over the pending outbox
 // index (ADR-0003 clause 11.5): two different (cell, day) pairs never share a
 // partition, two different (next attempt, tenant, event) triples never share a
 // sort key, and every accepted sort key reads back exactly what built it, so
 // the tenant a worker reloads under is the tenant the entry was written for.
+// Every generated scope also goes through checkPlatformPendingOutbox, so the
+// platform form of DKP-13 is refused to every tenant and round-trips for the
+// platform.
 func FuzzPendingOutboxKeysAreInjectiveAndRoundTrip(f *testing.F) {
 	shared := tenanttest.SharedAggregateId
 	base := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
@@ -233,6 +280,7 @@ func FuzzPendingOutboxKeysAreInjectiveAndRoundTrip(f *testing.F) {
 			scope, who := fuzzScope(t, sel, e)
 			at := fuzzInstant(s, n, 0)
 			out := rendered{who: who, at: at}
+			checkPlatformPendingOutbox(t, scope, who, at, id)
 			cell, err := kg.ParseCellId(c)
 			if err != nil {
 				return out
@@ -266,6 +314,9 @@ func FuzzPendingOutboxKeysAreInjectiveAndRoundTrip(f *testing.F) {
 			}
 			if entry.Tenant.String() != who || !entry.NextAttempt.Equal(at) || entry.EventId.String() != id {
 				t.Fatalf("%q read back as (%v, %s, %q)", sortKey, entry.NextAttempt, entry.Tenant, entry.EventId)
+			}
+			if _, err := kg.ParsePlatformOutboxSortKey(sortKey.String()); err == nil {
+				t.Fatalf("a tenant pending entry %q parsed as a platform one", sortKey)
 			}
 			if got := strings.Count(pk.String(), "#"); got != 4 {
 				t.Fatalf("partition %q has %d separators, want 4", pk, got)
