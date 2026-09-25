@@ -108,7 +108,8 @@ context slice, because every later slice imports both (see
 item budget a property of the store rather than of each context's fixture:
 before it, no in-memory store measured item size, which is why DKB-03 and
 DKB-04 were invisible. From phase 2 on, each slice also moves its context's
-in-memory store onto `memtable` and deletes the context's own table code. That
+in-memory store onto `memtable` and deletes the context's own table code; the
+one exception is Tenant Management, whose move is its own slice, DKP-20. That
 also leaves WP-2.1 one seam to replace with the DynamoDB adapter instead of
 seven.
 
@@ -118,7 +119,7 @@ seven.
 | --- | --- | --- | --- | --- | --- |
 | DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies stay inline in their `REV#` item (ADR-0003 clause 11.2); the model provenance provider, model and mode gain byte bounds in the domain so the maximum-size fixture can pass. The state index projects summary attributes only and uses `KeyTime`; its day bucket moved to DKP-19. `toSummary` reads the index projection, never a revision. The repository moves onto `memtable`. Content stays in `keyGrammar.pendingContexts` until DKP-10, because its outbox partition is still hand-built. Draft, stacked on #43 and #44: [COPUR/daily-ev-news-serverless-go#45](https://github.com/COPUR/daily-ev-news-serverless-go/pull/45) | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
 | DKP-03 | DKB-04 | Newsletter | Versions become child items `SK=VER#<020d>` under the document's aggregate partition, and listing becomes a named tenant-leading index (`TENANT#<t>#LIST#NEWSLETTER`). Bodies leave the table: `MaxBodyBytes` is 256 KiB, the whole item budget before any key, so they are content-addressed objects keyed by scope and hash, the S3-shaped store ADR-0005 governs. Draft, stacked on #43 and #44: [COPUR/daily-ev-news-serverless-go#56](https://github.com/COPUR/daily-ev-news-serverless-go/pull/56) | Tenant A document at 200 versions × 50 items: each item under 256 KiB; Tenant B and platform-scope negatives | New goldens; `make verify` |
-| DKP-04 | DKB-05 | Tenant Management | Separate typed builders for `TENANT#<id>#ORCH#…` and `TENANT#<id>#AUTH#…`; a platform account registry under `PLATFORM#ORCH#TENANTS#<fixedBucket>` for `List`; `TenantPartitionKey` removed | An ORCH-namespace writer cannot address any AUTH key, for Tenant A or B; account listing returns Tenant A and B through the registry without walking tenants; a platform-scope registry read refuses a tenant scope | `make verify`; the key prefixes a future `LeadingKeys` policy will match are pinned in a golden |
+| DKP-04 | DKB-05 | Tenant Management | Every current-authority record (account, membership, placement, entitlements, context authority binding, allowlist entry) files under `TENANT#<t>#AUTH#<TYPE>#<id>`, one typed builder per record; free-text subjects and allowlist values are carried as SHA-256 digests so no value can spell a namespace segment. Account `List` reads a platform registry under `PLATFORM#ORCH#TENANTS#<fixedBucket>` and loads each account by exact key; memberships list from `TENANT#<t>#LIST#MEMBERSHIP`. `TenantPartitionKey` removed; Tenant Management leaves `keyGrammar.pendingContexts`. Split on 2026-09-25: the move onto `memtable` needs Rehydrate constructors for five authority aggregates that carry fencing epochs, so it is DKP-20. Draft, stacked on #43: [COPUR/daily-ev-news-serverless-go#59](https://github.com/COPUR/daily-ev-news-serverless-go/pull/59) | An ORCH-namespace writer cannot address any AUTH key, for Tenant A or B: no AUTH key matches `TENANT#*#ORCH#*` or `PLATFORM#ORCH#*` under IAM `StringLike`, adversarial subjects included, plus a fuzz target; account listing returns Tenant A and B through the registry without walking tenants; a platform-scope registry read refuses a tenant scope | `make verify`; the key prefixes a future `LeadingKeys` policy will match are pinned in a golden |
 
 ### Phase 3: re-key the remaining contexts (option A)
 
@@ -170,6 +171,7 @@ Content goes first as the reference; the other contexts follow its shape.
 | DKP-16 | DKB-09 | Content | Before recreating an article from a raw item, consult the erasure ledger port (DATA-16) and refuse an erased identifier | Tenant A: erase, then replay the same raw item, is refused; Tenant B's identical raw item id is unaffected |
 | DKP-17 | DKB-12 | Content, then Workflow Operations (one slice each) | Cursors are signed and encoded at the inbound adapter; the outbound adapter never returns a raw key | Forged cursor refused; Tenant A's cursor presented under Tenant B's scope refused |
 | DKP-19 | Day-bucket half of DKB-06 | Content | The state index partition gains Pool section 6's `#<day>#<bucket>` (`FixedBucket` at one). That turns "list a state" into a time-windowed query, so `ListByState` gains a named window (for example, the most recent N days walked newest first) and the `/v1` listing contract says so. The window's default and maximum are recorded before the listing fixture that uses them (P-04). Split out of DKP-02 on 2026-09-24 because it changes a port and an API, not only a key | A listing spanning a day boundary returns every row once, in time order; a window beyond the maximum is refused; Tenant A's window never reads Tenant B's day partitions |
+| DKP-20 | DKB-04 enforcement for DATA-11 (SR-1) | Tenant Management | Move the in-memory store onto `memtable`. The domain gains Rehydrate constructors for `TenantAccount`, `TenantMembership`, `TenantPlacement`, `EntitlementProfile` and `TenantAuthorityBinding` that re-check every invariant the transitions keep (state, epochs, receipt sequence, residency, transfer phase), and the adapter gains records, mappers and goldens. The registry entry and the account stay separate single-scope transactions (clause 7). Split out of DKP-04 on 2026-09-25 so the authority-domain change is reviewed on its own | Every record at its maximum size stays under 256 KiB; corrupt storage (foreign scope, epoch below the receipt sequence, unknown state, a transfer phase without a successor) is refused on read; Tenant A / Tenant B / Platform fixtures from DKP-04 pass unchanged |
 
 ## 5. Definition of done for every slice
 
@@ -209,6 +211,7 @@ flowchart LR
   DKP02 --> DKP16[DKP-16 erasure replay]
   DKP02 --> DKP17[DKP-17 cursors]
   DKP02 --> DKP19[DKP-19 state list by day]
+  DKP04 --> DKP20[DKP-20 Tenant Management onto memtable]
 ```
 
 - **Serialization points:** DKP-00, DKP-01 and DKP-18, then the manifest in
