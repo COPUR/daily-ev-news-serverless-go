@@ -489,9 +489,11 @@ func (m membershipAdministration) Load(ctx context.Context, scope sk.DataScope, 
 	return memberships{m.MemoryStore}.Load(ctx, scope, subject)
 }
 
-// List reads one page of a tenant's memberships in subject order from the
-// tenant's MEMBERSHIP index, every bucket of its scheme, merged. The cursor
-// a caller sees is a subject, never the store's key.
+// List reads one page of a tenant's memberships from the tenant's MEMBERSHIP
+// index, every bucket of its scheme, merged. The index is ordered by subject
+// digest, so a page is in that order, not the subjects'. The cursor a caller
+// sees is a subject, never the store's key; it is digested the way the index
+// sort key was, so the next page starts after it.
 func (m membershipAdministration) List(_ context.Context, scope sk.DataScope, page application.PageRequest) (application.MembershipPage, error) {
 	if _, err := requireTenant(scope); err != nil {
 		return application.MembershipPage{}, err
@@ -500,7 +502,7 @@ func (m membershipAdministration) List(_ context.Context, scope sk.DataScope, pa
 	if err != nil {
 		return application.MembershipPage{}, err
 	}
-	after, err := cursorSortKey(subjectLabel, page.Cursor)
+	after, err := membershipCursorSortKey(scope, page.Cursor)
 	if err != nil {
 		return application.MembershipPage{}, err
 	}
