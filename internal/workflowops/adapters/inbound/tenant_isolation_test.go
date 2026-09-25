@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -150,6 +151,64 @@ func TestTenantIsolationIdenticalRunIdsAndKeysUnderAAndBDoNotCollide(t *testing.
 	r.principals.set(r.pair.A.Principal, nil)
 	if again := r.startRun(tenanttest.TenantARaw, body); !again.Reused || again.State != "RUNNING" {
 		t.Errorf("A's retry of its own key answered %+v", again)
+	}
+}
+
+// An idempotency conflict is judged inside the admitted tenant only. Tenant B
+// sending tenant A's key with another run id starts B's own run; each tenant
+// naming the other's run id under the shared key is refused 409 against its own
+// run, and the refusal names neither; a path naming the other tenant and a
+// decision naming no tenant are refused before any key is read.
+func TestTenantIsolationAnIdempotencyConflictIsJudgedWithinTheAdmittedTenant(t *testing.T) {
+	r := newRig(t)
+	a, b := tenanttest.TenantARaw, tenanttest.TenantBRaw
+	key := tenanttest.SharedIdempotencyKey
+	withRun := func(run string) map[string]any { return map[string]any{"idempotencyKey": key, "runId": run} }
+
+	mine := r.startRun(a, withRun(namedRun))
+
+	// Positive, tenant B: the same key with another run id is B's own new run.
+	r.principals.set(r.pair.B.Principal, nil)
+	if theirs := r.startRun(b, withRun(unknownRun)); theirs.RunId != unknownRun || theirs.Reused {
+		t.Fatalf("tenant B's start under tenant A's key answered %+v", theirs)
+	}
+
+	// Negative, each tenant: the other tenant's run id under the shared key.
+	for _, tc := range []struct {
+		who    tenanttest.Fixture
+		tenant string
+		asks   string
+	}{{r.pair.A, a, unknownRun}, {r.pair.B, b, namedRun}} {
+		r.principals.set(tc.who.Principal, nil)
+		resp, raw := r.do(http.MethodPost, runsPath(tc.tenant), withRun(tc.asks))
+		expectRefusal(t, resp, raw, http.StatusConflict, "idempotency_conflict")
+		for _, leak := range []string{namedRun, unknownRun, key, a, b} {
+			if strings.Contains(string(raw), leak) {
+				t.Errorf("%s's refusal names %q: %s", tc.who.Name, leak, raw)
+			}
+		}
+	}
+
+	// Negative, assertion: tenant B's principal naming tenant A in the path.
+	r.principals.set(r.pair.B.Principal, nil)
+	resp, raw := r.do(http.MethodPost, runsPath(a), withRun(unknownRun))
+	expectRefusal(t, resp, raw, http.StatusForbidden, "not_admitted")
+
+	// Negative, platform: an admission decision naming no tenant.
+	r.principals.set(r.pair.A.Principal, nil)
+	unscoped := r.pair.A.Admission
+	unscoped.Tenant = sk.TenantId{}
+	r.admission.set(map[string]sk.AdmissionDecision{r.pair.A.Principal.Subject: unscoped}, nil)
+	resp, raw = r.do(http.MethodPost, runsPath(a), withRun(unknownRun))
+	expectRefusal(t, resp, raw, http.StatusForbidden, "not_admitted")
+
+	// Each tenant still holds exactly its one run, and A's did not move.
+	if r.store.runsIn(r.pair.A.Scope) != 1 || r.store.runsIn(r.pair.B.Scope) != 1 {
+		t.Errorf("runs: A %d, B %d; want 1 each", r.store.runsIn(r.pair.A.Scope), r.store.runsIn(r.pair.B.Scope))
+	}
+	r.admission.set(map[string]sk.AdmissionDecision{r.pair.A.Principal.Subject: r.pair.A.Admission}, nil)
+	if got := r.getRun(a, namedRun); got != mine {
+		t.Errorf("tenant A's run is now %+v, want %+v", got, mine)
 	}
 }
 

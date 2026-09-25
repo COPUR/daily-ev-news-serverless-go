@@ -10,12 +10,9 @@ import (
 // RequestFingerprint is what a start request asked for, apart from the key
 // that names it.
 //
-// An idempotency key says "these requests are one intent"; the fingerprint is
-// how that claim is checked rather than trusted. A retry carries the same key
-// and the same fingerprint and is given the run the first request started. A
-// request that reuses a key with a different fingerprint is a different intent
-// under a borrowed name, and returning the earlier run to it would tell the
-// caller its request was honoured when it was not (DKB-13).
+// It is stored with the idempotency claim as the record of what the first
+// request under a key asked for (DKB-13). It does not decide a replay: a
+// replay is judged by the run id it names (application's replayOf, #58).
 //
 // It is a SHA-256 over a canonical, length-prefixed rendering of the fields
 // that define the intent, rendered "sha256:<64 lower-case hex>". The rendering
@@ -80,16 +77,3 @@ func ParseRequestFingerprint(raw string) (RequestFingerprint, error) {
 
 func (f RequestFingerprint) String() string { return f.value }
 func (f RequestFingerprint) IsZero() bool   { return f.value == "" }
-
-// Replays decides whether a request carrying this fingerprint is a replay of
-// the request that first used its key, whose fingerprint is first.
-//
-// It fails closed: a missing fingerprint on either side is not a match,
-// because a claim that cannot be checked is not evidence of the same intent.
-func (f RequestFingerprint) Replays(first RequestFingerprint) error {
-	if f.IsZero() || first.IsZero() || f.value != first.value {
-		return newError(CodeIdempotencyMismatch,
-			"the idempotency key already names a run started by a different request; one key is one intent")
-	}
-	return nil
-}
