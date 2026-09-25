@@ -4,7 +4,14 @@ Status: Proposed delivery plan for the [data key design backlog](DATA_KEY_DESIGN
 it schedules no date, allocates no requirement, BOM, DIA or ADR identifier,
 authorizes no resource and moves no gate
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-09-25
+
+Implementation status (2026-09-25): slices DKP-01..DKP-17 are implemented,
+Proposed, in the stacked pull requests #60..#68 (section 9). A parallel stack
+for DKP-01..DKP-04 (#43, #45, #56 and #59) was closed as superseded on the
+owner's decision; its content-addressed Newsletter body store (#56) and its
+digest keys for Tenant Management (#59) were ported into the stack first.
+DKP-18 (#44) and DKP-20 are follow-ups, and DKP-19 was folded into DKP-02.
 
 ## 1. What this plan covers and what it does not
 
@@ -99,27 +106,29 @@ and can run in parallel, including by separate agents or sessions.
 
 | Slice | Items | Context | Change | Exit evidence |
 | --- | --- | --- | --- | --- |
-| DKP-01 | DKB-02, format half of DKB-06 | Platform (`internal/platform/keygrammar`, new) | Typed builders for `TENANT#<t>#<TYPE>#<id>`, `PLATFORM#<TYPE>#<id>` and child keys, taking `DataScope` and typed identifiers and never strings; one fixed-width UTC `KeyTime` formatter; one inventory-bucket function. It lives under `internal/platform`, which outbound adapters may import (`tools/config/architecture-boundaries.json`); `sharedkernel` is not used, because the domain imports it and must not know keys. A new `tools/archcheck` `key-grammar` rule refuses the string literals `TENANT#` and `PLATFORM#` outside `internal/platform/keygrammar` and `internal/sharedkernel`, and `DataScope.String()` in any outbound adapter, which is how every drifted context built its keys. In review as [COPUR/daily-ev-news-serverless-go#43](https://github.com/COPUR/daily-ev-news-serverless-go/pull/43) | A seeded violation fails `make archcheck`. A fuzz target proves that no two distinct (scope, type, id) inputs render the same key and that `KeyTime` sorts as time. Existing builders are not migrated here. The seven contexts that still build keys by hand are listed once in `keyGrammar.pendingContexts`, and a listed context that no longer draws a finding is itself a finding (`key-grammar-stale`), so the list only shrinks |
-| DKP-18 | DKB-03 and DKB-04 enforcement, DKB-07 conditions | Platform (`internal/platform/memtable`, new) | One in-memory single-table model with DynamoDB's semantics, replacing the `rows` map, `rowKey` and conditional-write code each context's in-memory store carries today (five copies, found by the 2026-09-24 structure review). Items are keyed by partition and sort key. Writes support `attribute_not_exists` and an expected-version condition. A transaction is refused if it spans two scopes, exceeds 50 actions or 2 MiB, or contains an item over NFR-CAP-001's 256 KiB, estimated from the record's JSON by DynamoDB's documented attribute-size rules and re-proved against the service in WP-2.1. Queries take partition-key equality plus a `begins_with` or range sort-key condition, in order, with a bounded page. An index is declared with its key attributes and an `INCLUDE` projection. The package holds no domain knowledge: records, mappers and key choices stay in each context. In review as [COPUR/daily-ev-news-serverless-go#44](https://github.com/COPUR/daily-ev-news-serverless-go/pull/44) | Tenant A / Tenant B / Platform fixtures for every condition. An oversized item, a two-scope transaction and a 51-action transaction are each refused. An index returns only its projected attributes. Coverage at or above the `internal/platform` floor |
+| DKP-01 | DKB-02, format half of DKB-06 | Platform (`internal/platform/keygrammar`, new) | Typed builders for `TENANT#<t>#<TYPE>#<id>`, `PLATFORM#<TYPE>#<id>` and child keys, taking `DataScope` and typed identifiers and never strings; one fixed-width UTC `KeyTime` formatter; one inventory-bucket function. It lives under `internal/platform`, which outbound adapters may import (`tools/config/architecture-boundaries.json`); `sharedkernel` is not used, because the domain imports it and must not know keys. A new `tools/archcheck` `key-literal` rule refuses string literals spelling `TENANT#`, `PLATFORM#` or an upper-case key segment outside `internal/platform/keygrammar`, `internal/sharedkernel` and test files, which is how every drifted context built its keys. In review as [COPUR/daily-ev-news-serverless-go#60](https://github.com/COPUR/daily-ev-news-serverless-go/pull/60); the parallel slice #43 was closed as superseded | A seeded violation fails `make archcheck`. A fuzz target proves that no two distinct (scope, type, id) inputs render the same key and that `KeyTime` sorts as time. Existing builders are not migrated here. The contexts that still build keys by hand are listed once in `keyLiterals.pendingMigration`, one entry per context, and an entry that no longer covers a literal is itself a finding (`key-literal-exemption-stale`), so the list only shrinks; it is empty at the top of the stack |
+| DKP-18 | DKB-03 and DKB-04 enforcement, DKB-07 conditions | Platform (`internal/platform/memtable`, new) | One in-memory single-table model with DynamoDB's semantics, replacing the `rows` map, `rowKey` and conditional-write code each context's in-memory store carries today (five copies, found by the 2026-09-24 structure review). Items are keyed by partition and sort key. Writes support `attribute_not_exists` and an expected-version condition. A transaction is refused if it spans two scopes, exceeds 50 actions or 2 MiB, or contains an item over NFR-CAP-001's 256 KiB, estimated from the record's JSON by DynamoDB's documented attribute-size rules and re-proved against the service in WP-2.1. Queries take partition-key equality plus a `begins_with` or range sort-key condition, in order, with a bounded page. An index is declared with its key attributes and an `INCLUDE` projection. The package holds no domain knowledge: records, mappers and key choices stay in each context. Open as [COPUR/daily-ev-news-serverless-go#44](https://github.com/COPUR/daily-ev-news-serverless-go/pull/44). **Moved after the stack on 2026-09-25:** it no longer gates the context slices, and it is rebased onto #60..#68 once the owner decides clause 7's transaction limit, which Dedup's `SaveCompleted` (about 1,002 actions for a 500-candidate pass) and a 1,000-product Catalog reclassification (1,006 actions) exceed and `memtable` would refuse | Tenant A / Tenant B / Platform fixtures for every condition. An oversized item, a two-scope transaction and a 51-action transaction are each refused. An index returns only its projected attributes. Coverage at or above the `internal/platform` floor |
 
-These are the plan's only shared-code changes. Each merges alone, before any
-context slice, because every later slice imports both (see
-`ev-multi-agent-ownership` on shared-kernel serialization). DKP-18 makes the
-item budget a property of the store rather than of each context's fixture:
-before it, no in-memory store measured item size, which is why DKB-03 and
-DKB-04 were invisible. From phase 2 on, each slice also moves its context's
-in-memory store onto `memtable` and deletes the context's own table code; the
-one exception is Tenant Management, whose move is its own slice, DKP-20. That
-also leaves WP-2.1 one seam to replace with the DynamoDB adapter instead of
-seven.
+DKP-01 is the only shared-code change the context slices depend on. It merges
+alone, before any of them, because every later slice imports it (see
+`ev-multi-agent-ownership` on shared-kernel serialization).
+
+DKP-18 was planned as a second prerequisite; the implemented stack went ahead
+without it. Each context's in-memory store measures its own items and
+transactions, which is how the stack found a maximum-size Newsletter body over
+the item budget (review log SP-3) and the transaction sizes above. DKP-18 now
+follows the stack. It makes the item and transaction budgets properties of one
+store instead of seven, moving each context onto `memtable` is a follow-up per
+context (Tenant Management's is DKP-20), and WP-2.1 is left one seam to
+replace with the DynamoDB adapter instead of seven.
 
 ### Phase 2: the High fixes
 
 | Slice | Items | Context | Change | Fixtures | Exit evidence |
 | --- | --- | --- | --- | --- | --- |
-| DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies stay inline in their `REV#` item (ADR-0003 clause 11.2); the model provenance provider, model and mode gain byte bounds in the domain so the maximum-size fixture can pass. The state index projects summary attributes only and uses `KeyTime`; its day bucket moved to DKP-19. `toSummary` reads the index projection, never a revision. The repository moves onto `memtable`. Content stays in `keyGrammar.pendingContexts` until DKP-10, because its outbox partition is still hand-built. Draft, stacked on #43 and #44: [COPUR/daily-ev-news-serverless-go#45](https://github.com/COPUR/daily-ev-news-serverless-go/pull/45) | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
-| DKP-03 | DKB-04 | Newsletter | Versions become child items `SK=VER#<020d>` under the document's aggregate partition, and listing becomes a named tenant-leading index (`TENANT#<t>#LIST#NEWSLETTER`). Bodies leave the table: `MaxBodyBytes` is 256 KiB, the whole item budget before any key, so they are content-addressed objects keyed by scope and hash, the S3-shaped store ADR-0005 governs. Draft, stacked on #43 and #44: [COPUR/daily-ev-news-serverless-go#56](https://github.com/COPUR/daily-ev-news-serverless-go/pull/56) | Tenant A document at 200 versions × 50 items: each item under 256 KiB; Tenant B and platform-scope negatives | New goldens; `make verify` |
-| DKP-04 | DKB-05 | Tenant Management | Every current-authority record (account, membership, placement, entitlements, context authority binding, allowlist entry) files under `TENANT#<t>#AUTH#<TYPE>#<id>`, one typed builder per record; free-text subjects and allowlist values are carried as SHA-256 digests so no value can spell a namespace segment. Account `List` reads a platform registry under `PLATFORM#ORCH#TENANTS#<fixedBucket>` and loads each account by exact key; memberships list from `TENANT#<t>#LIST#MEMBERSHIP`. `TenantPartitionKey` removed; Tenant Management leaves `keyGrammar.pendingContexts`. Split on 2026-09-25: the move onto `memtable` needs Rehydrate constructors for five authority aggregates that carry fencing epochs, so it is DKP-20. Draft, stacked on #43: [COPUR/daily-ev-news-serverless-go#59](https://github.com/COPUR/daily-ev-news-serverless-go/pull/59) | An ORCH-namespace writer cannot address any AUTH key, for Tenant A or B: no AUTH key matches `TENANT#*#ORCH#*` or `PLATFORM#ORCH#*` under IAM `StringLike`, adversarial subjects included, plus a fuzz target; account listing returns Tenant A and B through the registry without walking tenants; a platform-scope registry read refuses a tenant scope | `make verify`; the key prefixes a future `LeadingKeys` policy will match are pinned in a golden |
+| DKP-02 | DKB-03, DKB-06 | Content | Re-key articles to `PK=TENANT#<t>#ARTICLE#<id>`: `SK=META` holds state, version and a summary of the current revision, and each revision is a child item `SK=REV#<020d>`. Bodies stay inline in their `REV#` item (ADR-0003 clause 11.2); the model provenance provider, model and mode gain byte bounds in the domain so the maximum-size fixture can pass. The state index projects summary attributes only, uses `KeyTime` and carries the day bucket (DKP-19, folded back in). `toSummary` reads the index projection, never a revision. Content's `pendingMigration` entry narrows to its outbox file until DKP-10. In review as [COPUR/daily-ev-news-serverless-go#61](https://github.com/COPUR/daily-ev-news-serverless-go/pull/61); the parallel slice #45 was closed as superseded | Tenant A article at maximum body × N revisions stays under 256 KiB per item; Tenant B cannot load Tenant A's revision by id; platform scope refused by every builder; page boundary with `…:00Z` and `…:00.5Z` on either side returns every row once | Goldens regenerated with `go test ./internal/content/adapters/outbound -update` and reviewed; `make verify` |
+| DKP-03 | DKB-04 | Newsletter | Versions become child items `SK=VER#<020d>` under the document's aggregate partition, and listing becomes a named tenant-leading index (`TENANT#<t>#NEWSLETTERS#<fixedBucket>`). Bodies leave the table: `MaxBodyBytes` is 256 KiB, the whole item budget before any key, so they are content-addressed objects under the tenant-leading key `tenant/<t>/newsletter/body/sha256/<hex>`, in the S3-shaped store ADR-0005 governs (clause 2(a)). In review as [COPUR/daily-ev-news-serverless-go#63](https://github.com/COPUR/daily-ev-news-serverless-go/pull/63), which ported this approach from #56 (closed as superseded) | Tenant A document at 200 versions × 50 items: each item under 256 KiB; a maximum-size body round-trips as an object and adds no item; Tenant B and platform-scope negatives | New goldens; `make verify` |
+| DKP-04 | DKB-05 | Tenant Management | Every current-authority record (account, membership, placement, entitlements, context authority binding, allowlist entry) files under `TENANT#<t>#AUTH#<TYPE>#<id>`, one typed builder per record; free-text subjects and allowlist values are carried as SHA-256 digests so no value can spell a namespace segment. Account `List` reads a platform registry under `PLATFORM#ORCH#TENANTS#<fixedBucket>` and loads each account by exact key; memberships list from the tenant-leading `TENANT#<t>#MEMBERSHIP#<fixedBucket>` index, in subject-digest order. `TenantPartitionKey` removed. The move onto `memtable` needs Rehydrate constructors for five authority aggregates that carry fencing epochs, so it is DKP-20, after DKP-18. In review as [COPUR/daily-ev-news-serverless-go#62](https://github.com/COPUR/daily-ev-news-serverless-go/pull/62), which ported the digest keys from #59 (closed as superseded) and also carries tenant id never-reuse (ADR-0013 clause 8), the gap DKP-16 found | An ORCH-namespace writer cannot address any AUTH key, for Tenant A or B: no AUTH key matches `TENANT#*#ORCH#*` or `PLATFORM#ORCH#*` under IAM `StringLike`, adversarial subjects included, plus a fuzz target; paging memberships returns each exactly once; account listing returns Tenant A and B through the registry without walking tenants; a platform-scope registry read refuses a tenant scope | `make verify`; the key prefixes a future `LeadingKeys` policy will match are pinned in a golden |
 
 ### Phase 3: re-key the remaining contexts (option A)
 
@@ -168,10 +177,10 @@ Content goes first as the reference; the other contexts follow its shape.
 
 | Slice | Items | Context | Change | Fixtures |
 | --- | --- | --- | --- | --- |
-| DKP-16 | DKB-09 | Content | Before recreating an article from a raw item, consult the erasure ledger port (DATA-16) and refuse an erased identifier | Tenant A: erase, then replay the same raw item, is refused; Tenant B's identical raw item id is unaffected |
+| DKP-16 | DKB-09 | Content (evidence only) | **Closed by evidence, as the owner decided; no Content code change.** No erasure ledger port is added to Content: erasure is whole-tenant (ADR-0013), and admission refuses a tenant in any state but active, so a raw-item replay for an erased tenant has no admitted context. Article-level erasure is not a capability today and needs a product requirement and an ADR before any code | `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` in `test/pipeline/erasure_replay_test.go`: Tenant A normalizes a raw item, reaches its tombstone through Tenant Management's administration use case and account transitions, and the same envelope (same event id) is refused at admission for the member and the relay at every step, writing nothing; Tenant B's identical raw item id normalizes to the same derived article id in its own scope; the platform scope is refused; and re-provisioning Tenant A's erased identifier is refused by the exact tenant-id check and the bootstrap transaction, against the DATA-16 never-reuse ledger (ADR-0013 clause 8) |
 | DKP-17 | DKB-12 | Content, then Workflow Operations (one slice each) | Cursors are signed and encoded at the inbound adapter; the outbound adapter never returns a raw key | Forged cursor refused; Tenant A's cursor presented under Tenant B's scope refused |
-| DKP-19 | Day-bucket half of DKB-06 | Content | The state index partition gains Pool section 6's `#<day>#<bucket>` (`FixedBucket` at one). That turns "list a state" into a time-windowed query, so `ListByState` gains a named window (for example, the most recent N days walked newest first) and the `/v1` listing contract says so. The window's default and maximum are recorded before the listing fixture that uses them (P-04). Split out of DKP-02 on 2026-09-24 because it changes a port and an API, not only a key | A listing spanning a day boundary returns every row once, in time order; a window beyond the maximum is refused; Tenant A's window never reads Tenant B's day partitions |
-| DKP-20 | DKB-04 enforcement for DATA-11 (SR-1) | Tenant Management | Move the in-memory store onto `memtable`. The domain gains Rehydrate constructors for `TenantAccount`, `TenantMembership`, `TenantPlacement`, `EntitlementProfile` and `TenantAuthorityBinding` that re-check every invariant the transitions keep (state, epochs, receipt sequence, residency, transfer phase), and the adapter gains records, mappers and goldens. The registry entry and the account stay separate single-scope transactions (clause 7). Split out of DKP-04 on 2026-09-25 so the authority-domain change is reviewed on its own | Every record at its maximum size stays under 256 KiB; corrupt storage (foreign scope, epoch below the receipt sequence, unknown state, a transfer phase without a successor) is refused on read; Tenant A / Tenant B / Platform fixtures from DKP-04 pass unchanged |
+| DKP-19 | Day-bucket half of DKB-06 | Content | **Folded into DKP-02 (#61).** The state index partition carries Pool section 6's `#<day>#<bucket>` (`FixedBucket` at one), and `ListByState` walks a window of UTC days, newest first: 31 by default and at most 31 (`ListWindowDays`). That number was chosen by the slice rather than recorded before its fixture, so it is open for the owner to confirm or replace (P-04) | A listing spanning a day boundary returns every row once, in time order; a window beyond the maximum is refused; Tenant A's window never reads Tenant B's day partitions |
+| DKP-20 | DKB-04 enforcement for DATA-11 (SR-1) | Tenant Management | Follow-up after DKP-18 (#44). Move the in-memory store onto `memtable`. The domain gains Rehydrate constructors for `TenantAccount`, `TenantMembership`, `TenantPlacement`, `EntitlementProfile` and `TenantAuthorityBinding` that re-check every invariant the transitions keep (state, epochs, receipt sequence, residency, transfer phase), and the adapter gains records, mappers and goldens. The registry entry and the account stay separate single-scope transactions (clause 7). Split out of DKP-04 on 2026-09-25 so the authority-domain change is reviewed on its own | Every record at its maximum size stays under 256 KiB; corrupt storage (foreign scope, epoch below the receipt sequence, unknown state, a transfer phase without a successor) is refused on read; Tenant A / Tenant B / Platform fixtures from DKP-04 pass unchanged |
 
 ## 5. Definition of done for every slice
 
@@ -196,12 +205,10 @@ A slice is done when all of the following are true:
 ```mermaid
 flowchart LR
   DKP00[DKP-00 ADR-0003 decision] --> DKP01[DKP-01 keygrammar + archcheck rule]
-  DKP01 --> READY{both merged}
-  DKP18[DKP-18 memtable] --> READY
-  READY --> DKP02[DKP-02 Content]
-  READY --> DKP03[DKP-03 Newsletter]
-  READY --> DKP04[DKP-04 Tenant Management]
-  READY --> P3[DKP-05..08 re-key]
+  DKP01 --> DKP02[DKP-02 Content]
+  DKP01 --> DKP03[DKP-03 Newsletter]
+  DKP01 --> DKP04[DKP-04 Tenant Management]
+  DKP01 --> P3[DKP-05..08 re-key]
   DKP02 --> DKP09[DKP-09 inventory]
   DKP03 --> DKP09
   DKP04 --> DKP09
@@ -210,14 +217,13 @@ flowchart LR
   DKP10 --> P4
   DKP02 --> DKP16[DKP-16 erasure replay]
   DKP02 --> DKP17[DKP-17 cursors]
-  DKP02 --> DKP19[DKP-19 state list by day]
-  DKP04 --> DKP20[DKP-20 Tenant Management onto memtable]
+  P4 --> DKP18[DKP-18 memtable, after the stack]
+  DKP18 --> DKP20[DKP-20 Tenant Management onto memtable]
 ```
 
-- **Serialization points:** DKP-00, DKP-01 and DKP-18, then the manifest in
-  every slice. Nothing else is shared. DKP-01 and DKP-18 touch different
-  packages and can be built in parallel, but a context slice starts only when
-  both have merged.
+- **Serialization points:** DKP-00 and DKP-01, then the manifest in every
+  slice. DKP-18 follows the stack and is its own serialization point: it lands
+  alone, then each context moves onto it in its own slice.
 - **Parallel work:** DKP-02, DKP-03 and DKP-04 are independent contexts.
   DKP-05..08 are independent of each other and of phase 2.
 - **One owner per context:** a context's re-key slice and its outbox slice
@@ -237,3 +243,22 @@ the tenant-isolation gate passes with the slice's new negatives in it.
 | Golden churn hides a regression | A reviewer accepts a large golden diff unread | Each slice's pull request states the old and new key shape per record type in its description |
 | In-memory semantics diverge from DynamoDB | A slice passes locally but fails on the service in WP-2.1 | Size fixtures measure attribute bytes; conditional-write and one-scope-transaction rules are enforced by the in-memory repositories; WP-2.1 repeats the fixtures against the service |
 | The model provenance byte bounds (DKP-02) are picked after the size fixture runs | Voids the evidence (P-04) | The bounds are written into the Content domain and its pull-request description before the fixture is added |
+
+## 9. Where each slice landed
+
+The stack is merged in order, each pull request based on the one before it,
+and its review-log entries are in [COPUR/daily-ev-news-serverless-go#68](https://github.com/COPUR/daily-ev-news-serverless-go/pull/68).
+
+| Slice | Pull request | Note |
+| --- | --- | --- |
+| DKP-00 | [COPUR/daily-ev-news-serverless-go#60](https://github.com/COPUR/daily-ev-news-serverless-go/pull/60) | The ADR-0003 amendment; #42, which carried it alone, was closed as redundant |
+| DKP-01 | [COPUR/daily-ev-news-serverless-go#60](https://github.com/COPUR/daily-ev-news-serverless-go/pull/60) | With the pending-index forms, the DATA-16 ledger namespace and the cursor package |
+| DKP-02, DKP-10 | [COPUR/daily-ev-news-serverless-go#61](https://github.com/COPUR/daily-ev-news-serverless-go/pull/61) | DKP-19 folded in; DKP-09 and DKP-17 for Content too |
+| DKP-04 | [COPUR/daily-ev-news-serverless-go#62](https://github.com/COPUR/daily-ev-news-serverless-go/pull/62) | Digest keys from #59; DKP-09, DKP-16's evidence test and tenant id never-reuse too |
+| DKP-03, DKP-15 | [COPUR/daily-ev-news-serverless-go#63](https://github.com/COPUR/daily-ev-news-serverless-go/pull/63) | Body store from #56; DKP-09 for Newsletter too |
+| DKP-05, DKP-13 | [COPUR/daily-ev-news-serverless-go#64](https://github.com/COPUR/daily-ev-news-serverless-go/pull/64) | The platform pending form's grammar is in #60 |
+| DKP-06, DKP-14 | [COPUR/daily-ev-news-serverless-go#65](https://github.com/COPUR/daily-ev-news-serverless-go/pull/65) | |
+| DKP-07, DKP-11 | [COPUR/daily-ev-news-serverless-go#66](https://github.com/COPUR/daily-ev-news-serverless-go/pull/66) | DKP-17 for Workflow Operations too; the replay rule follows #58 (review log SP-2) |
+| DKP-08, DKP-12 | [COPUR/daily-ev-news-serverless-go#67](https://github.com/COPUR/daily-ev-news-serverless-go/pull/67) | Empties the `key-literal` pending list |
+| DKP-18 | [COPUR/daily-ev-news-serverless-go#44](https://github.com/COPUR/daily-ev-news-serverless-go/pull/44) | Open; follows the stack |
+| DKP-20 | not started | Follows DKP-18 |
