@@ -405,7 +405,7 @@ func classifyTransportError(ctx context.Context, err error) error {
 	case errors.Is(err, errRedirectRefused):
 		return &Error{Class: ClassPolicy, Op: "redirect", cause: errRedirectRefused}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), ctx.Err() != nil:
-		return &Error{Class: ClassTimeout, Op: "transport", cause: ctx.Err()}
+		return &Error{Class: ClassTimeout, Op: "transport", cause: timeoutCause(ctx, err)}
 	}
 	var certErr *tls.CertificateVerificationError
 	var hostErr x509.HostnameError
@@ -428,6 +428,23 @@ func classifyTransportError(ctx context.Context, err error) error {
 		return &Error{Class: ClassTLSError, Op: "tls"}
 	}
 	return &Error{Class: ClassNetwork, Op: "transport", cause: safeNetError(err)}
+}
+
+// timeoutCause is the context error a transport timeout reports.
+//
+// The context's own error wins once it has one. Until then the transport's
+// error says which it was: net/http's response-header timer and the net
+// package's deadlines match context.DeadlineExceeded although the request's
+// context is still live, because they fire on the same policy timeout a moment
+// before it does.
+func timeoutCause(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	return context.DeadlineExceeded
 }
 
 // safeNetError keeps only the operation of a net.OpError so that no address
