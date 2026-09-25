@@ -95,17 +95,17 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *t
 		t.Errorf("the inventory disagrees with the table:\n%s", strings.Join(gaps, "\n"))
 	}
 
-	// Tenant A: two documents (META + 3 VER, META + 1 VER) and three bodies,
-	// because the second document's body is the first one's first body.
-	// Tenant B: one document (META + 3 VER) and three bodies. Each document
+	// Tenant A: two documents (META + 3 VER, META + 1 VER). Tenant B: one
+	// document (META + 3 VER). Bodies are objects, not items, so the inventory
+	// lists none; they are checked under the tenant's object prefix below. Each document
 	// has one outbox row per event: a draft is two (drafted, version created)
 	// and each further version one, so 4 + 2 for Tenant A and 4 for Tenant B.
 	for _, c := range []struct {
 		fixture tenanttest.Fixture
 		want    map[string]int
 	}{
-		{p.A, map[string]int{kindDocument: 2, kindVersion: 4, kindBody: 3, kindOutbox: 6}},
-		{p.B, map[string]int{kindDocument: 1, kindVersion: 3, kindBody: 3, kindOutbox: 4}},
+		{p.A, map[string]int{kindDocument: 2, kindVersion: 4, kindOutbox: 6}},
+		{p.B, map[string]int{kindDocument: 1, kindVersion: 3, kindOutbox: 4}},
 	} {
 		entries, err := store.Inventory(ctx, c.fixture.Scope)
 		if err != nil {
@@ -135,6 +135,16 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *t
 		if len(got) != len(c.want) {
 			t.Errorf("%s: the inventory lists kinds %v, want %v", c.fixture.Name, got, c.want)
 		}
+		// Three bodies each: Tenant A's second document's body is its first
+		// document's first body, one object. An erasure lane finds them under
+		// the tenant's own prefix and nowhere else.
+		prefix, err := BodyObjectPrefix(c.fixture.Scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if objects := store.ObjectsUnder(prefix); len(objects) != 3 {
+			t.Errorf("%s: %d body objects under %s, want 3: %v", c.fixture.Name, len(objects), prefix, objects)
+		}
 	}
 
 	for name, c := range map[string]struct {
@@ -155,7 +165,7 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnNewsletterItems(t *t
 // without the attribute, whether the index keeps a stale entry or (as a
 // sparse DynamoDB index would) drops it, is reported, and nothing else is.
 func TestTenantIsolationANewsletterItemStrippedOfItsInventoryAttributeIsDetected(t *testing.T) {
-	for _, kind := range []string{kindDocument, kindVersion, kindBody, kindOutbox} {
+	for _, kind := range []string{kindDocument, kindVersion, kindOutbox} {
 		for _, stale := range []bool{false, true} {
 			name := kind + ", dropped from the index"
 			if stale {
@@ -183,10 +193,6 @@ func TestTenantIsolationANewsletterItemStrippedOfItsInventoryAttributeIsDetected
 						record := *r.version
 						record.InvPK, record.InvSK = "", ""
 						r.version = &record
-					case r.body != nil:
-						record := *r.body
-						record.InvPK, record.InvSK = "", ""
-						r.body = &record
 					case r.outbox != nil:
 						record := *r.outbox
 						record.InvPK, record.InvSK = "", ""
