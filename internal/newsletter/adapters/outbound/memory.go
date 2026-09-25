@@ -22,7 +22,7 @@ import (
 // transaction whose conditions are all checked before any item is written; the
 // listing index is a separate, sparse structure that only META items enter;
 // the clause 9 inventory index is another, which every item carrying the
-// inventory attribute enters (META, versions, outbox rows and bodies). The
+// inventory attribute enters (META, versions and outbox rows). The
 // pending outbox index is a third: worker-only, keyed by cell, entered by an
 // outbox row only while it carries a message a relay has not dispatched.
 // It also counts the items each kind of read touches, so a test can prove that
@@ -38,7 +38,6 @@ import (
 const (
 	kindDocument = "document"
 	kindVersion  = "version"
-	kindBody     = "body"
 	kindOutbox   = "outbox"
 )
 
@@ -47,7 +46,6 @@ type row struct {
 	kind     string
 	document *documentRecord
 	version  *versionRecord
-	body     *bodyRecord
 	outbox   *OutboxRecord
 }
 
@@ -59,8 +57,6 @@ func (r row) inventoryKeys() (string, string) {
 		return r.document.InvPK, r.document.InvSK
 	case r.version != nil:
 		return r.version.InvPK, r.version.InvSK
-	case r.body != nil:
-		return r.body.InvPK, r.body.InvSK
 	case r.outbox != nil:
 		return r.outbox.InvPK, r.outbox.InvSK
 	default:
@@ -87,6 +83,9 @@ type Store struct {
 	pending map[string]map[string]PendingIndexEntry
 	reads   map[string]int
 	log     []ItemRead
+	// objects is the body object store, keyed by BodyObjectKey. It is not the
+	// table: see bodies.go.
+	objects map[string]bodyObject
 }
 
 // One store holds the rows; two thin adapters satisfy the two ports. They are
@@ -467,43 +466,6 @@ func approvedBy(record *documentRecord) string {
 	return record.Approval.ApprovedBy
 }
 
-// Put stores one body under the hash of its own bytes.
-//
-// It re-hashes rather than trusting the hash it was handed. A store that
-// accepted a mismatched pair would let an approval bind bytes nobody ever saw.
-func (b Bodies) Put(ctx context.Context, scope sk.DataScope, hash sk.ContentHash, body []byte) error {
-	record, err := toBodyRecord(scope, hash, body)
-	if err != nil {
-		return err
-	}
-	if !sk.ContentHashOf(body).Equal(hash) {
-		return &KeyError{detail: "a body does not hash to the address it was offered under"}
-	}
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	// Writing is idempotent: the address is the content, so a second write of
-	// the same bytes is the same item.
-	b.store.put(rowKey(record.PK, record.SK), row{pk: record.PK, sk: record.SK, kind: kindBody, body: &record})
-	return nil
-}
-
-func (b Bodies) Get(ctx context.Context, scope sk.DataScope, hash sk.ContentHash) ([]byte, error) {
-	pk, err := BodyPartitionKey(scope, hash)
-	if err != nil {
-		return nil, err
-	}
-	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
-	found, ok := b.store.get(pk.String(), BodySortKey().String())
-	if !ok || found.body == nil {
-		return nil, notFound("newsletter body")
-	}
-	if err := checkOwner(scope, found.body.TenantId); err != nil {
-		return nil, err
-	}
-	return append([]byte{}, found.body.Body...), nil
-}
-
 // NewStore returns an empty store for one cell. It refuses the zero cell: a
 // fact the store renders names the cell that committed it, and this store
 // cannot infer one.
@@ -515,7 +477,7 @@ func NewStore(cell keygrammar.CellId) (*Store, error) {
 		cell: cell,
 		rows: map[string]row{}, index: map[string]map[string]string{},
 		inventory: map[string]map[string]string{}, pending: map[string]map[string]PendingIndexEntry{},
-		reads: map[string]int{},
+		reads: map[string]int{}, objects: map[string]bodyObject{},
 	}, nil
 }
 
