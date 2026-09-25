@@ -509,31 +509,90 @@ func TestTenantIsolationEachNamespaceRefusesTheWrongScopeKind(t *testing.T) {
 	}
 }
 
-// An identity that cannot be a key segment is refused on a write and reads
-// as absent: nothing can have been filed under it.
-func TestUnkeyableIdentitiesAreRefusedAndReadAsAbsent(t *testing.T) {
+// A subject, a service and a command family are free text, so each is keyed
+// by its digest (#59): a value holding '#', white space, a namespace spelling
+// or more than a segment's bytes is stored and read back, and never appears
+// in a key. A blank value is the one that cannot be keyed, and reads as
+// absent: nothing can have been filed under it.
+func TestFreeTextIdentitiesAreKeyedByTheirDigest(t *testing.T) {
 	p := tenanttest.Paired(t)
 	store := NewMemoryStore()
 	seed(t, store, p.A.Scope)
 	ctx := context.Background()
-	if _, err := store.Memberships().Load(ctx, p.A.Scope, "a#b"); !errors.Is(err, application.ErrNotFound) {
-		t.Errorf("an unkeyable subject: err = %v, want ErrNotFound", err)
-	}
-	if allowed, err := store.Allowlist().Allows(ctx, p.A.Scope, sk.ServiceScheduler, "CMD ACQ"); allowed || err != nil {
-		t.Errorf("an unkeyable family: %v %v, want false and no error", allowed, err)
-	}
 	grants, err := sk.NewGrantSet(tenanttest.FullGrants...)
 	mustOK(t, err)
-	membership, err := domain.GrantMembership(p.A.Scope, "a#b", grants)
-	mustOK(t, err)
-	if err := store.MembershipAdministration().Create(ctx, p.A.Scope, membership); !errors.Is(err, errUnkeyable) {
-		t.Errorf("creating an unkeyable subject: err = %v, want errUnkeyable", err)
+
+	adversarial := []string{
+		"a#b",
+		"first last",
+		"TENANT#" + p.B.Tenant.String() + "#ORCH#ACCOUNT#x",
+		"PLATFORM#ORCH#TENANTS#000",
+		strings.Repeat("s", 300),
 	}
-	if err := store.Allow(p.A.Scope, sk.ServiceScheduler, "CMD ACQ"); !errors.Is(err, errUnkeyable) {
-		t.Errorf("allowlisting an unkeyable family: err = %v, want errUnkeyable", err)
+	for _, subject := range adversarial {
+		membership, err := domain.GrantMembership(p.A.Scope, subject, grants)
+		mustOK(t, err)
+		if err := store.MembershipAdministration().Create(ctx, p.A.Scope, membership); err != nil {
+			t.Fatalf("creating the subject %.40q: %v", subject, err)
+		}
+		got, err := store.Memberships().Load(ctx, p.A.Scope, subject)
+		if err != nil || got.Subject() != subject {
+			t.Errorf("the subject %.40q read back as %.40q, %v", subject, got.Subject(), err)
+		}
+		// Tenant B's identical subject was never filed.
+		if _, err := store.Memberships().Load(ctx, p.B.Scope, subject); !errors.Is(err, application.ErrNotFound) {
+			t.Errorf("tenant B read tenant A's subject %.40q: %v", subject, err)
+		}
 	}
-	if _, err := store.MembershipAdministration().List(ctx, p.A.Scope, application.PageRequest{Limit: 1, Cursor: "a#b"}); !errors.Is(err, application.ErrMalformedRequest) {
-		t.Errorf("a membership cursor that was never issued: err = %v, want ErrMalformedRequest", err)
+	for _, family := range []string{"CMD ACQ", "CMD#ACQ", strings.Repeat("f", 300)} {
+		if err := store.Allow(p.A.Scope, sk.ServiceScheduler, family); err != nil {
+			t.Fatalf("allowlisting %.40q: %v", family, err)
+		}
+		if allowed, err := store.Allowlist().Allows(ctx, p.A.Scope, sk.ServiceScheduler, family); !allowed || err != nil {
+			t.Errorf("the family %.40q: %v %v, want allowed", family, allowed, err)
+		}
+		if allowed, _ := store.Allowlist().Allows(ctx, p.B.Scope, sk.ServiceScheduler, family); allowed {
+			t.Errorf("tenant B is allowlisted for tenant A's family %.40q", family)
+		}
+	}
+	if allowed, _ := store.Allowlist().Allows(ctx, p.A.Scope, sk.ServiceScheduler, "CMD ACQ "); allowed {
+		t.Error("a family differing by a trailing space matched another family's entry")
+	}
+
+	// No stored key spells a value: every AUTH partition and sort key, and
+	// every membership index key, is the grammar's tokens and fixed-width hex.
+	store.mu.Lock()
+	var keys []string
+	for pk, partition := range store.auth.items {
+		for sortKey := range partition {
+			keys = append(keys, pk+"|"+sortKey)
+		}
+	}
+	for ipk, entries := range store.auth.index {
+		for isk := range entries {
+			keys = append(keys, ipk+"|"+isk)
+		}
+	}
+	store.mu.Unlock()
+	for _, key := range keys {
+		for _, value := range append(adversarial, "CMD ACQ", "CMD#ACQ", string(sk.ServiceScheduler)) {
+			if value != "" && strings.Contains(key, value) {
+				t.Errorf("the key %.80q spells the value %.40q", key, value)
+			}
+		}
+		if strings.Contains(key, "#ORCH#") || strings.HasPrefix(key, "PLATFORM#") {
+			t.Errorf("an AUTH key reaches another namespace: %.80q", key)
+		}
+	}
+
+	if _, err := store.Memberships().Load(ctx, p.A.Scope, "  "); !errors.Is(err, application.ErrNotFound) {
+		t.Errorf("a blank subject: err = %v, want ErrNotFound", err)
+	}
+	if allowed, err := store.Allowlist().Allows(ctx, p.A.Scope, sk.ServiceScheduler, " "); allowed || err != nil {
+		t.Errorf("a blank family: %v %v, want false and no error", allowed, err)
+	}
+	if _, err := store.MembershipAdministration().List(ctx, p.A.Scope, application.PageRequest{Limit: 1, Cursor: "  "}); !errors.Is(err, application.ErrMalformedRequest) {
+		t.Errorf("a blank membership cursor: err = %v, want ErrMalformedRequest", err)
 	}
 }
 
@@ -624,5 +683,59 @@ func TestTenantIsolationOnlyTheBootstrapTransitionReachesPlatformScope(t *testin
 	}
 	if len(fresh.orch.items) != 0 || len(fresh.auth.items) != 0 || len(fresh.auth.inventory.entries) != 0 || len(fresh.ledger.items) != 0 {
 		t.Errorf("refused bootstraps left items behind")
+	}
+}
+
+// The membership index is ordered by subject digest, and the cursor a caller
+// holds is a subject: paging through a tenant's memberships two at a time
+// returns each exactly once, the same set one unpaged listing returns, and
+// never a Tenant B membership.
+func TestMembershipPagesCoverEverySubjectOnceUnderDigestOrder(t *testing.T) {
+	p := tenanttest.Paired(t)
+	store := NewMemoryStore()
+	seed(t, store, p.A.Scope)
+	seed(t, store, p.B.Scope)
+	ctx := context.Background()
+	grants, err := sk.NewGrantSet(tenanttest.FullGrants...)
+	mustOK(t, err)
+	for _, subject := range []string{"sub-1", "sub-2", "sub-3", "a#b", "first last", "sub-6", "sub-7"} {
+		for _, scope := range []sk.DataScope{p.A.Scope, p.B.Scope} {
+			membership, err := domain.GrantMembership(scope, subject, grants)
+			mustOK(t, err)
+			mustOK(t, store.MembershipAdministration().Create(ctx, scope, membership))
+		}
+	}
+	all, err := store.MembershipAdministration().List(ctx, p.A.Scope, application.PageRequest{Limit: 100})
+	mustOK(t, err)
+	want := map[string]bool{}
+	for _, item := range all.Items {
+		want[item.Subject] = true
+	}
+	if len(want) < 7 || all.NextCursor != "" {
+		t.Fatalf("the unpaged listing holds %d subjects, next %q", len(want), all.NextCursor)
+	}
+	seen := map[string]int{}
+	cursor := ""
+	for pages := 0; ; pages++ {
+		if pages > len(want) {
+			t.Fatalf("paging did not end after %d pages", pages)
+		}
+		page, err := store.MembershipAdministration().List(ctx, p.A.Scope, application.PageRequest{Limit: 2, Cursor: cursor})
+		mustOK(t, err)
+		for _, item := range page.Items {
+			seen[item.Subject]++
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	for subject := range want {
+		if seen[subject] != 1 {
+			t.Errorf("the subject %q was listed %d times across pages", subject, seen[subject])
+		}
+	}
+	if len(seen) != len(want) {
+		t.Errorf("paging listed %d subjects, the unpaged listing %d", len(seen), len(want))
 	}
 }
