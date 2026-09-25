@@ -75,25 +75,6 @@ type itemRecord struct {
 	Revision  uint64 `json:"revision"`
 }
 
-// bodyRecord is one rendered body, addressed by the hash of its own bytes.
-//
-// It stands in for an object-store object rather than a table item: a body may
-// be application.MaxBodyBytes long, which is the whole of the 256 KiB item
-// budget before any key is added, so a durable ContentStore keeps bodies in
-// object storage under ADR-0005 and this record is not held to the item
-// budget. While it is modelled as an item it is a tenant-owned base item, so
-// it carries the inventory attribute like every other.
-type bodyRecord struct {
-	PK            string `json:"pk"`
-	SK            string `json:"sk"`
-	InvPK         string `json:"invpk"`
-	InvSK         string `json:"invsk"`
-	SchemaVersion int    `json:"schemaVersion"`
-	TenantId      string `json:"tenantId"`
-	ContentHash   string `json:"contentHash"`
-	Body          []byte `json:"body"`
-}
-
 func tenantOf(scope sk.DataScope) (string, error) {
 	id, ok := scope.TenantId()
 	if !ok {
@@ -166,25 +147,6 @@ func toVersionRecord(scope sk.DataScope, id domain.NewsletterId, v domain.Versio
 		Number: v.Number(), ContentHash: v.ContentHash().String(), Items: items,
 		Actor: v.Authorship().Actor(), Model: v.Authorship().Model(), ByModel: v.Authorship().ByModel(),
 		DerivedFrom: v.DerivedFrom(), CreatedAt: v.CreatedAt(),
-	}, nil
-}
-
-func toBodyRecord(scope sk.DataScope, hash sk.ContentHash, body []byte) (bodyRecord, error) {
-	tenant, err := tenantOf(scope)
-	if err != nil {
-		return bodyRecord{}, err
-	}
-	pk, err := BodyPartitionKey(scope, hash)
-	if err != nil {
-		return bodyRecord{}, err
-	}
-	invPK, invSK, err := inventoryKeys(scope, pk, BodySortKey())
-	if err != nil {
-		return bodyRecord{}, err
-	}
-	return bodyRecord{
-		PK: pk.String(), SK: BodySortKey().String(), InvPK: invPK, InvSK: invSK, SchemaVersion: schemaVersion,
-		TenantId: tenant, ContentHash: hash.String(), Body: append([]byte{}, body...),
 	}, nil
 }
 
