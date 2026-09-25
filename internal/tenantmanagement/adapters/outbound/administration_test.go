@@ -3,6 +3,7 @@ package outbound_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -51,8 +52,9 @@ func TestAccountListingReadsUnderThePlatformScopeOnly(t *testing.T) {
 	}
 }
 
-// The cursor is the last key returned, which is what a key-ordered index
-// would page on. Two pages of one each must cover both tenants exactly once.
+// The cursor is the last tenant id returned, the registry's own sort key, so it
+// pages the registry without telling a caller how accounts are filed. Two
+// pages of one each must cover both tenants exactly once.
 func TestAccountListingPagesWithoutRepeatingOrSkipping(t *testing.T) {
 	store, _, _ := seededStore(t)
 	admin := store.Administration()
@@ -70,6 +72,9 @@ func TestAccountListingPagesWithoutRepeatingOrSkipping(t *testing.T) {
 		}
 		if page.NextCursor == "" {
 			break
+		}
+		if strings.Contains(page.NextCursor, "#") {
+			t.Errorf("the cursor %q exposes a store key", page.NextCursor)
 		}
 		cursor = page.NextCursor
 	}

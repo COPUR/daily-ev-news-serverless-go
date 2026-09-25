@@ -3,7 +3,6 @@ package outbound_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
@@ -297,20 +296,6 @@ func TestMemoryStoreRefusesUnusableRecordsAndScopes(t *testing.T) {
 	}
 	if err := store.Allow(f.scope, sk.ServiceScheduler, " "); err == nil {
 		t.Error("a blank command family was allowlisted")
-	}
-}
-
-func TestTenantPartitionKeyRefusesUnusableScopes(t *testing.T) {
-	p := tenanttest.Paired(t)
-	if _, err := outbound.TenantPartitionKey(sk.DataScope{}); !errors.Is(err, outbound.ErrUnscoped) {
-		t.Errorf("unset scope: want ErrUnscoped, got %v", err)
-	}
-	if _, err := outbound.TenantPartitionKey(sk.PlatformScope()); err == nil {
-		t.Error("the platform scope has no tenant partition")
-	}
-	key, err := outbound.TenantPartitionKey(p.A.Scope)
-	if err != nil || !strings.HasPrefix(key, "TENANT#") || !strings.HasSuffix(key, tenanttest.TenantARaw) {
-		t.Errorf("key = %q (%v), want a tenant-leading partition", key, err)
 	}
 }
 

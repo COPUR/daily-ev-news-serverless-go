@@ -221,10 +221,6 @@
         "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed with versions as child items by data key plan slice DKP-03."
       },
       {
-        "context": "tenantmanagement",
-        "reason": "Renders one bare tenant partition for both DATA-11 namespaces from DataScope.String(); split into ORCH and AUTH by data key plan slice DKP-04."
-      },
-      {
         "context": "workflowops",
         "reason": "Builds a tenant-context partition from DataScope.String(); re-keyed by data key plan slice DKP-07."
       }
