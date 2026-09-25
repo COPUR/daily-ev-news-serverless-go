@@ -172,8 +172,10 @@ func TestTenantIsolationIdenticalIdsAndKeysAreIndependent(t *testing.T) {
 		IdempotencyKey: tenanttest.SharedIdempotencyKey,
 		RunId:          sharedRun,
 	}
+	// Another run id under the same key is another intent (#58's rule).
 	otherBody := application.StartRunCommand{
 		IdempotencyKey: tenanttest.SharedIdempotencyKey,
+		RunId:          firstRun,
 	}
 
 	for _, fixture := range []tenanttest.Fixture{p.A, p.B} {
@@ -188,7 +190,7 @@ func TestTenantIsolationIdenticalIdsAndKeysAreIndependent(t *testing.T) {
 		if err != nil || !again.Reused || again.RunId != sharedRun {
 			t.Errorf("%s: the same key and body did not return the same run: %+v, %v", fixture.Name, again, err)
 		}
-		// Same key, different body: refused, and no second run is started.
+		// Same key, another run id: refused, and no second run is started.
 		if _, err := svc.StartRun(ctx, fixture.Context, otherBody); !errors.Is(err, application.ErrIdempotencyMismatch) {
 			t.Errorf("%s: a key reused for a different request was not refused: %v", fixture.Name, err)
 		}

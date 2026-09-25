@@ -29,9 +29,9 @@ const (
 	codeNotAdmitted         = "not_admitted"
 	codeRunNotFound         = "run_not_found"
 	codeVersionConflict     = "version_conflict"
+	codeIdempotencyConflict = "idempotency_conflict"
 	codeIllegalTransition   = "illegal_transition"
 	codeRetryExhausted      = "retry_exhausted"
-	codeIdempotencyConflict = "idempotency_conflict"
 	codeReasonRequired      = "reason_required"
 	codeInvalidRequest      = "invalid_request"
 	codeInvalidRequestBody  = "invalid_request_body"
@@ -40,9 +40,9 @@ const (
 	messageNotAdmitted         = "the principal is not admitted to act on this resource"
 	messageRunNotFound         = "no such run"
 	messageVersionConflict     = "the run has changed since the version this request names"
+	messageIdempotencyConflict = "this idempotency key was already used for a different run; a new run needs a new key"
 	messageIllegalTransition   = "the run's state does not allow this operation"
 	messageRetryExhausted      = "the stage has used its attempt budget; end the run"
-	messageIdempotencyConflict = "the idempotency key was already used for a different request"
 	messageReasonRequired      = "failing a stage or a run records why"
 	messageInvalidRequest      = "the request is not a valid pipeline command"
 	messageInvalidRequestBody  = "the request body could not be read as this operation's contract"
@@ -80,18 +80,17 @@ func statusFor(err error) (int, problem) {
 	case errors.Is(err, domain.ErrRetryExhausted):
 		return http.StatusConflict, problem{codeRetryExhausted, messageRetryExhausted}
 
-	// A key reused for a different request is the caller's conflict, not a
-	// malformed command: the request was valid, the key already names another
-	// intent. The API catalogue's idempotency convention answers it 409
-	// idempotency_conflict.
-	case errors.Is(err, application.ErrIdempotencyMismatch), errors.Is(err, domain.ErrIdempotencyMismatch):
-		return http.StatusConflict, problem{codeIdempotencyConflict, messageIdempotencyConflict}
-
 	case errors.Is(err, domain.ErrInvalidReason):
 		return http.StatusUnprocessableEntity, problem{codeReasonRequired, messageReasonRequired}
 
 	case errors.Is(err, application.ErrVersionConflict), errors.Is(err, domain.ErrVersionConflict):
 		return http.StatusConflict, problem{codeVersionConflict, messageVersionConflict}
+
+	// The catalogue's code for a replayed key carrying a different intent. The
+	// message names neither run nor the key: the key is the caller's, and the
+	// run it already holds is not the caller's business to learn from a refusal.
+	case errors.Is(err, application.ErrIdempotencyMismatch), errors.Is(err, domain.ErrIdempotencyMismatch):
+		return http.StatusConflict, problem{codeIdempotencyConflict, messageIdempotencyConflict}
 
 	case errors.Is(err, application.ErrInvalidCommand), errors.Is(err, domain.ErrInvalidId):
 		return http.StatusBadRequest, problem{codeInvalidRequest, messageInvalidRequest}

@@ -57,6 +57,10 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		{"invalid id", domain.ErrInvalidId, http.StatusBadRequest, codeInvalidRequest},
 		{"invalid command wrapping an invalid id", wrapped(application.ErrInvalidCommand, domain.ErrInvalidId), http.StatusBadRequest, codeInvalidRequest},
 
+		{"idempotency mismatch", application.ErrIdempotencyMismatch, http.StatusConflict, codeIdempotencyConflict},
+		{"idempotency mismatch from the domain", domain.ErrIdempotencyMismatch, http.StatusConflict, codeIdempotencyConflict},
+		{"idempotency mismatch wrapping the domain one", wrapped(application.ErrIdempotencyMismatch, domain.ErrIdempotencyMismatch), http.StatusConflict, codeIdempotencyConflict},
+
 		{"a port failure wrapped as refused", wrapped(application.ErrRefused, errors.New("the table is on fire")), http.StatusInternalServerError, codeInternalError},
 		{"refused alone", application.ErrRefused, http.StatusInternalServerError, codeInternalError},
 		{"misconfigured", application.ErrMisconfigured, http.StatusInternalServerError, codeInternalError},
