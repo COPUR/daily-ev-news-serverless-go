@@ -30,16 +30,12 @@ func TestTenantIsolationIdenticalIdsRenderDistinctKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := BodyPartitionKey(scope, hash)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, key := range []interface{ Scope() sk.DataScope }{doc, listPK, body} {
+		for _, key := range []interface{ Scope() sk.DataScope }{doc, listPK} {
 			if !key.Scope().Equal(scope) {
 				t.Errorf("a key rendered under %s reports the scope %s", scope, key.Scope())
 			}
 		}
-		return map[string]string{"document": doc.String(), "listing": listPK.String() + "|" + listSK.String(), "body": body.String()}
+		return map[string]string{"document": doc.String(), "listing": listPK.String() + "|" + listSK.String()}
 	}
 	a, b := render(p.A.Scope), render(p.B.Scope)
 	for name := range a {
@@ -60,6 +56,23 @@ func TestTenantIsolationIdenticalIdsRenderDistinctKeys(t *testing.T) {
 	if other.String() == a["document"] {
 		t.Error("two documents of one tenant share a partition")
 	}
+	// The same body is two objects, each under its own tenant's prefix.
+	bodyA, errA := BodyObjectKey(p.A.Scope, hash)
+	bodyB, errB := BodyObjectKey(p.B.Scope, hash)
+	if errA != nil || errB != nil {
+		t.Fatalf("BodyObjectKey: %v, %v", errA, errB)
+	}
+	for _, c := range []struct {
+		key     string
+		fixture tenanttest.Fixture
+	}{{bodyA, p.A}, {bodyB, p.B}} {
+		if !strings.HasPrefix(c.key, "tenant/"+c.fixture.Tenant.String()+"/newsletter/body/") {
+			t.Errorf("the body object key %q does not lead with %s", c.key, c.fixture.Name)
+		}
+	}
+	if bodyA == bodyB {
+		t.Errorf("tenant A and tenant B address the same body object %q", bodyA)
+	}
 }
 
 // TestTenantIsolationEveryKeyPathRefusesThePlatformScope refuses the platform
@@ -78,7 +91,7 @@ func TestTenantIsolationEveryKeyPathRefusesThePlatformScope(t *testing.T) {
 		"document partition": func(s sk.DataScope) error { _, err := DocumentPartitionKey(s, id); return err },
 		"listing partition":  func(s sk.DataScope) error { _, err := ListPartitionKey(s, bucket); return err },
 		"listing keys":       func(s sk.DataScope) error { _, _, err := listKeys(s, id); return err },
-		"body partition":     func(s sk.DataScope) error { _, err := BodyPartitionKey(s, hash); return err },
+		"body object key":    func(s sk.DataScope) error { _, err := BodyObjectKey(s, hash); return err },
 	}
 	for name, build := range builders {
 		if err := build(p.Platform.Scope); !errors.Is(err, keygrammar.ErrScopeWrong) {
@@ -98,7 +111,8 @@ func TestTenantIsolationEveryKeyPathRefusesThePlatformScope(t *testing.T) {
 	paths := map[string]func(sk.DataScope) error{
 		"document record": func(s sk.DataScope) error { _, err := toDocumentRecord(s, doc); return err },
 		"version record":  func(s sk.DataScope) error { _, err := toVersionRecord(s, id, latestOf(t, doc)); return err },
-		"body record":     func(s sk.DataScope) error { _, err := toBodyRecord(s, hash, []byte("identical bytes")); return err },
+		"body put":        func(s sk.DataScope) error { return store.Bodies().Put(ctx, s, hash, []byte("identical bytes")) },
+		"body get":        func(s sk.DataScope) error { _, err := store.Bodies().Get(ctx, s, hash); return err },
 		"outbox rows": func(s sk.DataScope) error {
 			_, err := ToOutboxRecords(s, testCell(t), testFences, doc, 0, nil)
 			return err
