@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Everything in this document is derived from code written under the owner's
 pre-G0 implementation exception (`docs/gates/G0.md`: `Status: Not held`,
@@ -603,11 +603,16 @@ taken by drawing a screen.
   `RunResult` without `terminalReason`, timestamps or cluster ids;
   `ProposalSummary` without revisions or timestamps; no state filter on
   proposals. Contract changes for the owner; not inferred from elsewhere.
-- **A `FAILED` pass is never published.** The reader inventory reports that
-  `ToIntegrationEvent` maps only `RunCompleted` (`integration.go`) while
-  `DedupRunCompletedV1` carries `outcome` and `terminalReason`
-  (`contracts/events/payloads.go`) and the disposition says
-  "completed/failed". Not re-read here; flagged.
+- **A `FAILED` pass is published on EVT-DED-001, but nothing relays or
+  consumes it yet.** `ToIntegrationEvent` (`integration.go`) maps both
+  `RunCompleted` and `RunFailed` to `dedup.run.completed.v1`. A failed pass
+  carries `outcome: FAILED`, the recorded `terminalReason` (one of the fixed
+  `abandon` strings in `service.go`), the threshold it was admitted under, its
+  candidate count, and zero cluster and duplicate counts; the run id is the
+  idempotency key for either ending (`DedupRunCompletedV1`,
+  `contracts/events/payloads.go`, unchanged). Still open: no relay reads this
+  context's outbox (`cmd/pipeline-worker` holds the store only), and no
+  Content or Workflow consumer reads `outcome`. Both are owner work.
 - **Status for `model_may_not_decide`** (422 here; 409 in Content for a
   different, state-based cause) and **for `refused`** (503 grouping retryable
   and non-retryable causes). Owner: context owner.
