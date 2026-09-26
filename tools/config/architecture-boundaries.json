@@ -1,5 +1,5 @@
 {
-  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. The rule forbidding internal/workflowops from importing internal/*/adapters/outbound was removed in ADR-0027: its stated intent was that a process manager never reads a FOREIGN repository, which the cross-context rule already enforces, while as written it also forbade Workflow Operations from persisting its own runs. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. The layers table below is read by tools/archcheck, not merely described by it: editing it changes what the analyzer allows.",
+  "$comment": "Named prohibitions, each with the reason a reviewer reads when the rule fires. The rule forbidding internal/workflowops from importing internal/*/adapters/outbound was removed in ADR-0027: its stated intent was that a process manager never reads a FOREIGN repository, which the cross-context rule already enforces, while as written it also forbade Workflow Operations from persisting its own runs. A rule is added in the same pull request as the boundary it protects. A violation is never satisfied by adding the offending file to an allowlist: this repository starts without allowImporters lists on purpose. tools/archcheck reads each layer's mayImport and reason, not merely describes them: editing those changes what the analyzer allows. It does not read a layer's pattern. Which directory belongs to which layer is decided by layerOf in tools/archcheck/main.go; the pattern field records that classification for the reader and must be changed together with it. allowedImportCycles is not read either: it records that no import cycle is admitted, which the Go toolchain already refuses.",
   "schemaVersion": 1,
   "module": "github.com/COPUR/daily-ev-news-serverless-go",
   "layers": {
@@ -132,6 +132,22 @@
       "reason": "Model providers are reached only through the governed model-gateway port; no context calls a provider strategy directly (P-23, AI-001..006)."
     }
   ],
+  "forbiddenStandardLibrary": [
+    {
+      "layers": [
+        "domain",
+        "application"
+      ],
+      "prefix": "net/http",
+      "reason": "P-12, DEVELOPMENT_PLAN section 2.2, DOMAIN_AND_INTEGRATION_ARCHITECTURE section 9: net/http is a transport. Domain and application import the standard library, but not the part of it that is an inbound or outbound adapter; request, response and client types belong in adapters/inbound, adapters/outbound or internal/platform."
+    }
+  ],
+  "testOnlyPackages": [
+    {
+      "path": "internal/sharedkernel/tenanttest",
+      "reason": "P-06, P-07: tenanttest mints TenantContexts from fabricated admission decisions so tests can exercise Tenant A, Tenant B and Platform. Shipped code that imports it holds a way to obtain a scope without admission. Only _test.go files and the test/ position may import it."
+    }
+  ],
   "forbiddenPackageNames": {
     "names": [
       "utils",
@@ -175,6 +191,71 @@
       "internal/sharedkernel/tenanttest"
     ],
     "reason": "P-06: there is no sentinel, default or fabricated platform tenant. A hard-coded tenant id in shipped code is either a back door or a test that escaped."
+  },
+  "keyLiterals": {
+    "literals": [
+      "TENANT#",
+      "PLATFORM#"
+    ],
+    "segmentPattern": "[A-Z][A-Z0-9_]+#|#[A-Z][A-Z0-9_]+",
+    "exemptSuffixes": [
+      "_test.go"
+    ],
+    "exemptPackages": [
+      "internal/platform/keygrammar",
+      "internal/sharedkernel"
+    ],
+    "pendingMigration": [
+      {
+        "path": "internal/acquisition/adapters/outbound",
+        "removedBy": [
+          "DKP-05",
+          "DKP-13"
+        ],
+        "reason": "keys.go files policies and runs under a bare tenant partition, receipts under TENANT#<t>#RUN#<id>, platform definitions under PLATFORM#SOURCE (DKB-11) and a SEQ# outbox. DKP-05 re-keys them to the clause 2 grammar and moves definitions to PLATFORM#SOURCE#<definitionId>; DKP-13 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+      },
+      {
+        "path": "internal/catalog/adapters/outbound",
+        "removedBy": [
+          "DKP-08",
+          "DKP-12"
+        ],
+        "reason": "memory.go and repository.go file imports, sources and products under #CATALOG partitions with IMPORT#/PRODUCT#/HASH# sort keys and a SEQ# outbox. DKP-08 re-keys them; DKP-12 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+      },
+      {
+        "path": "internal/content/adapters/outbound",
+        "removedBy": [
+          "DKP-02",
+          "DKP-10"
+        ],
+        "reason": "keys.go files every article under a bare tenant partition with ARTICLE# sort keys, a #STATE# index with RFC3339Nano times (DKB-06) and a SEQ# outbox. DKP-02 re-keys articles to TENANT#<t>#ARTICLE#<id> with META and REV# children and the day-bucketed state list; DKP-10 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+      },
+      {
+        "path": "internal/dedup/adapters/outbound",
+        "removedBy": [
+          "DKP-06",
+          "DKP-14"
+        ],
+        "reason": "keys.go and candidates.go file runs, clusters, members, proposals and candidates under #DEDUP partitions, with a SEQ# outbox. DKP-06 re-keys them and adds the ARTICLE# pointer item (DKB-10); DKP-14 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+      },
+      {
+        "path": "internal/newsletter/adapters/outbound",
+        "removedBy": [
+          "DKP-03",
+          "DKP-15"
+        ],
+        "reason": "keys.go files documents and bodies under #NEWSLETTER partitions with DOC#/HASH# sort keys and a SEQ# outbox. DKP-03 re-keys documents with VER# children; DKP-15 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+      },
+      {
+        "path": "internal/workflowops/adapters/outbound",
+        "removedBy": [
+          "DKP-07",
+          "DKP-11"
+        ],
+        "reason": "memory.go files runs and idempotency keys under #WORKFLOW partitions with RUN#/KEY# sort keys and a SEQ# outbox. DKP-07 re-keys runs and moves idempotency to TENANT#<t>#IDEMPOTENCY#<operation>#<key> (DKB-13); DKP-11 moves the outbox to OUTBOX#V#. An earlier slice that clears everything but the legacy outbox narrows this entry's path to the one file still holding it; the later slice deletes the entry. archcheck reports the entry as stale once its path holds no key literal, so it cannot outlive the keys it covers."
+      }
+    ],
+    "reason": "ADR-0003 clause 2 and its 2026-09-24 amendment, DKB-02, P-16, P-30: a DynamoDB key is rendered by internal/platform/keygrammar from a DataScope and typed segments, never spelled by hand. Six contexts each hand-built keys that drifted from the grammar the same way and nothing failed. The rule refuses the scope prefixes TENANT# and PLATFORM#, and any upper-case key segment joined by '#' (\"#OUTBOX\", \"ARTICLE#\"), because every context renders its scope through DataScope.String() and appends segments to it, so a rule that looked for TENANT# alone would see one context in six. internal/platform/keygrammar is exempt because it is the renderer, internal/sharedkernel for DataScope.String's rendering. _test.go files are exempt: golden and isolation tests assert literal keys on purpose, and a test writes no table. The pendingMigration list is the explicit, shrinking set of packages whose keys predate the grammar, each with the plan slices that remove it."
   },
   "domainPurity": {
     "forbiddenStructTags": [

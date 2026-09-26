@@ -79,10 +79,15 @@ type RunCompleted struct {
 	DuplicateCount uint32
 }
 
-// RunFailed records a pass that stopped, and why.
+// RunFailed records a pass that stopped, and why. It carries the threshold the
+// pass was admitted under and the candidates it had loaded (0 if it stopped
+// before loading any), so a failure is announced with the same policy record
+// as a completion. It decided nothing, so it carries no cluster counts.
 type RunFailed struct {
 	eventBase
-	Reason string
+	Reason         string
+	ThresholdBits  int
+	CandidateCount uint32
 }
 
 // ClusterFormed records one decision: these articles are one story and this is

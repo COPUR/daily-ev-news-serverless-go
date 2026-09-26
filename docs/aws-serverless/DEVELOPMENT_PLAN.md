@@ -93,7 +93,7 @@ docs/                   architecture/ adr/ runbooks/ threat-model/ plus the exis
 
 | Tool | Purpose | Introduced |
 | --- | --- | --- |
-| `tools/archcheck` | `go/analysis` fitness: import rules, cycles, context isolation, deployable mapping, scope-first ports, forbidden dumping grounds, `ObjectStorage` adapter placement | WP-1.2 |
+| `tools/archcheck` | Syntax-only fitness analyzer (`go/parser`, no type information): import rules, cycles, context isolation, deployable mapping, scope-first ports, forbidden dumping grounds, `ObjectStorage` adapter placement | WP-1.2 |
 | `tools/tracecheck` | Generates the traceability report from `requirements/requirements.yaml`; fails on orphan IDs, missing owners, unreferenced deployables/tables/queues/roles/alarms, missing `DataScope` on tenant-facing contracts | WP-1.3 |
 | `tools/releasecheck` | Verifies bundle manifest, hashes, signatures, SBOM/provenance subjects and exact release SHA before promotion | WP-2.8 |
 | `tools/repocheck` | Branch-naming standard, repository hygiene (user-home path literals, external e-mail literals, secret-like literals), dependency allowlist/forbidden list and inventory, documentation integrity including route-catalogue coverage (every `/v1` route appears in the API operation BOM and OpenAPI); the Go port of the current platform's `check_branch_naming`, `check_repo_hygiene`, `check_dependency_guardrails` and `check_docs_integrity` | WP-1.1 |
