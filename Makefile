@@ -31,6 +31,10 @@ test-unit: ## Run the unit tests under the race detector
 test-fuzz: ## Run the seeded fuzz targets briefly
 	$(GO) test -run '^$$' -fuzz 'FuzzParseTenantId' -fuzztime 10s ./internal/sharedkernel/
 	$(GO) test -run '^$$' -fuzz 'FuzzTenantIdRoundTrip' -fuzztime 10s ./internal/sharedkernel/
+	$(GO) test -run '^$$' -fuzz 'FuzzDistinctInputsRenderDistinctKeys' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzKeyTimeSortsAsTime' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzPendingOutboxKeysAreInjectiveAndRoundTrip' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzOpenNeverPanicsNorAcceptsAMutation' -fuzztime 10s ./internal/platform/cursor/
 
 # The isolation tests live in several packages, so this runs across the module.
 # Pointing it at one directory is how the gate passes while testing nothing.
@@ -74,7 +78,9 @@ tidy-check: ## Fail if go.mod or go.sum would change
 .PHONY: cover
 cover: ## Enforce the per-layer coverage floors
 	@mkdir -p $(BUILD_DIR)
-	$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > /dev/null
+	@$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > $(BUILD_DIR)/cover-test.log 2>&1 || \
+		{ echo "cover: tests failed under coverage; failing output from $(BUILD_DIR)/cover-test.log:"; \
+		  grep -E '^(--- FAIL|FAIL|panic:)|_test\.go:[0-9]+:' $(BUILD_DIR)/cover-test.log | head -200; exit 1; }
 	$(GO) run ./tools/covercheck $(BUILD_DIR)/coverage.out
 
 .PHONY: build-arm64

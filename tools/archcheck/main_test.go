@@ -554,3 +554,304 @@ func Read(m Money) int { return m.Value() }
 		}
 	}
 }
+
+// assertQuiet fails if rule fired; it is the negative half of assertRule.
+func assertQuiet(t *testing.T, found []finding, rule string) {
+	t.Helper()
+	for _, f := range found {
+		if f.rule == rule {
+			t.Fatalf("rule %q fired on legitimate code: %s:%d %s", rule, f.file, f.line, f.detail)
+		}
+	}
+}
+
+// Being in the standard library is not the same as being inward. The import
+// table names net/http among what domain and application must not import
+// (DEVELOPMENT_PLAN §2.2, DOMAIN_AND_INTEGRATION_ARCHITECTURE §9).
+func TestTransportFromTheStandardLibraryIsRefusedInCore(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"net/http in domain": {
+			"internal/news/domain/article.go": "package domain\n\nimport _ \"net/http\"\n",
+		},
+		"net/http in application": {
+			"internal/news/application/service.go": "package application\n\nimport _ \"net/http\"\n",
+		},
+		"a net/http subpackage in application": {
+			"internal/news/application/service.go": "package application\n\nimport _ \"net/http/httputil\"\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRule(t, run(t, files), "stdlib-in-core")
+		})
+	}
+}
+
+func TestTheRestOfTheStandardLibraryAndTransportInAdaptersAreAllowed(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/domain/article.go":           "package domain\n\nimport (\n\t_ \"errors\"\n\t_ \"strings\"\n\t_ \"time\"\n)\n",
+		"internal/news/application/service.go":      "package application\n\nimport _ \"net/url\"\n",
+		"internal/news/adapters/inbound/handler.go": "package inbound\n\nimport _ \"net/http\"\n",
+		"internal/platform/httpclient/client.go":    "package httpclient\n\nimport _ \"net/http\"\n",
+		"cmd/news-api/main.go":                      "package main\n\nimport _ \"net/http\"\n\nfunc main() {}\n",
+	})
+	assertQuiet(t, found, "stdlib-in-core")
+}
+
+// The context package is recognised by its import path, not its local name.
+func TestScopeParameterRuleSeesThroughARenamedContextImport(t *testing.T) {
+	for name, body := range map[string]string{
+		"renamed": `package application
+
+import ctxpkg "context"
+
+type Service struct{}
+
+func (Service) Read(c ctxpkg.Context, id string) error { return nil }
+`,
+		"dot-imported": `package application
+
+import . "context"
+
+type Service struct{}
+
+func (Service) Read(c Context, id string) error { return nil }
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{"internal/content/application/service.go": body})
+			assertRule(t, found, "scope-parameter")
+		})
+	}
+}
+
+// A package that is not the standard library's context, imported under the
+// name context, does not make a parameter a request context.
+func TestScopeParameterRuleIgnoresAnUnrelatedPackageNamedContext(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/domain/context.go": "package domain\n\ntype Context struct{}\n",
+		"internal/content/application/service.go": `package application
+
+import context "` + testModule + `/internal/content/domain"
+
+type Service struct{}
+
+func (Service) Describe(c context.Context) string { return "" }
+`,
+	})
+	assertQuiet(t, found, "scope-parameter")
+}
+
+// A port that drops its context has not stopped reaching a store; it has only
+// stopped being checked.
+func TestScopeParameterRuleFiresOnAPortMethodWithoutAContext(t *testing.T) {
+	for name, method := range map[string]string{
+		"handed an id":          "Load(id string) (string, error)",
+		"handed a value only":   "Put(body []byte)",
+		"handed nothing, fails": "All() ([]string, error)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{
+				"internal/content/application/ports.go": "package application\n\ntype Repository interface {\n\t" + method + "\n}\n",
+			})
+			assertRule(t, found, "scope-parameter")
+		})
+	}
+}
+
+func TestScopeParameterRuleIsQuietOnScopedAndPureProviderPorts(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/sharedkernel/k.go": "package sharedkernel\n",
+		"internal/content/application/ports.go": `package application
+
+import (
+	"time"
+
+	sk "` + testModule + `/internal/sharedkernel"
+)
+
+type Repository interface {
+	Load(scope sk.DataScope, id string) (string, error)
+	Watch(caller *sk.TenantContext, id string) error
+}
+
+type Admission interface {
+	Admit(subject string) (sk.AdmissionDecision, error)
+}
+
+type Clock interface{ Now() time.Time }
+
+type Identifiers interface{ New() string }
+
+type Event interface{ isEvent() }
+`,
+	})
+	assertQuiet(t, found, "scope-parameter")
+}
+
+// Case and constant concatenation do not change what a sentinel is.
+func TestTenantSentinelVariantsAreRefused(t *testing.T) {
+	cases := map[string]string{
+		"title case":            "package application\n\nconst scope = \"Global\"\n",
+		"upper case":            "package application\n\nconst scope = \"GLOBAL\"\n",
+		"mixed-case public":     "package application\n\nconst scope = \"Public\"\n",
+		"mixed-case platform":   "package application\n\nconst partition = \"tenant#PLATFORM\"\n",
+		"concatenated":          "package application\n\nconst scope = \"glo\" + \"bal\"\n",
+		"concatenated in parts": "package application\n\nvar partition = (\"TENANT#\" + \"plat\") + \"form\"\n",
+		"concatenated id":       "package application\n\nconst tenant = \"tnt_\" + \"3f7k29qd8m4xz6b1vn5htgprwc\"\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{"internal/news/application/service.go": body})
+			assertRule(t, found, "tenant-sentinel")
+		})
+	}
+}
+
+func TestTenantSentinelMatchingIsNotASubstringMatch(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/news/application/service.go": `package application
+
+const (
+	adverb    = "Globally"
+	noun      = "publicity"
+	prefix    = "tnt_"
+	partition = "TENANT#"
+)
+
+func key(id string) string { return partition + id }
+
+func glob(suffix string) string { return "glo" + suffix }
+`,
+	})
+	assertQuiet(t, found, "tenant-sentinel")
+}
+
+// A context read is a context read whatever expression holds the context.
+func TestContextValueRuleFiresOnEveryRecognisableContext(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a Context() call": {
+			"internal/content/application/read.go": `package application
+
+import "context"
+
+type carrier interface{ Context() context.Context }
+
+func read(r carrier) any { return r.Context().Value("tenant") }
+`,
+		},
+		"a struct field declared in a sibling file": {
+			"internal/content/application/handler.go": `package application
+
+import "context"
+
+type handler struct{ ctx context.Context }
+`,
+			"internal/content/application/read.go": `package application
+
+func (h handler) read() any { return h.ctx.Value("tenant") }
+`,
+		},
+		"a local assigned from a context": {
+			"internal/content/application/read.go": `package application
+
+import "context"
+
+type carrier interface{ Context() context.Context }
+
+func read(r carrier) any {
+	c := r.Context()
+	return c.Value("tenant")
+}
+`,
+		},
+		"a context-package constructor": {
+			"internal/content/domain/read.go": `package domain
+
+import "context"
+
+func read() any { return context.Background().Value("tenant") }
+`,
+		},
+		"a renamed import": {
+			"internal/content/application/with.go": `package application
+
+import ctxpkg "context"
+
+func read(c ctxpkg.Context) any { return c.Value("tenant") }
+
+func with(c ctxpkg.Context) ctxpkg.Context { return ctxpkg.WithValue(c, "k", 1) }
+`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRule(t, run(t, files), "context-value")
+		})
+	}
+}
+
+func TestContextValueRuleIsQuietOnValueMethodsOfOtherTypes(t *testing.T) {
+	found := run(t, map[string]string{
+		"internal/content/application/cache.go": `package application
+
+import (
+	"context"
+	"reflect"
+	"sync/atomic"
+)
+
+type Cache struct{}
+
+func (Cache) Value(key string) string { return key }
+
+type Nullable struct{}
+
+func (Nullable) Value() (any, error) { return nil, nil }
+
+type holder struct {
+	ctx     context.Context
+	cache   Cache
+	current atomic.Value
+}
+
+func (h holder) read(n Nullable) any {
+	_, _ = n.Value()
+	_ = reflect.ValueOf(h).Field(0)
+	_ = h.current.Load()
+	return h.cache.Value("k")
+}
+`,
+	})
+	assertQuiet(t, found, "context-value")
+}
+
+// The tenant fixtures mint admitted contexts from fabricated decisions. Shipped
+// code that imports them holds a way to a scope without admission.
+func TestTheTenantFixturesAreTestOnly(t *testing.T) {
+	importFixtures := "import _ \"" + testModule + "/internal/sharedkernel/tenanttest\"\n"
+	for name, file := range map[string][2]string{
+		"from application":        {"internal/content/application/service.go", "application"},
+		"from an inbound adapter": {"internal/content/adapters/inbound/handler.go", "inbound"},
+		"from a composition root": {"cmd/content-api/main.go", "main"},
+		"from a tool":             {"tools/seed/main.go", "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			found := run(t, map[string]string{
+				"internal/sharedkernel/tenanttest/paired.go": "package tenanttest\n",
+				file[0]: "package " + file[1] + "\n\n" + importFixtures,
+			})
+			assertRule(t, found, "test-only-import")
+		})
+	}
+}
+
+func TestTheTenantFixturesMayBeImportedByTests(t *testing.T) {
+	importFixtures := "import _ \"" + testModule + "/internal/sharedkernel/tenanttest\"\n"
+	found := run(t, map[string]string{
+		"internal/sharedkernel/tenanttest/paired.go":        "package tenanttest\n",
+		"internal/sharedkernel/tenanttest/paired_test.go":   "package tenanttest_test\n\n" + importFixtures,
+		"internal/content/application/service_test.go":      "package application\n\n" + importFixtures,
+		"internal/content/adapters/inbound/handler_test.go": "package inbound\n\n" + importFixtures,
+		"test/localconsole/admission.go":                    "package localconsole\n\n" + importFixtures,
+	})
+	assertQuiet(t, found, "test-only-import")
+}
