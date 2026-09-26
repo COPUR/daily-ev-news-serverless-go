@@ -2568,6 +2568,106 @@ correct it.
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**.
 
+---
+## 2026-09-24 — The DynamoDB key design against ADR-0003
+
+A read-only data-architecture review compared the proposed key builders and
+golden records in every context's in-memory outbound adapter against
+ADR-0003, ADR-0004, ADR-0012, Pool section 6 and BOM DATA-11/13. Its findings
+are recorded as a remediation backlog in
+[`docs/architecture/DATA_KEY_DESIGN_BACKLOG.md`](../architecture/DATA_KEY_DESIGN_BACKLOG.md)
+(DKB-01..DKB-13) rather than fixed here, because nearly every fix changes a key
+and waits on one grammar decision by the data architecture owner (DKB-01).
+
+| # | Finding | Backlog |
+| --- | --- | --- |
+| DK-1 | No cross-tenant read path and no identifier-splicing path: `DataScope` is sealed, builders refuse unset and platform scope, identifiers exclude `#` | — (no action) |
+| DK-2 | Every context files a tenant, or a tenant's context, under one partition instead of ADR-0003 clause 2's per-aggregate `PK=TENANT#<t>#<TYPE>#<aggregateId>` | DKB-01, DKB-02 |
+| DK-3 | Article revisions and newsletter versions grow as lists inside one item and can exceed NFR-CAP-001's 256 KiB item budget | DKB-03, DKB-04 |
+| DK-4 | Tenant Management merges DATA-11's ORCH and protected AUTH namespaces under one bare `TENANT#<id>` | DKB-05 |
+| DK-5 | Content's state-index sort key uses `RFC3339Nano`, which does not sort as text, and lacks the day bucket | DKB-06 |
+| DK-6 | Outbox keys depend on an in-memory counter, pending work is found by filtering, and ADR-0004's sparse pending index is absent | DKB-07 |
+| DK-7 | Inventory attribute, inbox builders, erasure-aware replay, a Duplicate Resolution pointer item, Acquisition's DATA-13 split, signed cursors and an idempotency key with operation and fingerprint are missing | DKB-08..DKB-13 |
+
+### Not done and why
+
+No key, record or golden file was changed. Changing them before DKB-01 would
+set the grammar by pull request instead of by ADR (P-05), and each fix belongs
+to one bounded context's pull request. Capacity, skew and cost were not
+estimated, because no named-query estimate exists yet (P-04).
+
+### Verification performed
+
+Each finding was traced to its source line and the ADR clause or BOM row it is
+compared against, on `main` at `bf57f43`. `python3 scripts/verify_artifacts.py`
+passes and the manifest was regenerated **last**.
+
+---
+## 2026-09-24 — DKP-01: one key grammar, and a rule that refuses keys built by hand
+
+Slice DKP-01 of the [data key design plan](../architecture/DATA_KEY_DESIGN_IMPLEMENTATION_PLAN.md)
+(backlog DKB-02 and the format half of DKB-06), built against ADR-0003's
+proposed 2026-09-24 amendment (clause 2 and new clause 11). It is Proposed code
+under the ADR-0021 exception, has no authority, and migrates no context's
+builders. It is not merged, so the backlog row is not updated here (plan
+section 5 item 5).
+
+| # | Change | Evidence |
+| --- | --- | --- |
+| DKP1-1 | New package `internal/platform/keygrammar` renders every ADR-0003 clause 2 and clause 11 form from a `DataScope` and typed segments: aggregate and platform partitions, DATA-11 `ORCH` and `AUTH` namespaces as separate functions returning separate key types, ADR-0004 clause 6's inbox key, Pool section 6's idempotency key, `META`, `<LABEL>#<020d>` children, composite sort keys, `OUTBOX#V#<020d>#<03d>`, tenant-leading and platform GSI listings with a mandatory fixed bucket, and the clause 9 inventory pair. `KeyTime` is fixed at 30 bytes in UTC; `DayBucket` is the UTC day. `BucketSchemeV1` has a count of one (clause 11.6). Tokens are upper-case, identifiers carry no `#`, control character or white space, and the tokens that open a structural form are reserved, so no generic key is a prefix of an `AUTH`, `ORCH`, inbox, idempotency or inventory key | `TestEveryFormRendersItsNamedShape` pins each rendering; six `TestTenantIsolation...` tests with Tenant A, Tenant B and platform positives and negatives; `FuzzDistinctInputsRenderDistinctKeys` and `FuzzKeyTimeSortsAsTime` in `make test-fuzz`. Removing the `#` check from identifiers makes the first fuzz target fail within a second |
+| DKP1-2 | New archcheck rule `key-literal`, configured as `keyLiterals` in `tools/config/architecture-boundaries.json`. It refuses string literals, and all-literal concatenations, that contain `TENANT#` or `PLATFORM#` or match an upper-case key segment joined by `#`, outside `internal/platform/keygrammar`, `internal/sharedkernel` and `_test.go` files | A seeded `"TENANT#"` in Tenant Management's outbound adapter and a seeded `"#ORCH"` in CPO Intelligence's each fail `make archcheck`; `tools/archcheck/keyliteral_test.go` has positive, negative, exemption and real-tree cases |
+| DKP1-3 | The rule's exemption list, `pendingMigration`, holds one entry per context that still spells keys: Acquisition, Catalog, Content, Duplicate Resolution, Newsletter and Workflow Operations, each with the plan slices that remove it. An entry whose path still exists but no longer covers a key literal is reported as `key-literal-exemption-stale`, so the list can only shrink | `TestKeyLiteralPendingMigrationIsPerPathAndShrinks`, `TestTheRealTreeHonoursTheKeyLiteralRule` |
+| DKP1-4 | `cmd/pipeline-worker`'s in-memory collected-body map was keyed by `scope.String() + "#RAWITEM#" + id`. It is now keyed by a comparable struct of scope and raw item id, so a composition root spells no storage key and needs no exemption | `TestTenantIsolationACollectedBodyIsReachableOnlyInItsOwnScope` |
+
+### Decisions a reviewer should check
+
+- **The rule is wider than the ADR's wording.** ADR-0003's amendment names the
+  literals `TENANT#` and `PLATFORM#`. Every context renders its scope through
+  `DataScope.String()` and appends segments to it, so only Acquisition spells
+  `TENANT#` or `PLATFORM#` at all. A rule that looked for those two alone
+  would exempt one context and leave five unguarded, which is the drift
+  DKB-02 exists to stop. The added segment pattern makes the rule match the
+  amendment's stated intent: a hand-built key fails the build. The ADR text
+  is unchanged; the owner may narrow the pattern, or record the wider rule in
+  the amendment.
+- **Each exemption names two slices, not one.** The plan has each re-key
+  slice (DKP-02..08) remove its context's entry, but every context's legacy
+  `SEQ#` outbox is replaced by a later outbox slice (DKP-10..15). An entry
+  therefore names both. The re-key slice narrows the entry's path to the one
+  file still holding the outbox key; the outbox slice deletes it.
+- **Tenant Management has no entry.** Its key is `DataScope.String()`
+  without any literal, which a syntax-only rule cannot see. DKP-04 still
+  removes `TenantPartitionKey`. After the context slices land, a shared-kernel
+  change can stop `DataScope.String()` rendering a key-shaped value.
+- **The inbox key follows ADR-0004 clause 6, not the plan.** DKP-10's row reads
+  `TENANT#<t>#INBOX#<consumer>` with a claim key per event id. ADR-0003 clause
+  11.5 keeps ADR-0004's one claim per partition,
+  `TENANT#<t>#INBOX#<consumer>#<kind>#<messageId>`, and that is what is
+  built. The inbox kind is the closed set `FACT`, `COMMAND`, `RESULT` from
+  Pool section 6's note on message ids.
+- **Forms chosen here because no document fixes them.** A bucket renders as a
+  three-digit index (`000`), so counts up to 1000 keep the key's shape. The
+  inventory bucket is chosen by hashing the base partition, so all items of one
+  aggregate share a bucket. An outbox key refuses aggregate version zero.
+- **Not built: the cell outbox index.** No document fixes the width of
+  `CELL#<cellId>#OUTBOX#<timeBucket>#<fixedShard>`'s time bucket (hour, day,
+  or another width), and choosing it would decide DKP-10's sizing before its
+  named query exists (P-04, clause 5). DKP-10 records the width and adds the
+  builder.
+
+### Not done and why
+
+- No context's key builders were changed. Each context's own slice does that.
+- `docs/aws-serverless/INVARIANTS_AND_BOUNDARIES.md` section 3.2 still lists
+  nine archcheck rules. It already predated `stdlib-in-core` and
+  `test-only-import`, and the context slices will update it along with their
+  own rows.
+
+### Verification performed
+
+`gofmt`, `go vet ./...`, `go test -race ./...` and `go run ./tools/archcheck .`
+are clean. `make verify` passes, and the manifest was regenerated **last**.
+
 ## 2026-09-24 — SR-2, step 1: one safe rendering of a logged cause
 
 Structure review finding SR-2 (recorded on the data-key branch) found the

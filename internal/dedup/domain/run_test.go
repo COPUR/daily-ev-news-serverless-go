@@ -127,6 +127,56 @@ func TestAFailedPassDecidesNothing(t *testing.T) {
 	}
 }
 
+// A failed pass records the threshold it was admitted under and the candidates
+// it had loaded, so the fact announcing it is as reproducible as a completion
+// (ADR-0024 decision 7). A pass that failed before loading anything says 0.
+func TestAFailedPassRecordsTheThresholdAndCandidateCountItRanUnder(t *testing.T) {
+	p := tenanttest.Paired(t)
+	five, err := domain.NewThreshold(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		start      bool
+		candidates uint32
+	}{
+		{name: "failed while comparing", start: true, candidates: 3},
+		{name: "failed before loading candidates", start: false, candidates: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, _, err := domain.AcceptRun(p.A.Scope, runId(t), five, t0)
+			if err != nil {
+				t.Fatalf("AcceptRun: %v", err)
+			}
+			if tc.start {
+				if _, err := run.Start(tc.candidates, t0); err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+			}
+			events, err := run.Fail("the candidates could not be compared", t0.Add(time.Minute))
+			if err != nil {
+				t.Fatalf("Fail: %v", err)
+			}
+			if len(events) != 1 {
+				t.Fatalf("failing a run produced %v", names(events))
+			}
+			failed, ok := events[0].(domain.RunFailed)
+			if !ok {
+				t.Fatalf("the failure fact is %T", events[0])
+			}
+			if failed.ThresholdBits != 5 || failed.CandidateCount != tc.candidates ||
+				failed.Reason != "the candidates could not be compared" {
+				t.Errorf("the failure fact is %+v, want threshold 5 and %d candidates", failed, tc.candidates)
+			}
+			if failed.AggregateId() != run.Id().String() || failed.AggregateVersion() != run.Version() ||
+				!failed.Scope().Equal(p.A.Scope) {
+				t.Errorf("the failure fact does not name its run: %+v", failed)
+			}
+		})
+	}
+}
+
 // The state table is the specification, self-transitions included.
 func TestTheRunStateTableIsTheSpecification(t *testing.T) {
 	legal := map[string]bool{
