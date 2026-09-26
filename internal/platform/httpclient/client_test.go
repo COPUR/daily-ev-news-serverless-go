@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -230,6 +231,46 @@ func TestDoTimesOut(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline cause not preserved: %v", err)
+	}
+}
+
+// headerTimeout is the error the transport returns when its response-header
+// timer fires: a net.Error that reports a timeout and, like net/http's own
+// timeoutError, matches context.DeadlineExceeded although no context expired.
+type headerTimeout struct{}
+
+func (headerTimeout) Error() string     { return "net/http: timeout awaiting response headers" }
+func (headerTimeout) Timeout() bool     { return true }
+func (headerTimeout) Temporary() bool   { return true }
+func (headerTimeout) Is(err error) bool { return err == context.DeadlineExceeded }
+
+// The transport's response-header timer and the request's context deadline are
+// the same policy timeout. When the timer fires first the context is still
+// live, and the timeout must carry the deadline cause all the same; before,
+// that depended on which timer won, and TestDoTimesOut failed intermittently.
+func TestATransportTimerThatBeatsTheContextStillReportsTheDeadline(t *testing.T) {
+	ctx := context.Background()
+	err := classifyTransportError(ctx, headerTimeout{})
+	if ClassOf(err) != ClassTimeout {
+		t.Fatalf("class = %q, want timeout", ClassOf(err))
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline cause not preserved: %v", err)
+	}
+	if strings.Contains(err.Error(), "awaiting response headers") {
+		t.Errorf("the transport's own text reached the error string: %v", err)
+	}
+}
+
+// A transport error that reports a cancellation while the request's context
+// is still live keeps that cause rather than none.
+func TestATransportCancellationBeforeTheContextKeepsItsCause(t *testing.T) {
+	err := classifyTransportError(context.Background(), fmt.Errorf("round trip: %w", context.Canceled))
+	if ClassOf(err) != ClassTimeout {
+		t.Fatalf("class = %q, want timeout", ClassOf(err))
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation cause not preserved: %v", err)
 	}
 }
 
