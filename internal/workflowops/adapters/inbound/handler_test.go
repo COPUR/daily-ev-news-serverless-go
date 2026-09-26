@@ -630,6 +630,41 @@ func TestStartRunHonoursANamedRunIdAndTrimsTheKey(t *testing.T) {
 	}
 }
 
+// The same key naming a different run is a different intent, and it is refused
+// with the catalogue's 409 idempotency_conflict (API_CATALOGUE.md, Idempotency).
+// Neither the body nor the log names the run the key holds, the run asked for,
+// or the key; the stored run is untouched and no second one is recorded.
+func TestStartRunWithTheSameKeyAndAnotherRunIdIs409AndNamesNothing(t *testing.T) {
+	r := newRig(t)
+	a := tenanttest.TenantARaw
+	started := r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
+
+	resp, raw := r.do(http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": unknownRun})
+	expectRefusal(t, resp, raw, http.StatusConflict, "idempotency_conflict")
+
+	body, logs := string(raw), r.logs.String()
+	for _, leak := range []string{namedRun, unknownRun, nightlyKey, "workflow_"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("the refusal names %q: %s", leak, body)
+		}
+	}
+	for _, leak := range []string{namedRun, unknownRun, nightlyKey} {
+		if strings.Contains(logs, leak) {
+			t.Errorf("the log names %q: %s", leak, logs)
+		}
+	}
+	if !strings.Contains(logs, `"errorCode":"idempotency_conflict"`) || !strings.Contains(logs, `"status":409`) {
+		t.Errorf("the log lacks the refusal: %s", logs)
+	}
+	if r.store.runsIn(r.pair.A.Scope) != 1 {
+		t.Errorf("tenant A holds %d runs after the refusal, want 1", r.store.runsIn(r.pair.A.Scope))
+	}
+	// The genuine replay still answers 202 with the run, as it did before.
+	if again := r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun}); !again.Reused || again.RunId != started.RunId || again.Version != started.Version {
+		t.Errorf("the genuine replay answered %+v, want %+v reused", again, started)
+	}
+}
+
 // --- runs.get and runs.list -----------------------------------------------------
 
 func TestGetRunAnswers200WithTheRunState(t *testing.T) {
@@ -956,6 +991,10 @@ func TestEveryRefusalCodeIsReachable(t *testing.T) {
 		{"retry_exhausted: a review stage with its budget spent", http.StatusConflict, "retry_exhausted", func(t *testing.T, r *rig) request {
 			r.store.seed(t, storedRun(t, r.pair.A.Scope, namedRun, domain.StateAwaitingReview, domain.StageReview, domain.MaxAttemptsPerStage, "", r.pair.Now))
 			return request{http.MethodPost, runPath(a, namedRun) + "/resumption", version(3)}
+		}},
+		{"idempotency_conflict: the key already names a different run", http.StatusConflict, "idempotency_conflict", func(t *testing.T, r *rig) request {
+			r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
+			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": unknownRun}}
 		}},
 		{"reason_required: failing a stage without saying why", http.StatusUnprocessableEntity, "reason_required", func(t *testing.T, r *rig) request {
 			started := r.startRun(a, startBody(nightlyKey))
