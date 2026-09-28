@@ -2667,3 +2667,103 @@ section 5 item 5).
 
 `gofmt`, `go vet ./...`, `go test -race ./...` and `go run ./tools/archcheck .`
 are clean. `make verify` passes, and the manifest was regenerated **last**.
+
+## 2026-09-24 — SR-2, step 1: one safe rendering of a logged cause
+
+Structure review finding SR-2 (recorded on the data-key branch) found the
+inbound transport helpers copied into all eight contexts, and Acquisition's
+log-safety fix in none of the other seven. This entry records the first of
+the steps SR-2 proposed: the shared package, before any context moves onto it.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-1 | **One rendering of an error for a log line** | `internal/platform/httpjson.Cause` generalises Acquisition's `causeFor`. It walks `errors.Unwrap` and a multi-error's branches, bounded at 32 links, and keeps only what the typed errors in the chain carry: a context's own application and domain errors through a `Typed` hook the context supplies, `sharedkernel.Error` and the new `DecodeError` as code and detail, an `httpauth.Refusal` as its code. The decoder's `json: unknown field "…"` is reduced to its fixed prefix; anything else is its Go type. A caller's field name, quoted value or header therefore has no path into a log line (P-25) |
+| HJ-2 | **A strict bounded decode whose refusal carries no caller text** | `Decode` reads one document under `http.MaxBytesReader` with `DisallowUnknownFields`, and answers 413 or 400 with a `DecodeError` of a closed code set (too large, empty, truncated, malformed, wrong type, unknown field, second document). The refusal does not wrap the decoder's error, so no walk reaches its text. A type error's `Field` is dropped too: under a map-typed contract field it is a path through keys the caller chose, which is what Newsletter's `decodeCause` logs today |
+| HJ-3 | **One `Write`** | Sets `Content-Type`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and returns an encoding failure for the caller to log through `Cause` rather than logging `err.Error()` itself |
+| HJ-4 | **One page-limit parser** | `PageLimit` answers ASCII decimal digits as their number, saturated at 1,000,000, and anything else as 0, which every use case reads as the default page. The five bounded copies accepted seven digits and zeroed eight; Newsletter's `strconv.Atoi` copy accepted `+5` and any size; Tenant Management trims spaces and passes a negative through. Each context's adoption states which of these it changes |
+| HJ-5 | Tests | Every `DecodeError` code and status; a request whose unknown field is named with caller text, served through `Decode`, `Cause`, `Write` and a captured `slog` JSON handler, leaves the name in neither the log nor the body; an encoding failure renders as its type. Two fuzz targets join `make test-fuzz`: `FuzzCauseOfAnUnknownFieldIsFixed` (any key renders to the same fixed text) and `FuzzPageLimit` |
+
+### What this does not change
+
+No context imports the package yet; each adopts it in its own pull request
+and deletes its copies there, so this change moves no refusal, no status and
+no response byte. Each context keeps its `statusFor` and its closed problem
+set: mapping its domain errors onto answers is its own language, not shared
+knowledge. CPO Intelligence's strict `limit` parameter, which is refused
+rather than defaulted, is a different contract and is not a copy of
+`atoiOrZero`.
+
+### Verification performed
+
+`go test -race` and both fuzz targets for the new package, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 2: Acquisition adopts httpjson
+
+Acquisition is the context whose `causeFor` the shared renderer generalises,
+so it moves first: its behaviour is the reference the other seven are moved
+towards.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-6 | Copies deleted | `decode`, both `write` methods (`Handler` and `PlatformHandler`), `atoiOrZero` and the body of `causeFor` are gone from `internal/acquisition/adapters/inbound`. `causeFor` remains as a one-line call to `httpjson.Cause` with a hook naming `application.Error` and `domain.Error`, the two types the platform package cannot import |
+| HJ-7 | What a log line now says for a decode refusal | The refusal's typed code and a fixed detail (for example `request_body_unknown_field: the body names a field this contract does not have`) where it said `*errors.errorString` or `json: unknown field`. A second document is `request_body_second_document` rather than the untyped `errSecondDocument`, which is deleted |
+| HJ-8 | Page limit | Unchanged for every value up to 1,000,000; a limit of eight or more digits is now the ceiling, which the use case clamps to `MaxPageLimit`, where it was 0, which the use case read as the default page |
+
+### What this does not change
+
+The closed problem set, `statusFor`, `resource`, `sourceProblem` and every
+response byte. `TestRefusalsCarryNoCallerText`, the handler tests and every
+`TestTenantIsolation…` test pass unchanged; the first already sends an
+unknown field named with caller text and asserts that neither the body nor
+the captured log repeats it.
+
+### Verification performed
+
+`go test -race ./internal/acquisition/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 3: Catalog adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-9 | **The leak, reproduced and closed** | `TestTheRefusalLogCarriesNoCallerText` posts a body naming a field with caller text. Against the adapter before this change it fails: `refuse` logged `cause.Error()`, which is `json: unknown field "<the caller's text>"`. It now logs `request_body_unknown_field` and a fixed detail through `causeFor`, which is `httpjson.Cause` with a hook for Catalog's `application.Error` and `domain.Error` |
+| HJ-10 | Copies deleted | `decode`'s body, `write`'s headers and encoder, and `atoiOrZero`. The encoding-failure log line now renders its cause through `causeFor` too, under the key `cause` rather than `error` |
+| HJ-11 | A second document now names its cause | It was refused with a `nil` cause, so the log said nothing about why; it now logs `request_body_second_document`. Its response message is unchanged |
+| HJ-12 | Page limit | As Acquisition (HJ-8): unchanged up to 1,000,000; eight or more digits is now the ceiling, clamped by the use case to `MaxPageLimit`, where it was the default page |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; the handler
+tests and every `TestTenantIsolation…` test pass unchanged. The test rig
+gained `newRigLogging`, which `newRig` now calls with `io.Discard`.
+
+### Verification performed
+
+The new test was run against the adapter before this change and failed on
+the caller's field name in the log; `go test -race ./internal/catalog/...`,
+then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
+
+## 2026-09-24 — SR-2, step 4: Content adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-13 | **The leak, reproduced and closed** | `TestTheRefusalLogCarriesNoCallerText` in `test/editorial` (where Content's handler is wired to real adapters) drafts an article with one extra field named with caller text. Against the adapter before this change it fails on the name in the warning log; it now logs `request_body_unknown_field` through `causeFor`, `httpjson.Cause` with a hook for Content's `application.Error` and `domain.Error` |
+| HJ-14 | Copies deleted | `decode`'s body, `write`'s headers and encoder, and `atoiOrZero`. A second document now logs `request_body_second_document` where it logged no cause; its response message is unchanged. The encoding-failure line logs under `cause` rather than `error` |
+| HJ-15 | **The local credential's refusal reason** | `LocalTokenVerifier.Middleware` logged `err.Error()` at debug level. Every reason `verify` returns was already fixed text, so nothing leaked, but the line was the one `err.Error()` in the adapter's logging that the renderer did not own. The reasons are now a `credentialRefusal` type the hook names (`local_credential_refused: <reason>`), so the next reason added cannot quote a claim without a reviewer seeing a type change |
+| HJ-16 | Page limit | As Acquisition (HJ-8) |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; the handler
+tests in `test/editorial`, `localtoken_test.go` and every
+`TestTenantIsolation…` test pass unchanged. The `test/editorial` rig gained
+`newRigLogging`, which `newRig` now calls with `io.Discard`.
+
+### Verification performed
+
+The new test was run against the adapter before this change and failed on
+the caller's field name in the log; `go test -race ./internal/content/...
+./test/editorial/ ./test/localconsole/`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
