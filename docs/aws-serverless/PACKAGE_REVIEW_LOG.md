@@ -2818,3 +2818,27 @@ The new test was run against the adapter before this change and failed on
 the caller's field name in the log; `go test -race ./internal/dedup/...`,
 then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
+
+## 2026-09-24 — SR-2, step 7: Newsletter adopts httpjson
+
+Newsletter had already closed the decode leak its own way: `decodeCause`
+rebuilt a decoder failure's cause from its structure, which is the idea
+`httpjson.Decode` generalises. It had not closed the rest.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-24 | Copies deleted | `decode`'s body, `decodeCause`, `errUnreadableBody`, `write`'s headers and encoder, and `atoiOrZero`. `refuse` and the encoding-failure line log through `causeFor`, `httpjson.Cause` with a hook for Newsletter's `application.Error` and `domain.Error`. `TestRefusalsLogTheCauseAndTheTenantButNeverTheBody` already sends a field named with caller text and passes unchanged |
+| HJ-25 | **`refuse` still logged `cause.Error()` for everything else** | A port's or a use case's error was logged as its text. It is now the typed chain, with an untyped error by its kind |
+| HJ-26 | **One existing assertion changed, deliberately** | `TestAPortFailureIsAnInternalErrorWithNoDetail` asserted that a port's untyped error text (`table TENANT#missing is unreachable`) reached the log — a text that names a key. It now asserts a cause is logged and that the untyped text is not, as CPO's did (HJ-20). The status, the code and the absence of the text from the body are unchanged |
+| HJ-27 | **Page limit, the drift SR-2 named** | `atoiOrZero` here was `strconv.Atoi` with no upper bound, accepting `+5` as 5. It is now `httpjson.PageLimit`: a signed value is 0, the default page, and a value over 1,000,000 is the ceiling; both are clamped by the use case as before. `-3`, `abc`, `0` and `1000`, the cases `TestListPagesInIdOrderAndClampsTheLimit` sends, answer as they did |
+| HJ-28 | A second document now names its cause | It was refused with a `nil` cause; it now logs `request_body_second_document`. Its response message (`messageSecondDocument`) is unchanged |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; every other
+handler test and every `TestTenantIsolation…` test pass unchanged.
+
+### Verification performed
+
+`go test -race ./internal/newsletter/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
