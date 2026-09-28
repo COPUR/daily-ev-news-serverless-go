@@ -1,11 +1,11 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/domain"
@@ -115,15 +115,8 @@ func (h *Handler) refuseFor(w http.ResponseWriter, r *http.Request, tctx sk.Tena
 }
 
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	if payload == nil {
-		return
-	}
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		h.log.ErrorContext(r.Context(), "workflowops: writing the response failed", slog.String("error", err.Error()))
+	if err := httpjson.Write(w, status, payload); err != nil {
+		h.log.ErrorContext(r.Context(), "workflowops: writing the response failed", slog.String("cause", causeFor(err)))
 	}
 }
 
@@ -142,8 +135,26 @@ func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, status int, cod
 		attrs = append(attrs, slog.String("tenantId", tenant))
 	}
 	if cause != nil {
-		attrs = append(attrs, slog.String("cause", cause.Error()))
+		attrs = append(attrs, slog.String("cause", causeFor(cause)))
 	}
 	h.log.WarnContext(r.Context(), "workflowops: request refused", attrs...)
 	h.write(w, r, status, problem{Code: code, Message: message})
+}
+
+// causeFor renders an error chain for the log as the stable codes and rule
+// details the typed errors carry, and as no more than the kind of error for
+// anything untyped (httpjson.Cause, P-25): a decoder's refusal names the
+// caller's field and a wrapped error may quote the caller's value, and neither
+// belongs in a log line. This context's own typed errors are the ones the
+// platform package cannot name, so they are recognised here.
+func causeFor(err error) string { return httpjson.Cause(err, typedCause) }
+
+func typedCause(err error) (string, string, bool) {
+	switch typed := err.(type) {
+	case *application.Error:
+		return string(typed.Code), typed.Detail, true
+	case *domain.Error:
+		return string(typed.Code), typed.Detail, true
+	}
+	return "", "", false
 }
