@@ -2767,3 +2767,32 @@ The new test was run against the adapter before this change and failed on
 the caller's field name in the log; `go test -race ./internal/content/...
 ./test/editorial/ ./test/localconsole/`, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 5: CPO Intelligence adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-17 | No leak found, and one test now proves it | CPO decodes no body, and every cause its adapter logged was a constant or a domain error with a fixed detail, so no caller text reached the log before this change. `TestTheRefusalLogCarriesNoCallerText` now sends caller text as a query key, as the value of each checked parameter and in a station id, and asserts the log carries a `cpo.` code and never the text |
+| HJ-18 | Copies deleted | `write`'s headers and encoder. `refuse` and the encoding-failure line log through `causeFor`, `httpjson.Cause` with a hook for `application.Error`, `domain.Error` (its `Field` is a contract name and is kept) and `adapterCause` |
+| HJ-19 | The adapter's own refusals keep their text | The seven `errors.New` sentinels in `handler.go` are now an `adapterCause` string type, rendered as `cpo.inbound.refused: <text>`. Left untyped, the renderer would have logged each as `*errors.errorString` |
+| HJ-20 | **One existing assertion changed, deliberately** | `TestTheCauseGoesToTheLogAndNotTheBody` asserted that a port's untyped error text (`dynamodb: throttled`) reached the log. That is the behaviour SR-2 removes: an untyped error from a port may name a key or quote a value, and the renderer logs it by type. The test now asserts the typed chain (`cpo.query.read_failed: platform station read failed <- *errors.errorString`) and that the untyped text is absent. The rest of the test — status, code, route, scope, and nothing in the body — is unchanged |
+
+### What this does not change
+
+The six-code problem set, `statusFor` and every response byte; every other
+handler test and every `TestTenantIsolation…` test pass unchanged. The
+strict `limit` parameter, which is refused rather than defaulted, is kept:
+it is not a copy of `atoiOrZero`.
+
+### What this costs
+
+A port failure is now logged as its type, not its message, until the
+outbound adapter returns a typed error. That is the trade Acquisition made
+first; an operator diagnosing a `read_failed` has the application code, the
+detail and the kind of the underlying error, and the outbound adapter is
+where a richer typed cause belongs.
+
+### Verification performed
+
+`go test -race ./internal/cpointelligence/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
