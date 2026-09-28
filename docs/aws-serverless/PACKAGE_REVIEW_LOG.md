@@ -2891,3 +2891,32 @@ tests and every `TestTenantIsolation…` test pass unchanged.
 
 `go test -race ./internal/workflowops/...`, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 10: a check, so the leak cannot come back
+
+SR-2 is a repeated failure in the sense the working rules use: Acquisition's
+fix existed, and seven adapters written after it repeated the defect. The
+rule is that a repeated finding gets a check, not a reminder.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-39 | **`archcheck` rule `log-cause`** | In a non-test file of a layer named in the new `loggedCauses` section of `tools/config/architecture-boundaries.json` (today `adapters/inbound`), a log call — any `slog` function, or a `Debug`/`Info`/`Warn`/`Error`/`…Context`/`Log`/`LogAttrs` method call with arguments — may not carry an `Error()` call anywhere in its arguments, nor an error-named value (`err`, `cause`, `…Err`) handed to it or to `fmt` inside it. A value passed through any other function first, as `causeFor(err)` is, is not flagged. The reason the finding prints cites P-25 and SR-2 |
+| HJ-40 | The rule was shown to fire on the defect it exists for | Run against `main` before SR-2, it reports exactly the sixteen lines this change removed: `refuse` and `write` in seven `problem.go` files, the administration family's `refuse`, and the local credential's debug line. On this branch it reports nothing. Fixture tests prove five shapes fire, an attribute built into a slice before the call fires, and a rendered cause, an outbound adapter and a test file do not |
+| HJ-41 | The standard is written down first | Development plan §7.4 now says an error reaches a log as its typed codes and details, never its `Error()` text, and names the rule; the `ev-scope-first-go` skill points at it |
+
+### What this does not cover, and why
+
+The rule reads syntax, not types: an error held in a variable with another
+name and handed straight to a log call is not seen. Type-aware checking
+would need `go/types` and a loaded module, which `archcheck` does not do
+today. `cmd/*` and `test/localconsole` log `err.Error()` for start-up
+failures, which carry configuration rather than request text; they are
+outside the configured layers and are not changed here. Outbound adapters
+log nothing today; adding `adapters/outbound` to `loggedCauses.layers` is a
+one-line change when one does.
+
+### Verification performed
+
+`go test ./tools/archcheck/`, `archcheck` against `main` and this branch,
+then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
