@@ -259,5 +259,11 @@
     ],
     "reason": "P-12, P-14: a serialization tag on a domain type couples the model to a wire or a table. Records and DTOs are separate types with explicit mappers and golden tests."
   },
+  "loggedCauses": {
+    "layers": [
+      "adapters/inbound"
+    ],
+    "reason": "P-25: payloads never appear in logs. An error's Error() text is whatever its author chose, and at a transport it is often the caller's: the JSON decoder's refusal names the field the caller wrote. SR-2 found seven inbound adapters logging cause.Error() after the eighth had been fixed; a cause is logged through the adapter's causeFor (internal/platform/httpjson.Cause), which keeps typed codes and details and renders anything else by its type."
+  },
   "allowedImportCycles": []
 }

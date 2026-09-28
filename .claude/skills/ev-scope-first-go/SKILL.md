@@ -77,7 +77,11 @@ The shared kernel that implements the vocabulary is
   `contracts/`.
 - Errors are typed with a stable `errorCode`; payloads, prompts, tokens and
   article bodies never appear in error strings or logs. Logging is `log/slog`
-  JSON; tenant IDs are log attributes, never metric dimensions.
+  JSON; tenant IDs are log attributes, never metric dimensions. An inbound
+  adapter logs a cause through its `causeFor` (`internal/platform/httpjson`),
+  never `err.Error()`; decodes with `httpjson.Decode` and writes with
+  `httpjson.Write`. `archcheck` rule `log-cause` enforces the first
+  (development plan §7.4).
 
 ## Lambda composition
 

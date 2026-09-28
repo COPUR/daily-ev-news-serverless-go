@@ -12,15 +12,14 @@ package inbound
 // deployable in the bill of materials are harness-only and say so there.
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -149,24 +148,11 @@ type emptyRequest struct{}
 // every field is optional. A truncated document is not an empty one and is
 // still refused.
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any, allowEmpty bool) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(into); err != nil {
-		if allowEmpty && errors.Is(err, io.EOF) {
+	if status, err := httpjson.Decode(w, r, into, h.maxBodyBytes); err != nil {
+		if allowEmpty && errors.Is(err, httpjson.ErrBodyEmpty) {
 			return true
 		}
-		status := http.StatusBadRequest
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
 		h.refuse(w, r, status, codeInvalidRequestBody, messageInvalidRequestBody, err, "")
-		return false
-	}
-	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		h.refuse(w, r, http.StatusBadRequest, codeInvalidRequestBody, messageInvalidRequestBody, errors.New("the request body carries more than one document"), "")
 		return false
 	}
 	return true
@@ -297,19 +283,5 @@ func (h *Handler) answerProposal(w http.ResponseWriter, r *http.Request, confirm
 // interpreted by the transport.
 func pageRequest(r *http.Request) application.PageRequest {
 	q := r.URL.Query()
-	return application.PageRequest{Limit: atoiOrZero(q.Get("limit")), Cursor: q.Get("cursor")}
-}
-
-// atoiOrZero parses a small non-negative decimal; anything else is zero, which
-// the use case reads as "the default".
-func atoiOrZero(raw string) int {
-	n := 0
-	for i := range len(raw) {
-		c := raw[i]
-		if c < '0' || c > '9' || n > 1_000_000 {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
+	return application.PageRequest{Limit: httpjson.PageLimit(q.Get("limit")), Cursor: q.Get("cursor")}
 }

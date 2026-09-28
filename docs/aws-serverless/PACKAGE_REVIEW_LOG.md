@@ -2767,3 +2767,156 @@ The new test was run against the adapter before this change and failed on
 the caller's field name in the log; `go test -race ./internal/content/...
 ./test/editorial/ ./test/localconsole/`, then `make verify`;
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 5: CPO Intelligence adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-17 | No leak found, and one test now proves it | CPO decodes no body, and every cause its adapter logged was a constant or a domain error with a fixed detail, so no caller text reached the log before this change. `TestTheRefusalLogCarriesNoCallerText` now sends caller text as a query key, as the value of each checked parameter and in a station id, and asserts the log carries a `cpo.` code and never the text |
+| HJ-18 | Copies deleted | `write`'s headers and encoder. `refuse` and the encoding-failure line log through `causeFor`, `httpjson.Cause` with a hook for `application.Error`, `domain.Error` (its `Field` is a contract name and is kept) and `adapterCause` |
+| HJ-19 | The adapter's own refusals keep their text | The seven `errors.New` sentinels in `handler.go` are now an `adapterCause` string type, rendered as `cpo.inbound.refused: <text>`. Left untyped, the renderer would have logged each as `*errors.errorString` |
+| HJ-20 | **One existing assertion changed, deliberately** | `TestTheCauseGoesToTheLogAndNotTheBody` asserted that a port's untyped error text (`dynamodb: throttled`) reached the log. That is the behaviour SR-2 removes: an untyped error from a port may name a key or quote a value, and the renderer logs it by type. The test now asserts the typed chain (`cpo.query.read_failed: platform station read failed <- *errors.errorString`) and that the untyped text is absent. The rest of the test — status, code, route, scope, and nothing in the body — is unchanged |
+
+### What this does not change
+
+The six-code problem set, `statusFor` and every response byte; every other
+handler test and every `TestTenantIsolation…` test pass unchanged. The
+strict `limit` parameter, which is refused rather than defaulted, is kept:
+it is not a copy of `atoiOrZero`.
+
+### What this costs
+
+A port failure is now logged as its type, not its message, until the
+outbound adapter returns a typed error. That is the trade Acquisition made
+first; an operator diagnosing a `read_failed` has the application code, the
+detail and the kind of the underlying error, and the outbound adapter is
+where a richer typed cause belongs.
+
+### Verification performed
+
+`go test -race ./internal/cpointelligence/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 6: Deduplication adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-21 | **The leak, reproduced and closed** | `TestTheRefusalLogCarriesNoCallerText` posts a field named with caller text to a required body and to an optional one, and a second document carrying it. Against the adapter before this change all three fail: `refuse` logged `cause.Error()`, and for a trailing document the decoder's syntax error. They now log `request_body_unknown_field` or `request_body_second_document` through `causeFor`, `httpjson.Cause` with a hook for Dedup's `application.Error` and `domain.Error` |
+| HJ-22 | Copies deleted | `decode`'s body, `write`'s headers and encoder, and `atoiOrZero`. `allowEmpty` now accepts `httpjson.ErrBodyEmpty`, which is exactly the `io.EOF` it accepted before: an empty or whitespace-only body. The encoding-failure line logs under `cause` rather than `error` |
+| HJ-23 | Page limit | As Acquisition (HJ-8) |
+
+### What this does not change
+
+The closed problem set, `resource`, `statusFor` and every response byte; the
+handler tests and every `TestTenantIsolation…` test pass unchanged. The
+article-normalized event handler (`article.go`) logs nothing and is not
+touched.
+
+### Verification performed
+
+The new test was run against the adapter before this change and failed on
+the caller's field name in the log; `go test -race ./internal/dedup/...`,
+then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
+
+## 2026-09-24 — SR-2, step 7: Newsletter adopts httpjson
+
+Newsletter had already closed the decode leak its own way: `decodeCause`
+rebuilt a decoder failure's cause from its structure, which is the idea
+`httpjson.Decode` generalises. It had not closed the rest.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-24 | Copies deleted | `decode`'s body, `decodeCause`, `errUnreadableBody`, `write`'s headers and encoder, and `atoiOrZero`. `refuse` and the encoding-failure line log through `causeFor`, `httpjson.Cause` with a hook for Newsletter's `application.Error` and `domain.Error`. `TestRefusalsLogTheCauseAndTheTenantButNeverTheBody` already sends a field named with caller text and passes unchanged |
+| HJ-25 | **`refuse` still logged `cause.Error()` for everything else** | A port's or a use case's error was logged as its text. It is now the typed chain, with an untyped error by its kind |
+| HJ-26 | **One existing assertion changed, deliberately** | `TestAPortFailureIsAnInternalErrorWithNoDetail` asserted that a port's untyped error text (`table TENANT#missing is unreachable`) reached the log — a text that names a key. It now asserts a cause is logged and that the untyped text is not, as CPO's did (HJ-20). The status, the code and the absence of the text from the body are unchanged |
+| HJ-27 | **Page limit, the drift SR-2 named** | `atoiOrZero` here was `strconv.Atoi` with no upper bound, accepting `+5` as 5. It is now `httpjson.PageLimit`: a signed value is 0, the default page, and a value over 1,000,000 is the ceiling; both are clamped by the use case as before. `-3`, `abc`, `0` and `1000`, the cases `TestListPagesInIdOrderAndClampsTheLimit` sends, answer as they did |
+| HJ-28 | A second document now names its cause | It was refused with a `nil` cause; it now logs `request_body_second_document`. Its response message (`messageSecondDocument`) is unchanged |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; every other
+handler test and every `TestTenantIsolation…` test pass unchanged.
+
+### Verification performed
+
+`go test -race ./internal/newsletter/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 8: Tenant Management adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-29 | **The leak, reproduced and closed, in both families** | `TestTheRefusalLogCarriesNoCallerText` sends a field named with caller text to the admission family's selection route and to the platform administration family's lifecycle route. Against the adapter before this change both fail: each `refuse` logged `cause.Error()`. They now log `request_body_unknown_field` through `causeFor` |
+| HJ-30 | Copies deleted | `decodeStrict`'s body (it remains as the one place both families choose `invalid_request_body`, now over `httpjson.Decode`), `writeJSON`, and the `strconv.Atoi` limit parse in `pageRequestOf` |
+| HJ-31 | **The domain's untyped errors keep their names** | Tenant Management's domain declares 36 errors with `errors.New` and no code. A renderer that logs untyped errors by type would have reduced every one of them to `*errors.errorString`, which would have made an `invalid_request` or `illegal_transition` refusal undiagnosable from its log line. `domainRefusals` names each sentinel by identity — never by text — and the hook renders it as `tenantmanagement_domain: <its constant text>`. `TestEveryDomainRefusalIsRenderedByName` parses the domain's declarations and fails when one is missing from the list; removing one entry was checked to fail it |
+| HJ-32 | Page limit | `pageRequestOf` trimmed spaces and passed a negative through; it is now `httpjson.PageLimit`, so ` 5` and `+5` are the default page rather than 5. A negative was already the default, because the use case replaces any limit at or below 0. `?limit=lots` answers the default page as `TestPlatformTenantsListTreatsANonsenseLimitAsTheDefault` asserts. The cursor is still trimmed |
+| HJ-33 | A second document now names its cause | It was an untyped `errors.New`, logged by its text; it is now `request_body_second_document` |
+
+### What this does not change
+
+The closed refusal register, `refuseWith`, `statusFor` and every response
+byte; the handler, administration and admission tests and every
+`TestTenantIsolation…` test pass unchanged. The rigs gained
+`newRigLogging` and `newAdminRigLogging`, which the existing constructors
+call with `io.Discard`.
+
+### Verification performed
+
+The new log test was run against the adapter before this change and failed
+in both families; `go test -race ./internal/tenantmanagement/...`, then
+`make verify`; `python3 scripts/verify_artifacts.py --write-manifest` was
+run **last**.
+
+## 2026-09-24 — SR-2, step 9: Workflow Operations adopts httpjson
+
+Workflow Operations, like Newsletter, had closed the decode leak its own way:
+`decodeCause` classified a decoder failure into one of seven fixed causes,
+which is the set `httpjson.Decode` now answers with.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-34 | Copies deleted | `decode`'s body, `decodeCause` and its seven `errBody…` sentinels, `write`'s headers and encoder, and `atoiOrZero`. `refuse` and the encoding-failure line log through `causeFor`, `httpjson.Cause` with a hook for Workflow Operations' `application.Error` and `domain.Error` |
+| HJ-35 | **`refuse` still logged `cause.Error()` for everything else** | A port's or a use case's error was logged as its text. It is now the typed chain, with an untyped error by its kind |
+| HJ-36 | The decode causes gain codes | They were untyped `errors.New` values, logged by text; they are now `request_body_*` codes with a fixed detail |
+| HJ-37 | **One existing test removed, deliberately** | `TestDecodeCauseNeverRepeatsTheBody` called `decodeCause`, which no longer exists. The property it held — a decoder failure's cause never repeats the body — is held for every context by `internal/platform/httpjson`'s `TestAnUnknownFieldNamedByTheCallerNeverReachesTheLog` and `FuzzCauseOfAnUnknownFieldIsFixed`, and for this adapter end to end by `TestRefusalsCarryNoInternalDetailAndLogsCarryNoBodyText`, which sends an unknown field and a syntax error and passes unchanged |
+| HJ-38 | Page limit | As Acquisition (HJ-8) |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; the handler
+tests and every `TestTenantIsolation…` test pass unchanged.
+
+### Verification performed
+
+`go test -race ./internal/workflowops/...`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-09-24 — SR-2, step 10: a check, so the leak cannot come back
+
+SR-2 is a repeated failure in the sense the working rules use: Acquisition's
+fix existed, and seven adapters written after it repeated the defect. The
+rule is that a repeated finding gets a check, not a reminder.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-39 | **`archcheck` rule `log-cause`** | In a non-test file of a layer named in the new `loggedCauses` section of `tools/config/architecture-boundaries.json` (today `adapters/inbound`), a log call — any `slog` function, or a `Debug`/`Info`/`Warn`/`Error`/`…Context`/`Log`/`LogAttrs` method call with arguments — may not carry an `Error()` call anywhere in its arguments, nor an error-named value (`err`, `cause`, `…Err`) handed to it or to `fmt` inside it. A value passed through any other function first, as `causeFor(err)` is, is not flagged. The reason the finding prints cites P-25 and SR-2 |
+| HJ-40 | The rule was shown to fire on the defect it exists for | Run against `main` before SR-2, it reports exactly the sixteen lines this change removed: `refuse` and `write` in seven `problem.go` files, the administration family's `refuse`, and the local credential's debug line. On this branch it reports nothing. Fixture tests prove five shapes fire, an attribute built into a slice before the call fires, and a rendered cause, an outbound adapter and a test file do not |
+| HJ-41 | The standard is written down first | Development plan §7.4 now says an error reaches a log as its typed codes and details, never its `Error()` text, and names the rule; the `ev-scope-first-go` skill points at it |
+
+### What this does not cover, and why
+
+The rule reads syntax, not types: an error held in a variable with another
+name and handed straight to a log call is not seen. Type-aware checking
+would need `go/types` and a loaded module, which `archcheck` does not do
+today. `cmd/*` and `test/localconsole` log `err.Error()` for start-up
+failures, which carry configuration rather than request text; they are
+outside the configured layers and are not changed here. Outbound adapters
+log nothing today; adding `adapters/outbound` to `loggedCauses.layers` is a
+one-line change when one does.
+
+### Verification performed
+
+`go test ./tools/archcheck/`, `archcheck` against `main` and this branch,
+then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.

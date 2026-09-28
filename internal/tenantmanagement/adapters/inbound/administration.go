@@ -4,10 +4,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 )
@@ -302,11 +302,7 @@ func (h *AdministrationHandler) changeMembership(w http.ResponseWriter, r *http.
 // sends nonsense gets a page, not a refusal, because the alternative is a
 // refusal that tells it nothing it can act on.
 func pageRequestOf(r *http.Request) application.PageRequest {
-	limit, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
-	if err != nil {
-		limit = 0
-	}
-	return application.PageRequest{Limit: limit, Cursor: strings.TrimSpace(r.URL.Query().Get("cursor"))}
+	return application.PageRequest{Limit: httpjson.PageLimit(r.URL.Query().Get("limit")), Cursor: strings.TrimSpace(r.URL.Query().Get("cursor"))}
 }
 
 // decodeAdministration reads a bounded, strict body. It is the same decoder
@@ -325,7 +321,9 @@ func (h *AdministrationHandler) respondAdministration(w http.ResponseWriter, r *
 }
 
 func (h *AdministrationHandler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	writeJSON(w, r, status, payload, h.log, "tenantmanagement: writing the response failed")
+	if err := httpjson.Write(w, status, payload); err != nil {
+		h.log.ErrorContext(r.Context(), "tenantmanagement: writing the response failed", slog.String("cause", causeFor(err)))
+	}
 }
 
 // refuse writes the problem and logs the cause. There is no tenant attribute
@@ -340,7 +338,7 @@ func (h *AdministrationHandler) refuse(w http.ResponseWriter, r *http.Request, s
 		slog.String("scope", "platform"),
 	}
 	if cause != nil {
-		attrs = append(attrs, slog.String("cause", cause.Error()))
+		attrs = append(attrs, slog.String("cause", causeFor(cause)))
 	}
 	h.log.WarnContext(r.Context(), "tenantmanagement: platform administration request refused", attrs...)
 	h.write(w, r, status, p)

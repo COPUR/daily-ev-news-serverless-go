@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Derived from the code built under the owner's implementation exception (`docs/gates/G0.md`, ADR-0021, ADR-0025) per ADR-0033 decision 3; G0 is `Not held` (`docs/gates/G0.md`). Nothing here is gate evidence. No route in this document is deployed: `cmd/` holds `content-editorial-api` only. The context's inbound HTTP adapter exists at `internal/newsletter/adapters/inbound` (`handler.go`, `problem.go`, `response.go`, with `TestTenantIsolation*` fixtures through the routes), as ADR-0033 decision 2 asks; ADR-0033 is itself Proposed. The local console at `test/localconsole` admits through Tenant Management's real use case over its in-memory store; a stage for this context mounts the adapter's `Routes()` when it is added. The Node.js/MongoDB platform remains the sole authority for every newsletter binding until a signed cutover (P-02).
 
@@ -25,7 +25,8 @@ Read the code before the prose: the documents are Proposed, the code is what a b
 - `internal/newsletter/application/errors.go` — the eight application codes, `Unwrap`, sentinels.
 - `internal/newsletter/application/ports.go` — `PageRequest`, `DocumentSummary`, `DocumentResult`, `VersionResult`.
 - `internal/newsletter/adapters/outbound/{keys.go,memory.go,record.go}` — key layout (keys.go), `Load`/`Create`/`Save`/`List` (memory.go), `Bodies.Get` not-found (memory.go).
-- `internal/newsletter/adapters/inbound/handler.go` — `Routes()`, the request bodies, the bounded decoder and `decodeCause`, which rebuilds a decoder failure's cause from its structure so a field name a caller wrote never reaches the log.
+- `internal/newsletter/adapters/inbound/handler.go` — `Routes()`, the request bodies and the bounded decoder.
+- `internal/platform/httpjson` — the bounded strict decoder, whose typed refusal is rebuilt from a decoder failure's structure so a field name a caller wrote never reaches the log (this context's `decodeCause`, generalised), the response headers, the logged-cause rendering (`causeFor` in `problem.go` names this context's typed errors) and the page-limit parser every adapter shares.
 - `internal/newsletter/adapters/inbound/problem.go` — the closed refusal set and `statusFor`.
 - `internal/newsletter/adapters/inbound/response.go` — the wire types.
 - `internal/newsletter/adapters/inbound/tenant_isolation_test.go` — the paired fixtures through the routes.

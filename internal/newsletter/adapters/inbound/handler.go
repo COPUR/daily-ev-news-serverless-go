@@ -14,18 +14,15 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -175,51 +172,18 @@ func toItemInputs(items []itemBody) []application.ItemInput {
 	return out
 }
 
-// errUnreadableBody is the cause every decoding failure is logged under. The
-// decoder's own text can repeat a field name a caller wrote, so the cause is
-// rebuilt from what the error says structurally and never from its message.
-var errUnreadableBody = errors.New("inbound: the request body could not be read as this operation's contract")
-
-func decodeCause(err error) error {
-	var (
-		tooLarge *http.MaxBytesError
-		syntax   *json.SyntaxError
-		typed    *json.UnmarshalTypeError
-	)
-	switch {
-	case errors.As(err, &tooLarge):
-		return fmt.Errorf("%w: the body exceeds the request bound of %d bytes", errUnreadableBody, tooLarge.Limit)
-	case errors.As(err, &syntax):
-		return fmt.Errorf("%w: syntax error at byte %d", errUnreadableBody, syntax.Offset)
-	case errors.As(err, &typed):
-		return fmt.Errorf("%w: field %s is not %s", errUnreadableBody, typed.Field, typed.Type)
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return fmt.Errorf("%w: the body is empty or truncated", errUnreadableBody)
-	case strings.HasPrefix(err.Error(), "json: unknown field"):
-		return fmt.Errorf("%w: the body names a field this contract does not have", errUnreadableBody)
-	default:
-		return errUnreadableBody
-	}
-}
-
 // decode reads a bounded body and rejects unknown fields: contracts are closed,
 // so a field nobody recognises is a mistake or an attack, not something to skip.
+// The refusal it logs is httpjson's typed one, rebuilt from what the decoder's
+// error says structurally and never from its text, which can repeat a field
+// name a caller wrote.
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(into); err != nil {
-		status := http.StatusBadRequest
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			status = http.StatusRequestEntityTooLarge
+	if status, err := httpjson.Decode(w, r, into, h.maxBodyBytes); err != nil {
+		message := messageInvalidRequestBody
+		if errors.Is(err, httpjson.ErrBodySecondDocument) {
+			message = messageSecondDocument
 		}
-		h.refuse(w, r, status, codeInvalidRequestBody, messageInvalidRequestBody, decodeCause(err))
-		return false
-	}
-	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		h.refuse(w, r, http.StatusBadRequest, codeInvalidRequestBody, messageSecondDocument, nil)
+		h.refuse(w, r, status, codeInvalidRequestBody, message, err)
 		return false
 	}
 	return true
@@ -363,7 +327,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	page, err := h.svc.ListNewsletters(r.Context(), tctx, asserted,
-		application.PageRequest{Limit: atoiOrZero(query.Get("limit")), Cursor: query.Get("cursor")})
+		application.PageRequest{Limit: httpjson.PageLimit(query.Get("limit")), Cursor: query.Get("cursor")})
 	if err != nil {
 		h.respond(w, r, http.StatusOK, nil, err)
 		return
@@ -377,16 +341,6 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 func parseVersionNumber(raw string) uint64 {
 	n, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil {
-		return 0
-	}
-	return n
-}
-
-// atoiOrZero reads a page limit. Anything that is not a plain non-negative
-// decimal decodes as 0, which the use case replaces with its default.
-func atoiOrZero(raw string) int {
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 {
 		return 0
 	}
 	return n
