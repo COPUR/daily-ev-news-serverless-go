@@ -2667,3 +2667,33 @@ section 5 item 5).
 
 `gofmt`, `go vet ./...`, `go test -race ./...` and `go run ./tools/archcheck .`
 are clean. `make verify` passes, and the manifest was regenerated **last**.
+
+## 2026-09-24 — SR-2, step 1: one safe rendering of a logged cause
+
+Structure review finding SR-2 (recorded on the data-key branch) found the
+inbound transport helpers copied into all eight contexts, and Acquisition's
+log-safety fix in none of the other seven. This entry records the first of
+the steps SR-2 proposed: the shared package, before any context moves onto it.
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-1 | **One rendering of an error for a log line** | `internal/platform/httpjson.Cause` generalises Acquisition's `causeFor`. It walks `errors.Unwrap` and a multi-error's branches, bounded at 32 links, and keeps only what the typed errors in the chain carry: a context's own application and domain errors through a `Typed` hook the context supplies, `sharedkernel.Error` and the new `DecodeError` as code and detail, an `httpauth.Refusal` as its code. The decoder's `json: unknown field "…"` is reduced to its fixed prefix; anything else is its Go type. A caller's field name, quoted value or header therefore has no path into a log line (P-25) |
+| HJ-2 | **A strict bounded decode whose refusal carries no caller text** | `Decode` reads one document under `http.MaxBytesReader` with `DisallowUnknownFields`, and answers 413 or 400 with a `DecodeError` of a closed code set (too large, empty, truncated, malformed, wrong type, unknown field, second document). The refusal does not wrap the decoder's error, so no walk reaches its text. A type error's `Field` is dropped too: under a map-typed contract field it is a path through keys the caller chose, which is what Newsletter's `decodeCause` logs today |
+| HJ-3 | **One `Write`** | Sets `Content-Type`, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and returns an encoding failure for the caller to log through `Cause` rather than logging `err.Error()` itself |
+| HJ-4 | **One page-limit parser** | `PageLimit` answers ASCII decimal digits as their number, saturated at 1,000,000, and anything else as 0, which every use case reads as the default page. The five bounded copies accepted seven digits and zeroed eight; Newsletter's `strconv.Atoi` copy accepted `+5` and any size; Tenant Management trims spaces and passes a negative through. Each context's adoption states which of these it changes |
+| HJ-5 | Tests | Every `DecodeError` code and status; a request whose unknown field is named with caller text, served through `Decode`, `Cause`, `Write` and a captured `slog` JSON handler, leaves the name in neither the log nor the body; an encoding failure renders as its type. Two fuzz targets join `make test-fuzz`: `FuzzCauseOfAnUnknownFieldIsFixed` (any key renders to the same fixed text) and `FuzzPageLimit` |
+
+### What this does not change
+
+No context imports the package yet; each adopts it in its own pull request
+and deletes its copies there, so this change moves no refusal, no status and
+no response byte. Each context keeps its `statusFor` and its closed problem
+set: mapping its domain errors onto answers is its own language, not shared
+knowledge. CPO Intelligence's strict `limit` parameter, which is refused
+rather than defaulted, is a different contract and is not a copy of
+`atoiOrZero`.
+
+### Verification performed
+
+`go test -race` and both fuzz targets for the new package, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
