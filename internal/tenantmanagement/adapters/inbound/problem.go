@@ -1,12 +1,12 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
@@ -158,23 +158,8 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, status int, pa
 }
 
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	writeJSON(w, r, status, payload, h.log, "tenantmanagement: writing the response failed")
-}
-
-// writeJSON writes one answer with the headers every answer of this context
-// carries: no store, no sniffing, and a media type that says what it is. It
-// is shared by both handlers so that a second family cannot answer without
-// them.
-func writeJSON(w http.ResponseWriter, r *http.Request, status int, payload any, log *slog.Logger, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	if payload == nil {
-		return
-	}
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		log.ErrorContext(r.Context(), message, slog.String("error", err.Error()))
+	if err := httpjson.Write(w, status, payload); err != nil {
+		h.log.ErrorContext(r.Context(), "tenantmanagement: writing the response failed", slog.String("cause", causeFor(err)))
 	}
 }
 
@@ -189,8 +174,72 @@ func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, status int, p p
 		slog.String("route", r.Pattern),
 	}
 	if cause != nil {
-		attrs = append(attrs, slog.String("cause", cause.Error()))
+		attrs = append(attrs, slog.String("cause", causeFor(cause)))
 	}
 	h.log.WarnContext(r.Context(), "tenantmanagement: request refused", attrs...)
 	h.write(w, r, status, p)
+}
+
+// causeFor renders an error chain for the log as the stable codes and rule
+// details the typed errors carry, and as no more than the kind of error for
+// anything untyped (httpjson.Cause, P-25): a decoder's refusal names the
+// caller's field and a wrapped error may quote the caller's value, and neither
+// belongs in a log line. This context's own typed errors are the ones the
+// platform package cannot name, so they are recognised here.
+func causeFor(err error) string { return httpjson.Cause(err, typedCause) }
+
+func typedCause(err error) (string, string, bool) {
+	if typed, ok := err.(*application.Error); ok {
+		return string(typed.Code), typed.Detail, true
+	}
+	for _, sentinel := range domainRefusals {
+		if err == sentinel {
+			return "tenantmanagement_domain", sentinel.Error(), true
+		}
+	}
+	return "", "", false
+}
+
+// domainRefusals are the domain's errors. The domain declares each with
+// errors.New, so none carries a code; each is matched here by identity, never
+// by its text, and its text is a constant the domain wrote, which is what lets
+// causeFor log it. TestEveryDomainRefusalIsRenderedByName holds this list to
+// the domain's declarations.
+var domainRefusals = []error{
+	domain.ErrAcknowledgementsOutstanding,
+	domain.ErrErasureRecordTombstoned,
+	domain.ErrExportRunNotOpen,
+	domain.ErrFeatureNotEntitled,
+	domain.ErrHoldingConflict,
+	domain.ErrInvalidAuthorityTransition,
+	domain.ErrInvalidBoundedContext,
+	domain.ErrInvalidEntitlement,
+	domain.ErrInvalidErasureEntry,
+	domain.ErrInvalidExportRun,
+	domain.ErrInvalidHolding,
+	domain.ErrInvalidJournalEntry,
+	domain.ErrInvalidLifecycleTransition,
+	domain.ErrInvalidMembership,
+	domain.ErrInvalidOffboardingRun,
+	domain.ErrInvalidPlacement,
+	domain.ErrInvalidPlacementTransition,
+	domain.ErrInvalidProvisioningRequest,
+	domain.ErrInvalidProvisioningTransition,
+	domain.ErrInvalidReceipt,
+	domain.ErrInvalidRegion,
+	domain.ErrInvalidRequestedTenant,
+	domain.ErrInvalidReservation,
+	domain.ErrInvalidResidency,
+	domain.ErrInvalidWriterId,
+	domain.ErrLegalHoldAlreadyDecided,
+	domain.ErrLegalHoldApplies,
+	domain.ErrLegalHoldUndecided,
+	domain.ErrNotInFrozenSet,
+	domain.ErrOffboardingRunNotOpen,
+	domain.ErrQuotaExceeded,
+	domain.ErrReceiptKindMismatch,
+	domain.ErrReceiptOutOfSequence,
+	domain.ErrReceiptScopeMismatch,
+	domain.ErrReservationConflict,
+	domain.ErrReservationNotOpen,
 }
