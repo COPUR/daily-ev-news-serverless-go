@@ -2744,3 +2744,26 @@ The new test was run against the adapter before this change and failed on
 the caller's field name in the log; `go test -race ./internal/catalog/...`,
 then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
+
+## 2026-09-24 — SR-2, step 4: Content adopts httpjson
+
+| # | Action | Result |
+| --- | --- | --- |
+| HJ-13 | **The leak, reproduced and closed** | `TestTheRefusalLogCarriesNoCallerText` in `test/editorial` (where Content's handler is wired to real adapters) drafts an article with one extra field named with caller text. Against the adapter before this change it fails on the name in the warning log; it now logs `request_body_unknown_field` through `causeFor`, `httpjson.Cause` with a hook for Content's `application.Error` and `domain.Error` |
+| HJ-14 | Copies deleted | `decode`'s body, `write`'s headers and encoder, and `atoiOrZero`. A second document now logs `request_body_second_document` where it logged no cause; its response message is unchanged. The encoding-failure line logs under `cause` rather than `error` |
+| HJ-15 | **The local credential's refusal reason** | `LocalTokenVerifier.Middleware` logged `err.Error()` at debug level. Every reason `verify` returns was already fixed text, so nothing leaked, but the line was the one `err.Error()` in the adapter's logging that the renderer did not own. The reasons are now a `credentialRefusal` type the hook names (`local_credential_refused: <reason>`), so the next reason added cannot quote a claim without a reviewer seeing a type change |
+| HJ-16 | Page limit | As Acquisition (HJ-8) |
+
+### What this does not change
+
+The closed problem set, `statusFor` and every response byte; the handler
+tests in `test/editorial`, `localtoken_test.go` and every
+`TestTenantIsolation…` test pass unchanged. The `test/editorial` rig gained
+`newRigLogging`, which `newRig` now calls with `io.Discard`.
+
+### Verification performed
+
+The new test was run against the adapter before this change and failed on
+the caller's field name in the log; `go test -race ./internal/content/...
+./test/editorial/ ./test/localconsole/`, then `make verify`;
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
