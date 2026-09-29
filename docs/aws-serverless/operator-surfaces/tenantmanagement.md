@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Derived (P-03) from the code under `internal/tenantmanagement` under ADR-0033
 (Proposed) decision 3 and the owner's implementation exception recorded in
@@ -62,7 +62,8 @@ are now served and the rest are owed and recorded with what each lacks.
 | `contracts/tenant-admission.v1.json` | The closed decision contract |
 | `internal/tenantmanagement/adapters/inbound/handler.go` | `Routes()` (the bootstrap family: the selection), `InternalRoutes()` (the decision route), `SessionTenantSelectionsPath`, `InternalTenantAdmissionsPath`, the bounded decoder, `verifiedPrincipal`, `relayable` |
 | `internal/tenantmanagement/adapters/inbound/administration.go` | The platform administration family: `AdministrationHandler`, `AdministrationContextSource`, the four route constants, and the two recorded divergences from the catalogue (200 for every membership change; 202 with no command status URL) |
-| `internal/tenantmanagement/adapters/inbound/problem.go` | The closed refusal register, its reserved entries, `refuseWith`, `statusFor`; `TestRefusalSetIsClosed` holds the adapter to it |
+| `internal/tenantmanagement/adapters/inbound/problem.go` | The closed refusal register, its reserved entries, `refuseWith`, `statusFor`; `TestRefusalSetIsClosed` holds the adapter to it. `causeFor` and `domainRefusals`, which name the 36 untyped domain sentinels by identity for the log; `TestEveryDomainRefusalIsRenderedByName` holds the list to the domain |
+| `internal/platform/httpjson` | The bounded strict decoder `decodeStrict` calls, the response headers both families write, the logged-cause rendering and the page-limit parser every adapter shares |
 | `internal/tenantmanagement/adapters/inbound/response.go` | `selectionResponse` (what a browser receives) and `decisionResponse` (the v1 contract field for field) |
 | `internal/tenantmanagement/adapters/inbound/admission.go` | `InProcessAdmission`: the use case as an `httpauth.AdmissionSource`, bound to one bounded context at construction, minting the nonce per call |
 | `internal/tenantmanagement/adapters/inbound/tenant_isolation_test.go` | The paired fixtures through both routes |

@@ -115,15 +115,16 @@ func (h *Handler) Routes() *http.ServeMux {
 
 // Causes for the log. None carries a request value: a query key, a rejected
 // value or a body is caller-supplied data, and a log line that repeats it has
-// published it.
+// published it. They are an adapterCause rather than errors.New, so causeFor
+// logs their text: an untyped error is logged only as its type.
 var (
-	errUnexpectedBody            = errors.New("inbound: the request carries a body on a route whose contract has none")
-	errUnknownQueryParameter     = errors.New("inbound: the query carries a parameter outside the operation's contract")
-	errRepeatedQueryParameter    = errors.New("inbound: a single-valued query parameter was repeated")
-	errInvalidAvailableOnly      = errors.New("inbound: availableOnly is not a boolean")
-	errInvalidLimit              = errors.New("inbound: limit is not an integer")
-	errPlatformRouteUnwired      = errors.New("inbound: the platform routes have no context source; they answer only inside a harness")
-	errNotASystemPlatformContext = errors.New("inbound: the platform context source yielded something other than a system context under the platform scope")
+	errUnexpectedBody            = adapterCause("inbound: the request carries a body on a route whose contract has none")
+	errUnknownQueryParameter     = adapterCause("inbound: the query carries a parameter outside the operation's contract")
+	errRepeatedQueryParameter    = adapterCause("inbound: a single-valued query parameter was repeated")
+	errInvalidAvailableOnly      = adapterCause("inbound: availableOnly is not a boolean")
+	errInvalidLimit              = adapterCause("inbound: limit is not an integer")
+	errPlatformRouteUnwired      = adapterCause("inbound: the platform routes have no context source; they answer only inside a harness")
+	errNotASystemPlatformContext = adapterCause("inbound: the platform context source yielded something other than a system context under the platform scope")
 )
 
 // tenantContextFor derives the verified tenant context for one request and
