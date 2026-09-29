@@ -42,12 +42,13 @@ when it is added.
 | Ports and result shapes | `internal/workflowops/application/ports.go` |
 | In-memory repository, cursor semantics, optimistic lock | `internal/workflowops/adapters/outbound/memory.go` |
 | Sealed page cursors: the key ring port, seal and open (DKP-17) | `internal/platform/cursor/{keyring.go,token.go}`; fixtures in `internal/workflowops/adapters/inbound/cursor_test.go` |
-| Routes, request bodies, the bounded decoder and its fixed causes | `internal/workflowops/adapters/inbound/handler.go` |
+| Routes, request bodies and the bounded decoder | `internal/workflowops/adapters/inbound/handler.go` |
 | The closed refusal set and `statusFor` | `internal/workflowops/adapters/inbound/problem.go` |
 | Wire types | `internal/workflowops/adapters/inbound/response.go` |
 | Isolation fixtures through the routes | `internal/workflowops/adapters/inbound/tenant_isolation_test.go` |
 | Route shape, decoder and refusal-set precedent | `internal/content/adapters/inbound/{handler.go,problem.go,response.go}` |
 | Transport admission refusals (401/403) | `internal/platform/httpauth/tenant.go` |
+| Bounded strict decode, response headers, logged-cause rendering, page limit | `internal/platform/httpjson` (`causeFor` in `problem.go` names this context's typed errors) |
 | The console the screens belong to | `test/localconsole/{console.go,stages.go,admission.go,stage_session.go,stage_review.go,templates.go}` |
 | Decisions | `docs/adr/ADR-0027-workflow-operations-context.md`, `docs/adr/ADR-0033-operator-surfaces-and-the-local-console.md`, ADR-0022 decision 3 |
 | Target operations and dispositions | `docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §6, §10; `docs/api/API_CATALOGUE.md`; `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` §5.8 |
@@ -62,9 +63,10 @@ existed. Re-derived against this branch, the following changed:
   `problem.go` and match the earlier design. Two details are the adapter's:
   a body is required on every command, so an absent body is refused as
   `invalid_request_body` rather than read as every field at its zero value;
-  and a decoder failure is logged under one of seven fixed causes
-  (`decodeCause`), never the decoder's own text, which would repeat a field
-  name or a character a caller wrote.
+  and a decoder failure is logged under one of seven fixed causes, never the
+  decoder's own text, which would repeat a field name or a character a caller
+  wrote. Since SR-2 those causes are `httpjson.Decode`'s typed refusals, which
+  generalised this adapter's `decodeCause`.
 - The console no longer refuses everything through a placeholder admission
   source, and `session-api` is no longer wholly absent: Tenant Management's
   selection route is mounted by the console's Session stage and returns the

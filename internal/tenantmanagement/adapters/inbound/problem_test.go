@@ -3,7 +3,12 @@ package inbound
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -198,4 +203,70 @@ func TestRefusalCodeProducers(t *testing.T) {
 			t.Errorf("%s is in the register, but statusFor never yields it and no handler raises it", code)
 		}
 	}
+}
+
+// The domain declares its errors with errors.New, so causeFor names them only
+// through domainRefusals. A domain error missing from that list would be
+// logged as *errors.errorString; this holds the list to the declarations.
+func TestEveryDomainRefusalIsRenderedByName(t *testing.T) {
+	fset := token.NewFileSet()
+	declared := map[string]bool{}
+	files, err := filepath.Glob(filepath.Join("..", "..", "domain", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			spec, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for i, name := range spec.Names {
+				if i < len(spec.Values) && strings.HasPrefix(name.Name, "Err") && isErrorsNew(spec.Values[i]) {
+					declared[name.Name] = true
+				}
+			}
+			return true
+		})
+	}
+	if len(declared) == 0 {
+		t.Fatal("no domain errors were found; the test is not reading the domain")
+	}
+	source, err := os.ReadFile("problem.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range declared {
+		if !strings.Contains(string(source), "\tdomain."+name+",\n") {
+			t.Errorf("domain.%s is not in domainRefusals", name)
+		}
+	}
+	if len(domainRefusals) != len(declared) {
+		t.Errorf("domainRefusals has %d entries, the domain declares %d", len(domainRefusals), len(declared))
+	}
+	for _, sentinel := range domainRefusals {
+		if got, want := causeFor(sentinel), "tenantmanagement_domain: "+sentinel.Error(); got != want {
+			t.Errorf("causeFor = %q, want %q", got, want)
+		}
+	}
+}
+
+func isErrorsNew(expr ast.Expr) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "errors" && sel.Sel.Name == "New"
 }

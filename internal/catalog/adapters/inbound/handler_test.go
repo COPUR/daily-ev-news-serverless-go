@@ -480,6 +480,12 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigLogging(t, io.Discard)
+}
+
+// newRigLogging is newRig with the handler's JSON log written to logs.
+func newRigLogging(t *testing.T, logs io.Writer) *rig {
+	t.Helper()
 	p := tenanttest.Paired(t)
 	store := newMemory()
 	// Sequential identifiers rather than the pair's counting seed: the counting
@@ -496,7 +502,7 @@ func newRig(t *testing.T) *rig {
 	}}
 	handler, err := inbound.NewHandler(svc, principals, admission, p.Clock, inbound.Options{
 		MaxStaleness: tenanttest.AdmissionStaleness,
-		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)

@@ -1,16 +1,13 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
-	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -212,36 +209,18 @@ func statusFor(err error, which resource) (int, problem) {
 
 // causeFor renders an error chain for the log as the stable codes and rule
 // details the typed errors carry, and as no more than the kind of error for
-// anything untyped.
-//
-// It exists because the untyped errors this adapter meets carry the caller's
-// text: a decode error names the unknown field, a hash error quotes the value
-// it refused. Neither belongs in a log line, and the typed errors' details are
-// written by this repository never to include the input they rejected.
-func causeFor(err error) string {
-	var parts []string
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		switch typed := e.(type) {
-		case *application.Error:
-			parts = append(parts, string(typed.Code)+": "+typed.Detail)
-		case *domain.Error:
-			parts = append(parts, string(typed.Code)+": "+typed.Detail)
-		case *sk.Error:
-			parts = append(parts, string(typed.Code)+": "+typed.Detail)
-		case *httpauth.Refusal:
-			parts = append(parts, typed.Code)
-		default:
-			// The one untyped shape worth naming: the decoder's refusal of a
-			// field the contract does not have. Its prefix is fixed; what
-			// follows it is the caller's.
-			if strings.HasPrefix(e.Error(), "json: unknown field") {
-				parts = append(parts, "json: unknown field")
-				continue
-			}
-			parts = append(parts, fmt.Sprintf("%T", e))
-		}
+// anything untyped (httpjson.Cause). This context's own typed errors are the
+// ones the platform package cannot name, so they are recognised here.
+func causeFor(err error) string { return httpjson.Cause(err, typedCause) }
+
+func typedCause(err error) (string, string, bool) {
+	switch typed := err.(type) {
+	case *application.Error:
+		return string(typed.Code), typed.Detail, true
+	case *domain.Error:
+		return string(typed.Code), typed.Detail, true
 	}
-	return strings.Join(parts, " <- ")
+	return "", "", false
 }
 
 // respond writes the success payload, or maps the error.
@@ -255,14 +234,7 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, tctx sk.Tenant
 }
 
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	if payload == nil {
-		return
-	}
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
+	if err := httpjson.Write(w, status, payload); err != nil {
 		h.log.ErrorContext(r.Context(), "acquisition: writing the response failed", slog.String("cause", causeFor(err)))
 	}
 }

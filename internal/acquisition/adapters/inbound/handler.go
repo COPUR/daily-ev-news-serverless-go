@@ -18,15 +18,14 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -224,27 +223,12 @@ type failRunRequest struct {
 // decode reads a bounded body and rejects unknown fields: contracts are closed,
 // so a field nobody recognises is a mistake or an attack, not something to skip.
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(into); err != nil {
-		status := http.StatusBadRequest
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
+	if status, err := httpjson.Decode(w, r, into, h.maxBodyBytes); err != nil {
 		h.refuse(w, r, status, problemInvalidBody.Code, problemInvalidBody.Message, err)
-		return false
-	}
-	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		h.refuse(w, r, http.StatusBadRequest, problemInvalidBody.Code, problemInvalidBody.Message, errSecondDocument)
 		return false
 	}
 	return true
 }
-
-var errSecondDocument = errors.New("the request body carries more than one document")
 
 // --- source policy handlers ----------------------------------------------------
 
@@ -256,7 +240,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	// The cursor is what the previous page said and nothing more: it is passed
 	// back verbatim, never parsed, and it carries no tenant.
 	page, err := h.svc.ListPolicies(r.Context(), tctx, asserted, application.PageRequest{
-		Limit: atoiOrZero(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
+		Limit: httpjson.PageLimit(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
 	})
 	if err != nil {
 		h.respond(w, r, tctx, http.StatusOK, nil, err, policyResource)
@@ -273,7 +257,7 @@ func (h *Handler) listDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := h.svc.ListPlatformSources(r.Context(), tctx, asserted, application.PageRequest{
-		Limit: atoiOrZero(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
+		Limit: httpjson.PageLimit(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor"),
 	})
 	if err != nil {
 		h.respond(w, r, tctx, http.StatusOK, nil, err, subscriptionResource)
@@ -426,18 +410,4 @@ func (h *Handler) failRun(w http.ResponseWriter, r *http.Request) {
 		AssertedTenant: asserted, RunId: r.PathValue("runId"), ExpectedVersion: body.ExpectedVersion, Reason: body.Reason,
 	})
 	h.respondRun(w, r, tctx, http.StatusOK, res, err, runResource)
-}
-
-// atoiOrZero reads a small non-negative integer and answers 0 for anything
-// else, so a limit is clamped by the use case rather than refused here.
-func atoiOrZero(raw string) int {
-	n := 0
-	for i := range len(raw) {
-		c := raw[i]
-		if c < '0' || c > '9' || n > 1_000_000 {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
 }

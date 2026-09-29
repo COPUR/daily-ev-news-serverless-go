@@ -17,15 +17,14 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
@@ -143,22 +142,9 @@ type refuseFunc func(w http.ResponseWriter, r *http.Request, status int, p probl
 // documents. A body over the bound is 413; everything else the decoder
 // refuses is 400, with the cause in the log and never in the answer.
 func decodeStrict(w http.ResponseWriter, r *http.Request, into any, maxBodyBytes int64, refuse refuseFunc) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(into); err != nil {
-		status, p := refuseWith("invalid_request_body")
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
+	if status, err := httpjson.Decode(w, r, into, maxBodyBytes); err != nil {
+		_, p := refuseWith("invalid_request_body")
 		refuse(w, r, status, p, err)
-		return false
-	}
-	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		status, p := refuseWith("invalid_request_body")
-		refuse(w, r, status, p, errors.New("the request body carries more than one document"))
 		return false
 	}
 	return true

@@ -1,7 +1,6 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/cpointelligence/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/cpointelligence/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -81,15 +81,8 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, scope sk.DataS
 }
 
 func (h *Handler) write(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	if payload == nil {
-		return
-	}
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		h.log.ErrorContext(r.Context(), "cpo: writing the response failed", slog.String("error", err.Error()))
+	if err := httpjson.Write(w, status, payload); err != nil {
+		h.log.ErrorContext(r.Context(), "cpo: writing the response failed", slog.String("cause", causeFor(err)))
 	}
 }
 
@@ -107,8 +100,38 @@ func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, scope sk.DataSc
 		attrs = append(attrs, slog.String("scope", scope.String()))
 	}
 	if cause != nil {
-		attrs = append(attrs, slog.String("cause", cause.Error()))
+		attrs = append(attrs, slog.String("cause", causeFor(cause)))
 	}
 	h.log.WarnContext(r.Context(), "cpo: request refused", attrs...)
 	h.write(w, r, status, p)
 }
+
+// causeFor renders an error chain for the log as the stable codes and rule
+// details the typed errors carry, and as no more than the kind of error for
+// anything untyped (httpjson.Cause, P-25): a wrapped error may quote the
+// caller's value, and a port's error may name a key, and neither belongs in a
+// log line. This context's own typed errors are the ones the platform package
+// cannot name, so they are recognised here.
+func causeFor(err error) string { return httpjson.Cause(err, typedCause) }
+
+func typedCause(err error) (string, string, bool) {
+	switch typed := err.(type) {
+	case *application.Error:
+		return string(typed.Code), typed.Detail, true
+	case *domain.Error:
+		if typed.Field != "" {
+			return string(typed.Code), typed.Field + ": " + typed.Detail, true
+		}
+		return string(typed.Code), typed.Detail, true
+	case adapterCause:
+		return "cpo.inbound.refused", string(typed), true
+	}
+	return "", "", false
+}
+
+// adapterCause is a refusal this adapter decides before any use case runs.
+// Every value is a constant written in handler.go; none carries a request
+// value, which is what lets causeFor log its text.
+type adapterCause string
+
+func (c adapterCause) Error() string { return string(c) }
