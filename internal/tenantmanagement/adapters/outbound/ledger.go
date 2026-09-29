@@ -2,9 +2,11 @@ package outbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
@@ -22,7 +24,7 @@ import (
 //
 // Both are keyed by the tenant, so each exists at most once per identifier,
 // and both are created under attribute_not_exists and never updated or
-// deleted: ledgerNamespace has a create and a read and nothing else. FN-WRK-29
+// deleted: ledgerNamespace stages a create and reads, and nothing else. FN-WRK-29
 // is the sole raw writer, and real credentials cannot put, update or delete a
 // ledger item (DATA-16); MemoryStore stands in for that broker here, and its
 // only two paths to this file are bootstrapTransition and termination.
@@ -52,10 +54,6 @@ const (
 	tombstoneType   kg.AggregateType = "TOMBSTONE"
 )
 
-// errLedgerItemExists refuses a second create of a ledger item. Nothing in
-// this namespace is ever written twice.
-var errLedgerItemExists = errors.New("tenantmanagement/outbound: a ledger item is created once and never rewritten")
-
 // errNoReservation refuses a terminal transaction for an identifier that
 // holds no reservation. Every tenant's reservation is created with its
 // account, so this is a storage defect, never a caller's mistake.
@@ -63,20 +61,6 @@ var errNoReservation = errors.New("tenantmanagement/outbound: the tenant id hold
 
 // spaceErasure names the ledger namespace in the access log.
 const spaceErasure keySpace = "erasure"
-
-// idReservation is the reservation item: the erasure record as the bootstrap
-// receipt opened it. It is never rewritten, so what it holds is the record at
-// reservation.
-type idReservation struct {
-	record domain.TenantErasureRecord
-}
-
-// erasureTombstone is the tombstone item: the record after its unique
-// terminal line, and that line.
-type erasureTombstone struct {
-	record domain.TenantErasureRecord
-	entry  domain.ErasureEntry
-}
 
 // ledgerPartition renders TENANT#<t>#ERASURE#<TYPE>#<t>.
 func ledgerPartition(scope sk.DataScope, typ kg.AggregateType) (kg.ErasurePartitionKey, error) {
@@ -99,62 +83,59 @@ func tombstoneKey(scope sk.DataScope) (kg.ErasurePartitionKey, error) {
 	return ledgerPartition(scope, tombstoneType)
 }
 
-// ledgerNamespace holds the items whose partition key is a DATA-16 ledger
-// key. It has a create and a read: no method replaces or removes an item.
-// Like the other namespaces it does not lock; the store holds the table's
-// one lock around every call, so the bootstrap and terminal transactions are
-// one critical section across namespaces.
+// ledgerNamespace is the table whose partition keys are DATA-16 ledger keys.
+// It stages a create and reads: no method replaces or removes an item, and
+// every staged item is conditioned on attribute_not_exists, so memtable
+// refuses a second one even if a caller checked nothing first. A staged item
+// is written only by commit, inside the bootstrap or terminal transaction. Like the other
+// namespaces it does not lock; the store holds its one lock around every
+// call, so the bootstrap and terminal transactions are one critical section
+// across tables.
 type ledgerNamespace struct {
 	log   *accessLog
-	items map[string]map[string]any
+	table *memtable.Table
 }
 
 func newLedgerNamespace(log *accessLog) *ledgerNamespace {
-	return &ledgerNamespace{log: log, items: map[string]map[string]any{}}
+	table, err := memtable.New()
+	if err != nil {
+		panic(err) // a table with no index cannot be refused
+	}
+	return &ledgerNamespace{log: log, table: table}
 }
 
-// stagedLedger is one ledger item rendered and not yet written.
-type stagedLedger struct {
-	pk      kg.ErasurePartitionKey
-	sortKey kg.SortKey
-	record  any
-}
-
-func stageLedger(pk kg.ErasurePartitionKey, sortKey kg.SortKey, record any) (stagedLedger, error) {
+// stage renders one ledger item for commit. The condition is always
+// attribute_not_exists: the namespace's only write is a create.
+func (n *ledgerNamespace) stage(pk kg.ErasurePartitionKey, sortKey kg.SortKey, record any) (staged, error) {
 	if pk.IsZero() || sortKey.IsZero() {
-		return stagedLedger{}, errKeyNotBuilt
+		return staged{}, errKeyNotBuilt
 	}
-	return stagedLedger{pk: pk, sortKey: sortKey, record: record}, nil
+	put := memtable.Put{Item: memtable.Item{PK: pk.String(), SK: sortKey.String(), Record: record}, Condition: memtable.Condition{IfAbsent: true}}
+	return stage(n.table, spaceErasure, pk.Scope(), put)
 }
 
-// create writes a staged item only if no item holds its key: DynamoDB's
-// attribute_not_exists(PK) condition. It is the namespace's only write.
-func (n *ledgerNamespace) create(staged stagedLedger) error {
-	pk, sortKey := staged.pk.String(), staged.sortKey.String()
-	if _, held := n.items[pk][sortKey]; held {
-		return errLedgerItemExists
-	}
-	n.log.record(opPut, spaceErasure, pk)
-	partition, ok := n.items[pk]
-	if !ok {
-		partition = map[string]any{}
-		n.items[pk] = partition
-	}
-	partition[sortKey] = staged.record
-	return nil
+// get reads one ledger item into dst.
+func (n *ledgerNamespace) get(pk kg.ErasurePartitionKey, sortKey kg.SortKey, dst any) (bool, error) {
+	return getInto(n.table, n.log, spaceErasure, pk.Scope(), pk.String(), sortKey.String(), dst)
 }
 
-func (n *ledgerNamespace) get(pk kg.ErasurePartitionKey, sortKey kg.SortKey) (any, bool) {
-	n.log.record(opGet, spaceErasure, pk.String())
-	record, ok := n.items[pk.String()][sortKey.String()]
-	return record, ok
+// held reports whether a ledger item exists, whatever it holds.
+func (n *ledgerNamespace) held(pk kg.ErasurePartitionKey) (bool, error) {
+	var ignored json.RawMessage
+	return n.get(pk, kg.Meta(), &ignored)
 }
 
 // standing reads what the ledger holds for one tenant identifier. The caller
 // holds at least the read lock.
 func (s *MemoryStore) standing(scope sk.DataScope, reservation, tombstone kg.ErasurePartitionKey) (domain.TenantIdStanding, error) {
-	_, reserved := s.ledger.get(reservation, kg.Meta())
-	_, tombstoned := s.ledger.get(tombstone, kg.Meta())
+	reserved, err := s.ledger.held(reservation)
+	if err != nil {
+		return domain.TenantIdStanding{}, err
+	}
+	tombstoned, err := s.ledger.held(tombstone)
+	if err != nil {
+		return domain.TenantIdStanding{}, err
+	}
 	return domain.NewTenantIdStanding(scope, reserved, tombstoned)
 }
 
@@ -165,8 +146,7 @@ func (s *MemoryStore) tombstoned(scope sk.DataScope) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, held := s.ledger.get(pk, kg.Meta())
-	return held, nil
+	return s.ledger.held(pk)
 }
 
 // Ledger is the store as the never-reuse standing port admission and
@@ -212,23 +192,25 @@ func (t termination) Reservation(_ context.Context, scope sk.DataScope) (domain.
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	stored, ok := t.ledger.get(pk, kg.Meta())
-	if !ok {
+	var record reservationRecord
+	found, err := t.ledger.get(pk, kg.Meta(), &record)
+	if err != nil {
+		return domain.TenantErasureRecord{}, err
+	}
+	if !found {
 		return domain.TenantErasureRecord{}, application.ErrNotFound
 	}
-	item, ok := stored.(idReservation)
-	if !ok {
-		return domain.TenantErasureRecord{}, errors.New("tenantmanagement/outbound: a reservation item holds another record type")
-	}
-	return item.record, nil
+	return record.domain(scope)
 }
 
 // Terminate is the terminal transaction: the tombstoned account, conditioned
 // on the tenant epoch, and the unique tombstone, conditioned on
 // attribute_not_exists, in one critical section. Every key is rendered and
 // every condition checked before anything is written, so a refusal writes
-// nothing. It writes the tenant's AUTH account and its ledger and nothing
-// else; it does not reach platform scope.
+// nothing; memtable checks both conditions again as it writes, and commit
+// undoes the tombstone if the account write were refused. It writes the
+// tenant's AUTH account and its ledger and nothing else; it does not reach
+// platform scope.
 func (t termination) Terminate(_ context.Context, scope sk.DataScope, account domain.TenantAccount, record domain.TenantErasureRecord, entry domain.ErasureEntry, expectedTenantEpoch uint64) error {
 	pk, err := accountKey(scope)
 	if err != nil {
@@ -250,24 +232,23 @@ func (t termination) Terminate(_ context.Context, scope sk.DataScope, account do
 	if err != nil {
 		return err
 	}
-	stagedAccount, err := stageAuth(pk, kg.Meta(), account)
-	if err != nil {
-		return err
-	}
-	stagedTombstone, err := stageLedger(tombstonePK, kg.Meta(), erasureTombstone{record: record, entry: entry})
-	if err != nil {
-		return err
-	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, held := t.ledger.get(tombstonePK, kg.Meta()); held {
+	tombstoned, err := t.ledger.held(tombstonePK)
+	if err != nil {
+		return err
+	}
+	if tombstoned {
 		return application.ErrTenantTombstoned
 	}
-	if _, held := t.ledger.get(reservationPK, kg.Meta()); !held {
+	reserved, err := t.ledger.held(reservationPK)
+	if err != nil {
+		return err
+	}
+	if !reserved {
 		return errNoReservation
 	}
-	stored, err := loadMeta[domain.TenantAccount](t.MemoryStore, pk)
+	stored, err := t.loadAccount(scope, pk)
 	if errors.Is(err, application.ErrNotFound) {
 		return application.ErrTenantNotFound
 	}
@@ -280,9 +261,14 @@ func (t termination) Terminate(_ context.Context, scope sk.DataScope, account do
 	if stored.TenantEpoch() != expectedTenantEpoch {
 		return application.ErrVersionConflict
 	}
-	if err := t.ledger.create(stagedTombstone); err != nil {
+	stagedTombstone, err := t.ledger.stage(tombstonePK, kg.Meta(), tombstoneRecordOf(record, entry))
+	if err != nil {
 		return err
 	}
-	t.auth.apply(stagedAccount)
-	return nil
+	stagedAccount, err := t.auth.stage(pk, kg.Meta(), accountRecordOf(account),
+		memtable.Condition{VersionAttr: accountVersionAttr, Version: expectedTenantEpoch}, nil)
+	if err != nil {
+		return err
+	}
+	return commit(t.log, stagedTombstone, stagedAccount)
 }

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable/memtabletest"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
@@ -145,15 +147,15 @@ func provisioningRequest(t *testing.T, tenant sk.TenantId) domain.TenantProvisio
 	return request
 }
 
-// ledgerSnapshot is every ledger item, rendered, so two readings compare.
-func ledgerSnapshot(store *MemoryStore) map[string]any {
+// ledgerSnapshot is every ledger item and its record bytes, so two readings
+// compare.
+func ledgerSnapshot(t *testing.T, store *MemoryStore) map[string]string {
+	t.Helper()
 	store.mu.RLock()
 	defer store.mu.RUnlock()
-	out := map[string]any{}
-	for pk, partition := range store.ledger.items {
-		for sortKey, record := range partition {
-			out[pk+"|"+sortKey] = record
-		}
+	out := map[string]string{}
+	for _, item := range memtabletest.Items(t, store.ledger.table) {
+		out[item.PK+"|"+item.SK] = string(item.Record)
 	}
 	return out
 }
@@ -195,7 +197,7 @@ func TestTenantIsolationReprovisioningATombstonedIdIsDenied(t *testing.T) {
 	if _, err := provisioning.ReserveTenantId(ctx, p.Platform.Context, provisioningRequest(t, p.A.Tenant)); !errors.Is(err, application.ErrTenantIdNotReusable) {
 		t.Fatalf("the exact tenant-id check on a tombstoned id = %v, want ErrTenantIdNotReusable", err)
 	}
-	before := ledgerSnapshot(store)
+	before := ledgerSnapshot(t, store)
 	store.log.enabled = true
 	fresh, err := domain.ProvisionAccount(p.A.Scope, residencyOf(t))
 	mustOK(t, err)
@@ -205,7 +207,7 @@ func TestTenantIsolationReprovisioningATombstonedIdIsDenied(t *testing.T) {
 	if writes := writesOf(store.log); len(writes) != 0 {
 		t.Fatalf("a refused bootstrap wrote %+v", writes)
 	}
-	if !reflect.DeepEqual(before, ledgerSnapshot(store)) {
+	if !reflect.DeepEqual(before, ledgerSnapshot(t, store)) {
 		t.Fatal("a refused bootstrap changed the ledger")
 	}
 	account, err := store.Accounts().Load(ctx, p.A.Scope)
@@ -258,7 +260,7 @@ func TestTenantIsolationReprovisioningAReservedActiveIdIsDenied(t *testing.T) {
 		if _, err := provisioning.ReserveTenantId(ctx, p.Platform.Context, provisioningRequest(t, f.Tenant)); !errors.Is(err, application.ErrTenantIdNotReusable) {
 			t.Errorf("%s: the exact tenant-id check on a live id = %v, want ErrTenantIdNotReusable", f.Name, err)
 		}
-		before := ledgerSnapshot(store)
+		before := ledgerSnapshot(t, store)
 		store.log.enabled, store.log.entries = true, nil
 		fresh, err := domain.ProvisionAccount(f.Scope, residencyOf(t))
 		mustOK(t, err)
@@ -269,7 +271,7 @@ func TestTenantIsolationReprovisioningAReservedActiveIdIsDenied(t *testing.T) {
 			t.Errorf("%s: a refused bootstrap wrote %+v", f.Name, writes)
 		}
 		store.log.enabled = false
-		if !reflect.DeepEqual(before, ledgerSnapshot(store)) {
+		if !reflect.DeepEqual(before, ledgerSnapshot(t, store)) {
 			t.Errorf("%s: a refused bootstrap changed the ledger", f.Name)
 		}
 		after, err := store.Accounts().Load(ctx, f.Scope)
@@ -286,7 +288,7 @@ func TestTenantIsolationReprovisioningAReservedActiveIdIsDenied(t *testing.T) {
 	mustOK(t, err)
 	pk, err := accountKey(third)
 	mustOK(t, err)
-	mustOK(t, store.auth.put(pk, kg.Meta(), planted))
+	mustOK(t, store.auth.put(pk, kg.Meta(), accountRecordOf(planted)))
 	if err := store.Bootstrapper().Bootstrap(ctx, third, planted, reservationFor(t, third)); !errors.Is(err, application.ErrTenantIdNotReusable) {
 		t.Errorf("a bootstrap over an account with no reservation = %v, want ErrTenantIdNotReusable", err)
 	}
@@ -328,9 +330,10 @@ func TestTenantIsolationARefusedBootstrapLeavesNoReservationAccountOrRegistryEnt
 				t.Errorf("%s %s: accepted", f.Name, name)
 			}
 		}
-		if len(store.ledger.items) != 0 || len(store.auth.items) != 0 || len(store.orch.items) != 0 {
+		ledgerItems, authItems, orchItems := memtabletest.Items(t, store.ledger.table), memtabletest.Items(t, store.auth.table), memtabletest.Items(t, store.orch.table)
+		if len(ledgerItems) != 0 || len(authItems) != 0 || len(orchItems) != 0 {
 			t.Errorf("%s: refused bootstraps left items: ledger %d auth %d orch %d", f.Name,
-				len(store.ledger.items), len(store.auth.items), len(store.orch.items))
+				len(ledgerItems), len(authItems), len(orchItems))
 		}
 		page, err := store.Administration().List(ctx, sk.PlatformScope(), application.PageRequest{Limit: 10})
 		mustOK(t, err)
@@ -351,12 +354,12 @@ func TestTenantIsolationARefusedBootstrapLeavesNoReservationAccountOrRegistryEnt
 	winner, err := domain.ProvisionAccount(p.A.Scope, residency)
 	mustOK(t, err)
 	mustOK(t, store.Bootstrapper().Bootstrap(ctx, p.A.Scope, winner, reservationFor(t, p.A.Scope)))
-	before := ledgerSnapshot(store)
+	before := ledgerSnapshot(t, store)
 	store.log.enabled = true
 	if _, _, err := provisioning.Bootstrap(ctx, p.Platform.Context, checked, receipt(t, p.A.Scope, domain.ReceiptTenantBootstrap, 1), residency); !errors.Is(err, application.ErrTenantIdNotReusable) {
 		t.Fatalf("the losing bootstrap = %v, want ErrTenantIdNotReusable", err)
 	}
-	if writes := writesOf(store.log); len(writes) != 0 || !reflect.DeepEqual(before, ledgerSnapshot(store)) {
+	if writes := writesOf(store.log); len(writes) != 0 || !reflect.DeepEqual(before, ledgerSnapshot(t, store)) {
 		t.Fatalf("the losing bootstrap wrote %+v", writes)
 	}
 }
@@ -388,9 +391,12 @@ func TestTenantIsolationTheTombstoneIsWrittenExactlyOnce(t *testing.T) {
 		writes[1].space != spaceAuth || writes[1].partition != accountKeyA.String() {
 		t.Fatalf("the terminal transaction wrote %+v, want the tombstone and the account", writes)
 	}
-	stored, ok := store.ledger.items[tombstoneKeyA.String()][kg.Meta().String()].(erasureTombstone)
-	if !ok || !stored.record.IsTombstoned() || stored.entry.Kind() != domain.ErasureTombstone || stored.entry.Subject() != terminal.Identity() {
-		t.Fatalf("the tombstone item holds %+v", store.ledger.items[tombstoneKeyA.String()])
+	var stored tombstoneRecord
+	found, err := store.ledger.get(tombstoneKeyA, kg.Meta(), &stored)
+	mustOK(t, err)
+	storedRecord, storedEntry, err := stored.domain(p.A.Scope)
+	if !found || err != nil || !storedRecord.IsTombstoned() || storedEntry.Kind() != domain.ErasureTombstone || storedEntry.Subject() != terminal.Identity() {
+		t.Fatalf("the tombstone item holds %+v (%v)", stored, err)
 	}
 	record, err := store.Termination().Reservation(ctx, p.A.Scope)
 	mustOK(t, err)
@@ -398,7 +404,7 @@ func TestTenantIsolationTheTombstoneIsWrittenExactlyOnce(t *testing.T) {
 		t.Fatal("the terminal transaction rewrote the reservation")
 	}
 
-	before := ledgerSnapshot(store)
+	before := ledgerSnapshot(t, store)
 	store.log.entries = nil
 	again := receipt(t, p.A.Scope, domain.ReceiptErasureTerminalIntent, 6)
 	if _, err := terminationOver(t, store).ApplyErasureTerminalIntent(ctx, p.Platform.Context, again, tombstoned.TenantEpoch()); !errors.Is(err, application.ErrTenantTombstoned) {
@@ -416,7 +422,7 @@ func TestTenantIsolationTheTombstoneIsWrittenExactlyOnce(t *testing.T) {
 			t.Errorf("saving %s over the tombstone was accepted", name)
 		}
 	}
-	if w := writesOf(store.log); len(w) != 0 || !reflect.DeepEqual(before, ledgerSnapshot(store)) {
+	if w := writesOf(store.log); len(w) != 0 || !reflect.DeepEqual(before, ledgerSnapshot(t, store)) {
 		t.Errorf("refused terminal attempts wrote %+v", w)
 	}
 
@@ -496,7 +502,7 @@ func TestTenantIsolationAdmissionRefusesAnAccountPlantedUnderATombstonedId(t *te
 	tombstone(t, store, p, p.A)
 	pk, err := accountKey(p.A.Scope)
 	mustOK(t, err)
-	mustOK(t, store.auth.put(pk, kg.Meta(), live))
+	mustOK(t, store.auth.put(pk, kg.Meta(), accountRecordOf(live)))
 	planted, err := store.Accounts().Load(ctx, p.A.Scope)
 	mustOK(t, err)
 	if !planted.MayAdmit() {
@@ -535,7 +541,7 @@ func seedWithoutBootstrap(t *testing.T, store *MemoryStore, scope sk.DataScope, 
 	mustOK(t, err)
 	pk, err := accountKey(scope)
 	mustOK(t, err)
-	mustOK(t, store.auth.put(pk, kg.Meta(), active))
+	mustOK(t, store.auth.put(pk, kg.Meta(), accountRecordOf(active)))
 	grants, err := sk.NewGrantSet(tenanttest.FullGrants...)
 	mustOK(t, err)
 	membership, err := domain.GrantMembership(scope, sharedSubject, grants)
@@ -563,25 +569,25 @@ func seedWithoutBootstrap(t *testing.T, store *MemoryStore, scope sk.DataScope, 
 
 // --- nothing else reaches the ledger -----------------------------------------------
 
-// Structurally: the ORCH path, the AUTH namespace, the AUTH item and the
-// inventory index hold nothing from which a ledger item can be reached; the
-// files that are those namespaces never name a ledger builder, key type or
-// namespace; the ledger namespace has a create and a read and no other
-// method; nothing in the package deletes from it; and its create is called
-// from the bootstrap and terminal transactions and nowhere else.
+// Structurally: the ORCH path, the AUTH namespace, a staged item and an
+// inventory entry hold nothing from which a ledger item can be reached; the
+// files that are those namespaces never name a ledger builder, key type,
+// record or namespace; the ledger namespace stages a create and reads, and
+// has no other method; nothing in the package deletes an item except the
+// compensating undo of a failed transaction's own write; and its create is
+// called from the bootstrap and terminal transactions and nowhere else.
 func TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths(t *testing.T) {
 	forbidden := map[reflect.Type]string{
 		reflect.TypeOf(ledgerNamespace{}):        "the DATA-16 ledger namespace",
 		reflect.TypeOf(kg.ErasurePartitionKey{}): "a ledger partition key",
-		reflect.TypeOf(idReservation{}):          "a never-reuse reservation",
-		reflect.TypeOf(erasureTombstone{}):       "a tombstone",
-		reflect.TypeOf(stagedLedger{}):           "a staged ledger item",
+		reflect.TypeOf(reservationRecord{}):      "a never-reuse reservation",
+		reflect.TypeOf(tombstoneRecord{}):        "a tombstone",
 		reflect.TypeOf(MemoryStore{}):            "the store that owns the ledger",
 	}
 	for _, root := range []reflect.Type{
 		reflect.TypeOf(accountRegistry{}), reflect.TypeOf(orchNamespace{}),
-		reflect.TypeOf(authNamespace{}), reflect.TypeOf(authItem{}), reflect.TypeOf(stagedAuth{}),
-		reflect.TypeOf(inventoryIndex{}), reflect.TypeOf(InventoryEntry{}),
+		reflect.TypeOf(authNamespace{}), reflect.TypeOf(listingEntry{}), reflect.TypeOf(staged{}),
+		reflect.TypeOf(InventoryEntry{}),
 	} {
 		seen := map[reflect.Type]bool{}
 		reachableTypes(root, seen)
@@ -594,7 +600,7 @@ func TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths(t *testin
 
 	ledgerNames := map[string]bool{}
 	for _, name := range strings.Fields("TenantErasurePartition ErasurePartitionKey ledgerNamespace ledger ledgerPartition " +
-		"reservationKey tombstoneKey idReservation erasureTombstone stagedLedger stageLedger reservationType tombstoneType " +
+		"reservationKey tombstoneKey reservationRecord reservationRecordOf tombstoneRecord tombstoneRecordOf reservationType tombstoneType " +
 		"spaceErasure standing tombstoned") {
 		ledgerNames[name] = true
 	}
@@ -621,6 +627,7 @@ func TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths(t *testin
 	mustOK(t, err)
 	fset := token.NewFileSet()
 	creators := map[string]bool{}
+	deleters := map[string]bool{}
 	for _, file := range sources {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
@@ -651,7 +658,12 @@ func TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths(t *testin
 						t.Errorf("%s: %s deletes from the ledger", file, fn.Name.Name)
 					}
 				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "create" && strings.HasSuffix(exprText(sel.X), "ledger") {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Transact" && len(call.Args) == 3 {
+					if ident, ok := call.Args[2].(*ast.Ident); !ok || ident.Name != "nil" {
+						deleters[file+":"+fn.Name.Name] = true
+					}
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "stage" && strings.HasSuffix(exprText(sel.X), "ledger") {
 					creators[fn.Name.Name] = true
 				}
 				return true
@@ -663,8 +675,14 @@ func TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths(t *testin
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if strings.Join(names, ",") != "create,get" {
-		t.Errorf("ledgerNamespace declares %v, want exactly create and get: a ledger item is never updated or deleted", names)
+	if strings.Join(names, ",") != "get,held,stage" {
+		t.Errorf("ledgerNamespace declares %v, want exactly get, held and stage: a ledger item is never updated or deleted", names)
+	}
+	// The one delete in the package is the undo stage captures, which removes
+	// only the item its own failed transaction created; a ledger stage is
+	// always attribute_not_exists, so that is never a pre-existing item.
+	if len(deleters) != 1 || !deleters["table.go:stage"] {
+		t.Errorf("the package deletes items from %v, want only table.go's compensating undo", deleters)
 	}
 	if len(methods) != 0 {
 		t.Errorf("ledgerNamespace exports %v", methods)
@@ -675,7 +693,7 @@ func TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths(t *testin
 	}
 	sort.Strings(got)
 	if strings.Join(got, ",") != "Terminate,bootstrapTransition" {
-		t.Errorf("the ledger is created from %v, want only bootstrapTransition and Terminate", got)
+		t.Errorf("a ledger item is staged from %v, want only bootstrapTransition and Terminate", got)
 	}
 }
 
@@ -699,8 +717,9 @@ func exprText(e ast.Expr) string {
 // The ledger namespace's methods are typed on kg.ErasurePartitionKey. These
 // method expressions stop compiling if either is widened to another key type.
 var (
-	_ func(*ledgerNamespace, stagedLedger) error                             = (*ledgerNamespace).create
-	_ func(*ledgerNamespace, kg.ErasurePartitionKey, kg.SortKey) (any, bool) = (*ledgerNamespace).get
+	_ func(*ledgerNamespace, kg.ErasurePartitionKey, kg.SortKey, any) (staged, error) = (*ledgerNamespace).stage
+	_ func(*ledgerNamespace, kg.ErasurePartitionKey, kg.SortKey, any) (bool, error)   = (*ledgerNamespace).get
+	_ func(*ledgerNamespace, kg.ErasurePartitionKey) (bool, error)                    = (*ledgerNamespace).held
 )
 
 // Behaviourally, for Tenant A and Tenant B: the ORCH and AUTH writers, handed
@@ -717,7 +736,7 @@ func TestTenantIsolationOrchAuthAndErasureWritersCannotReachTheLedger(t *testing
 	seed(t, store, p.A.Scope)
 	seed(t, store, p.B.Scope)
 	tombstone(t, store, p, p.A)
-	before := ledgerSnapshot(store)
+	before := ledgerSnapshot(t, store)
 	if len(before) != 3 {
 		t.Fatalf("the ledger holds %d items, want two reservations and one tombstone", len(before))
 	}
@@ -736,11 +755,11 @@ func TestTenantIsolationOrchAuthAndErasureWritersCannotReachTheLedger(t *testing
 					t.Fatalf("%s: %q addresses the ledger", f.Name, k)
 				}
 			}
-			mustOK(t, store.orch.put(orchKey, kg.Meta(), "pending"))
-			mustOK(t, store.auth.put(authKey, kg.Meta(), "forged"))
+			mustOK(t, store.orch.put(orchKey, kg.Meta(), map[string]string{"state": "pending"}))
+			mustOK(t, store.auth.put(authKey, kg.Meta(), map[string]string{"state": "forged"}))
 		}
 	}
-	if !reflect.DeepEqual(before, ledgerSnapshot(store)) {
+	if !reflect.DeepEqual(before, ledgerSnapshot(t, store)) {
 		t.Fatal("an ORCH or AUTH write changed the ledger")
 	}
 
@@ -758,7 +777,7 @@ func TestTenantIsolationOrchAuthAndErasureWritersCannotReachTheLedger(t *testing
 	if _, err := store.Accounts().Load(ctx, p.A.Scope); !errors.Is(err, application.ErrNotFound) {
 		t.Fatalf("tenant A's account after erasure: %v, want it gone", err)
 	}
-	if !reflect.DeepEqual(before, ledgerSnapshot(store)) {
+	if !reflect.DeepEqual(before, ledgerSnapshot(t, store)) {
 		t.Fatal("the erasure worker changed the ledger")
 	}
 	if standing := standingOf(t, store, p.A.Scope); !standing.IsTombstoned() {
@@ -788,12 +807,8 @@ func eraseInventoried(t *testing.T, store *MemoryStore, scope sk.DataScope) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	for _, e := range entries {
-		item := store.auth.items[e.PK][e.SK]
-		store.auth.inventory.remove(item.invPK, item.invSK)
-		delete(store.auth.items[e.PK], e.SK)
-		if len(store.auth.items[e.PK]) == 0 {
-			delete(store.auth.items, e.PK)
-		}
+		gone := []memtable.Delete{{PK: e.PK, SK: e.SK, Condition: memtable.Condition{IfPresent: true}}}
+		mustOK(t, store.auth.table.Transact(scope, nil, gone))
 	}
 }
 
@@ -828,7 +843,7 @@ func TestTenantIsolationEveryLedgerBuilderRefusesThePlatformScope(t *testing.T) 
 	if _, err := ledgerPartition(sk.PlatformScope(), reservationType); !errors.Is(err, errPlatformScope) {
 		t.Errorf("ledgerPartition under the platform scope = %v", err)
 	}
-	if _, err := stageLedger(kg.ErasurePartitionKey{}, kg.Meta(), nil); !errors.Is(err, errKeyNotBuilt) {
+	if _, err := NewMemoryStore().ledger.stage(kg.ErasurePartitionKey{}, kg.Meta(), nil); !errors.Is(err, errKeyNotBuilt) {
 		t.Errorf("a zero ledger key = %v, want errKeyNotBuilt", err)
 	}
 }

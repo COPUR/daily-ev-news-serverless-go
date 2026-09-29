@@ -3,10 +3,10 @@ package outbound
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -40,10 +40,11 @@ import (
 //   - A reader uses the base PK and SK the index projects, never a key
 //     parsed back out of INVSK, and refuses an entry whose INVSK does not
 //     end in its own base key, so a forged INVSK cannot point it elsewhere.
-//   - In this harness the index is a field of authNamespace, and its reader
-//     is a method of MemoryStore. accountRegistry holds only the ORCH
-//     namespace, so the orchestration path can neither write nor read the
-//     inventory (TestTenantIsolationOrchPathHoldsNoAuthPath).
+//   - In this harness the index is an index of the AUTH table, maintained by
+//     memtable with every write as a GSI is by DynamoDB, and its reader is a
+//     method of MemoryStore. accountRegistry holds only the ORCH table, so the
+//     orchestration path can neither write nor read the inventory
+//     (TestTenantIsolationOrchPathHoldsNoAuthPath).
 //
 // When tenant-scoped ORCH records arrive they carry the attribute too, into
 // the same per-tenant inventory. They will be staged by the protected
@@ -57,48 +58,6 @@ const inventoryScheme = kg.BucketSchemeV1
 
 // spaceInventoryIndex names the inventory index in the access log.
 const spaceInventoryIndex keySpace = "inventory-index"
-
-// authItem is one stored AUTH item: the record and the inventory pair it
-// carries. An AUTH item cannot be stored without the pair, because the only
-// way to build one is stageAuth.
-type authItem struct {
-	record       any
-	invPK, invSK string
-}
-
-// baseRef is where an inventory entry points: one base-table item.
-type baseRef struct{ pk, sk string }
-
-// inventoryIndex is the sparse clause 9 index: INVPK, then INVSK, to the base
-// item. It is maintained in the same critical section as the base write, as a
-// GSI is by the table.
-type inventoryIndex struct {
-	entries map[string]map[string]baseRef
-}
-
-func newInventoryIndex() inventoryIndex {
-	return inventoryIndex{entries: map[string]map[string]baseRef{}}
-}
-
-func (x inventoryIndex) add(invPK, invSK string, ref baseRef) {
-	if invPK == "" {
-		return
-	}
-	if x.entries[invPK] == nil {
-		x.entries[invPK] = map[string]baseRef{}
-	}
-	x.entries[invPK][invSK] = ref
-}
-
-func (x inventoryIndex) remove(invPK, invSK string) {
-	if invPK == "" {
-		return
-	}
-	delete(x.entries[invPK], invSK)
-	if len(x.entries[invPK]) == 0 {
-		delete(x.entries, invPK)
-	}
-}
 
 // authInventoryKeys renders the inventory pair of one AUTH item from its typed
 // key. The scope is the key's own, so the pair cannot name another tenant.
@@ -125,9 +84,14 @@ var errInventoryEntry = errors.New("tenantmanagement/outbound: an inventory entr
 
 // Inventory enumerates every AUTH item one tenant owns, through every fixed
 // bucket of the inventory scheme, in inventory order. It reads the inventory
-// index only. It is not an application port: it is the restore, export and
-// offboarding worker's read (ADR-0003 clauses 9 and 11.7), and it refuses the
-// platform scope (errPlatformScope) and an unset scope (ErrUnscoped).
+// index only, in bounded pages. It is not an application port: it is the
+// restore, export and offboarding worker's read (ADR-0003 clauses 9 and
+// 11.7), and it refuses the platform scope (errPlatformScope) and an unset
+// scope (ErrUnscoped).
+//
+// It uses the base key each entry was projected from, never a key parsed back
+// out of INVSK, and refuses an entry whose INVSK does not end in that base
+// key, so a forged INVSK cannot point it elsewhere.
 func (s *MemoryStore) Inventory(_ context.Context, scope sk.DataScope) ([]InventoryEntry, error) {
 	if _, err := requireTenant(scope); err != nil {
 		return nil, err
@@ -148,20 +112,23 @@ func (s *MemoryStore) Inventory(_ context.Context, scope sk.DataScope) ([]Invent
 	defer s.mu.RUnlock()
 	out := make([]InventoryEntry, 0)
 	for _, ipk := range partitions {
-		s.log.record(opQuery, spaceInventoryIndex, ipk.String())
-		entries := s.auth.inventory.entries[ipk.String()]
-		keys := make([]string, 0, len(entries))
-		for key := range entries {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			ref := entries[key]
-			stored, ok := s.auth.items[ref.pk][ref.sk]
-			if !ok || stored.invPK != ipk.String() || stored.invSK != key || !strings.HasSuffix(key, "#"+ref.pk+"#"+ref.sk) {
-				return nil, errInventoryEntry
+		q := memtable.Query{Index: inventoryIndexName, PK: ipk.String(), Limit: memtable.MaxPageSize}
+		for {
+			s.log.record(opQuery, spaceInventoryIndex, ipk.String())
+			page, err := s.auth.table.Query(scope, q)
+			if err != nil {
+				return nil, err
 			}
-			out = append(out, InventoryEntry{InventoryPK: ipk.String(), InventorySK: key, PK: ref.pk, SK: ref.sk})
+			for _, item := range page.Items {
+				if item.Index.PK != ipk.String() || !strings.HasSuffix(item.Index.SK, "#"+item.PK+"#"+item.SK) {
+					return nil, errInventoryEntry
+				}
+				out = append(out, InventoryEntry{InventoryPK: item.Index.PK, InventorySK: item.Index.SK, PK: item.PK, SK: item.SK})
+			}
+			if page.Next == "" {
+				break
+			}
+			q.After = page.Next
 		}
 	}
 	return out, nil
