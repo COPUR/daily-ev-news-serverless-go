@@ -109,6 +109,14 @@ func (p TenantPlacement) TargetCell() (CellId, bool) {
 	return p.targetCell, true
 }
 
+// TargetRegion returns the region of the move in flight, if any.
+func (p TenantPlacement) TargetRegion() (Region, bool) {
+	if p.state == PlacementSettled || p.state == PlacementUnknown {
+		return Region{}, false
+	}
+	return p.targetRegion, true
+}
+
 // BeginPlacementChange chooses a target and starts fencing. The tenant is
 // still served from the current cell.
 func (p TenantPlacement) BeginPlacementChange(target CellId, region Region) (TenantPlacement, error) {
