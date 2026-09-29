@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-09-29
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -2920,3 +2920,47 @@ one-line change when one does.
 `go test ./tools/archcheck/`, `archcheck` against `main` and this branch,
 then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
+
+## 2026-09-29 — SR-2 follow-up: typed errors from outbound adapters (N-67 opened)
+
+SR-2 (#46–#55, on `main` at `cc45d03`) renders every logged cause through
+`httpjson.Cause`, which keeps the codes and details of typed errors and
+reduces anything untyped to its Go type. That closed the leak, and three
+entries above record what it costs: a port failure from an outbound adapter
+now reads as `*errors.errorString` or `*fmt.wrapError` (HJ-20, HJ-26, and
+CPO Intelligence's "What this costs"). An operator diagnosing a `read_failed`
+has the application's code and detail but not what failed underneath. The
+entries all name the remedy, typed errors from the outbound adapters, and
+none of them owns it. This entry opens the work item so it is owned.
+
+Inventory at `cc45d03`: `errors.New` and `fmt.Errorf` constructions in
+non-test files under each context's `adapters/outbound`. A construction is
+not yet a finding: one wrapped by a typed error before it crosses the port is
+already rendered by code. Tracing each to the port boundary is the item's
+first step.
+
+| Context | Untyped constructions | What is already known |
+| --- | --- | --- |
+| Acquisition | 19 | The feed connector wraps its failures in `application.FetchError`, whose `Reason` is a closed set and whose `Retryable` is the adapter's judgement. That is the reference shape. The raw item store (`rawitems.go`) returns `fmt.Errorf` over filesystem errors, which render as `*fmt.wrapError` |
+| Content | 11 | The admission client (`admission.go`) returns untyped errors for a transport failure, a non-200 answer and a response outside the v1 contract. These are the likeliest to be met in operation |
+| CPO Intelligence | 9 | All in `dto.go` parse helpers, which `mappingErr` wraps with the field name before they leave the adapter. Probably already typed at the port; to be confirmed rather than assumed |
+| Tenant Management | 3 | `ErrUnscoped` is `errors.New`; the other five contexts declare the same sentinel as a `KeyError` |
+| Catalog, Dedup, Newsletter, Workflow Operations | 0 | Their only declared outbound error is `KeyError` |
+
+`KeyError` is declared in six contexts' outbound adapters, and no inbound
+adapter's `typedCause` hook names it. It therefore renders as
+`*outbound.KeyError`: a type name, not a code. It is in scope below.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | **Typed errors from outbound adapters, so a port failure is logged by stable code** | Opened here and not started. **Goal:** every error an outbound adapter returns through a port is, or is wrapped by, a port error its context's application declares, with a reason from a closed set, so `causeFor` renders `code: fixed detail` where it now renders a Go type. **Constraints:** the rendered detail is a constant, never a key, tenant id, URL, path or upstream response text (P-25, NFR-OBS-001); the wrapped cause stays reachable through `errors.Is` and is not rendered; whether a failure is retryable is the adapter's judgement, as in `FetchError`; response bodies stay byte-identical; no new module. **Scope:** Content's admission client, Acquisition's raw item store, Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and a decision on `KeyError`: named in each context's `typedCause` hook, or replaced by the port error. **Shape:** each context declares its own port error in `application`, following `FetchError`. `sharedkernel.Error`, which `httpjson.Cause` already renders, is the alternative; it is not the default, because a shared-kernel change serializes every context behind it. The first pull request records the choice. **Acceptance, per context:** a test drives a real adapter failure through the inbound adapter and asserts that the log carries the stable code and not the adapter's text. The Tenant A, Tenant B and platform-scope fixtures each assert their own scope on the line and never the other tenant's. HJ-20's assertion on `*errors.errorString` (CPO Intelligence's `TestTheCauseGoesToTheLogAndNotTheBody`) is replaced by the code, which also removes a test coupled to a Go runtime type name. HJ-26's test asserts only that the text is absent and gains the code assertion. **Delivery:** one pull request per bounded context, WP-1.6, Proposed code under the ADR-0021 exception. **Guardrail:** under the repeated-failure rule, an `archcheck` check that refuses an untyped error returned across a port from `adapters/outbound` is added only if the defect recurs after N-67 closes, and that decision is recorded when N-67 closes |
+
+### Verification performed
+
+The inventory counts are `grep` over `internal/*/adapters/outbound` at
+`cc45d03`, excluding `_test.go`. The `KeyError` and `typedCause` findings come
+from reading each context's `keys.go` or `memory.go` and `problem.go`. No
+code changed. `python3 scripts/verify_artifacts.py --write-manifest` was run
+**last**.
