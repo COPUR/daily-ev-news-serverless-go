@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Derived from `internal/cpointelligence` under the owner's
 pre-G0 implementation exception (`docs/gates/G0.md`, `Implementation exception:
@@ -52,6 +52,7 @@ Code (what a browser would receive):
 - `internal/cpointelligence/adapters/inbound/response.go` — the wire types, re-declared from the view DTOs and pinned byte for byte by a test.
 - `internal/cpointelligence/adapters/inbound/tenant_isolation_test.go` — the paired fixtures through the routes.
 - `internal/platform/httpauth/tenant.go` — `Refusal`, `CodeUnauthenticated`, `CodeNotAdmitted`, `TenantContextFor` (ADR-0033 decision 1).
+- `internal/platform/httpjson` — the response headers and the logged-cause rendering every adapter shares; `causeFor` in `problem.go` names this context's typed errors and the adapter's own fixed-text `adapterCause` refusals. The strict `limit` parameter stays here: it is refused rather than defaulted, which is a different contract from `httpjson.PageLimit`.
 - `internal/sharedkernel/tenantcontext.go` — `NewTenantContext` (always `TenantScope`), `NewSystemTenantContext` (only `PlatformScope` constructor), `HasGrant`, `AssertTenant`.
 - Precedent: `internal/content/adapters/inbound/{handler.go,problem.go,response.go}`; `internal/content/application/service.go` (`scopeFor`).
 - Harness: `test/localconsole/{console.go,stages.go,admission.go,operator.go,stage_session.go,stage_review.go}`.
