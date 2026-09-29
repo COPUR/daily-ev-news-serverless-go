@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 This document is derived from the Content and editorial context's code under
 [ADR-0033](../../adr/ADR-0033-operator-surfaces-and-the-local-console.md)
@@ -50,6 +50,7 @@ and no decision can outlive the revision it was made against.
 | The closed refusal set and its mapping order | `internal/content/adapters/inbound/problem.go` |
 | Wire types | `internal/content/adapters/inbound/response.go` |
 | The ports every adapter shares, kept here as aliases | `internal/content/adapters/inbound/principals.go`, `internal/platform/httpauth/{principal.go,tenant.go}` |
+| The bounded strict decoder, response headers, logged-cause rendering and page-limit parser every adapter shares (`causeFor` in `problem.go` supplies this context's typed errors) | `internal/platform/httpjson` |
 | The local development principal source (ADR-0029) | `internal/content/adapters/inbound/localtoken.go` |
 | The raw-item seam from Acquisition (an event handler, not a route) | `internal/content/adapters/inbound/rawitem.go` |
 | Memory repository, keys and records | `internal/content/adapters/outbound/{memory.go,keys.go,record.go}`, golden fixtures under `testdata` |

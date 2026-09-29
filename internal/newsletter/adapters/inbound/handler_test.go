@@ -1099,8 +1099,10 @@ func TestAPortFailureIsAnInternalErrorWithNoDetail(t *testing.T) {
 	if strings.Contains(string(raw), "unreachable") || strings.Contains(string(raw), "TENANT#") {
 		t.Errorf("the refusal leaks the port's failure: %s", raw)
 	}
-	if !strings.Contains(r.logs.String(), "unreachable") {
-		t.Error("the cause of the internal error was not logged")
+	// The cause is logged as the typed chain (httpjson.Cause, SR-2): an
+	// untyped port error by its kind, because its text may name a key.
+	if !strings.Contains(r.logs.String(), `"cause":"`) || strings.Contains(r.logs.String(), "unreachable") {
+		t.Errorf("the cause of the internal error was not logged by kind: %s", r.logs.String())
 	}
 
 	r.store.failPut(errors.New("object store refused the write"))
