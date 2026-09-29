@@ -107,6 +107,12 @@ func newRig(t *testing.T) *rig {
 // difference between when admission decided and when the transport checks.
 func newRigWithClocks(t *testing.T, serviceOffset, handlerOffset time.Duration) *rig {
 	t.Helper()
+	return newRigLogging(t, serviceOffset, handlerOffset, io.Discard)
+}
+
+// newRigLogging is newRigWithClocks with the handler's JSON log written to logs.
+func newRigLogging(t *testing.T, serviceOffset, handlerOffset time.Duration, logs io.Writer) *rig {
+	t.Helper()
 	p := tenanttest.Paired(t)
 	reg := newRegistry()
 	scopeA := seed(t, reg, p.A.Tenant, p.A.Principal.Subject)
@@ -125,7 +131,7 @@ func newRigWithClocks(t *testing.T, serviceOffset, handlerOffset time.Duration) 
 	handler, err := inbound.NewHandler(svc, principals, admission, handlerClock, inbound.Options{
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: rigMaxBody,
-		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)

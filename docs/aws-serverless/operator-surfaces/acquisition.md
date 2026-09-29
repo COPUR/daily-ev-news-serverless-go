@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 This document is derived from the Acquisition context's code under
 [ADR-0033](../../adr/ADR-0033-operator-surfaces-and-the-local-console.md)
@@ -57,6 +57,7 @@ harness-only.
 | Wire types | `internal/acquisition/adapters/inbound/response.go` |
 | Isolation fixtures through the routes | `internal/acquisition/adapters/inbound/tenant_isolation_test.go` |
 | Transport admission collapse | `internal/platform/httpauth/tenant.go` |
+| Bounded strict decode, response headers, logged-cause rendering, page limit | `internal/platform/httpjson` |
 | Route-shape and refusal-set precedent | `internal/content/adapters/inbound/{handler.go,problem.go,response.go}` |
 | Grant semantics | `internal/sharedkernel/grants.go`, `internal/sharedkernel/tenantcontext.go` |
 | Target operations | `docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` section 6; `docs/api/API_CATALOGUE.md` 4.6 |
@@ -89,7 +90,10 @@ existed. Re-derived against this branch, the following changed:
   mounted in the console.
 - The adapter logs the admitted tenant as an attribute on a refusal and
   renders a cause chain from typed codes only (`causeFor`), so a decoder's
-  mention of an unknown field name never reaches the log.
+  mention of an unknown field name never reaches the log. Since SR-2 the
+  rendering, the bounded decoder, the response headers and the page-limit
+  parser are `internal/platform/httpjson`, shared with every context;
+  `causeFor` supplies only this context's typed errors.
 
 ## 3. Actors
 

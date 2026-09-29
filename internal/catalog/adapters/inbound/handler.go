@@ -13,15 +13,14 @@
 package inbound
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -188,21 +187,12 @@ func toProductInputs(in []productBody) []application.ProductInput {
 // decode reads a bounded body and rejects unknown fields: contracts are closed,
 // so a field nobody recognises is a mistake or an attack, not something to skip.
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(into); err != nil {
-		status := http.StatusBadRequest
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			status = http.StatusRequestEntityTooLarge
+	if status, err := httpjson.Decode(w, r, into, h.maxBodyBytes); err != nil {
+		message := "the request body could not be read as this operation's contract"
+		if errors.Is(err, httpjson.ErrBodySecondDocument) {
+			message = "the request body carries more than one document"
 		}
-		h.refuse(w, r, status, "invalid_request_body", "the request body could not be read as this operation's contract", err)
-		return false
-	}
-	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		h.refuse(w, r, http.StatusBadRequest, "invalid_request_body", "the request body carries more than one document", nil)
+		h.refuse(w, r, status, "invalid_request_body", message, err)
 		return false
 	}
 	return true
@@ -213,19 +203,7 @@ func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool 
 // handed back exactly as the previous page named it.
 func pageFrom(r *http.Request) application.PageRequest {
 	q := r.URL.Query()
-	return application.PageRequest{Limit: atoiOrZero(q.Get("limit")), Cursor: q.Get("cursor")}
-}
-
-func atoiOrZero(raw string) int {
-	n := 0
-	for i := range len(raw) {
-		c := raw[i]
-		if c < '0' || c > '9' || n > 1_000_000 {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
+	return application.PageRequest{Limit: httpjson.PageLimit(q.Get("limit")), Cursor: q.Get("cursor")}
 }
 
 // --- handlers ------------------------------------------------------------------

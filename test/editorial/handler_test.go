@@ -107,6 +107,12 @@ func newArticleRepo(t *testing.T) *outbound.MemoryArticleRepository {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigLogging(t, io.Discard)
+}
+
+// newRigLogging is newRig with the handler's JSON log written to logs.
+func newRigLogging(t *testing.T, logs io.Writer) *rig {
+	t.Helper()
 	p := tenanttest.Paired(t)
 
 	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
@@ -135,7 +141,7 @@ func newRig(t *testing.T) *rig {
 	handler, err := inbound.NewHandler(svc, principals, admission, clock, inbound.Options{
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
-		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
 		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {

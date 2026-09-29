@@ -4,7 +4,7 @@ Status: Proposed engineering practice for the `daily-ev-news-serverless-go`
 repository from WP-1.1 onward; documentation-only rules apply now; no
 application code, AWS resource or module identity is created before Gate G0
 
-Last reviewed: 2026-09-07
+Last reviewed: 2026-09-24
 
 This plan describes how the solutionized target is built: repository and module
 structure, branching and review, environments and promotion, the test strategy,
@@ -383,6 +383,12 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
 - Logging uses `log/slog` with the required JSON field set (NFR-OBS-001);
   correlation and causation IDs propagate through every hop; tenant work logs
   the opaque `tenantId`, `cellId`, scope kind and epochs.
+- An error reaches a log as the stable codes and details of the typed errors
+  in its chain, never as its `Error()` text, which at a transport is often
+  the caller's (a JSON decoder names the unknown field it refused). Inbound
+  adapters render a cause through `internal/platform/httpjson.Cause`;
+  `archcheck` rule `log-cause` refuses `Error()` text or an error value
+  handed to a log call in `adapters/inbound` (SR-2).
 - Metrics use bounded dimensions only; per-tenant analysis goes through the
   usage ledger and structured logs, never a metric dimension.
 - Traces use OpenTelemetry/ADOT; the X-Ray SDK is not added to new code.

@@ -21,15 +21,13 @@ package inbound
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/application"
 )
@@ -164,57 +162,16 @@ type reasonRequest struct {
 	Reason          string `json:"reason"`
 }
 
-// The causes a decoder failure is classified into. They are fixed so the log
-// never carries a fragment of the body: the decoder's own errors name the
-// unknown field or quote the offending character, and either is body text.
-var (
-	errBodyEmpty          = errors.New("the request carries no body")
-	errBodyTruncated      = errors.New("the request body ended before the document did")
-	errBodyMalformed      = errors.New("the request body is not a JSON document")
-	errBodyUnknownField   = errors.New("the request body carries a field this operation's contract does not name")
-	errBodyWrongType      = errors.New("a field in the request body has the wrong type")
-	errBodyTooLarge       = errors.New("the request body exceeds the bound")
-	errBodySecondDocument = errors.New("the request body carries more than one document")
-)
-
-// decodeCause maps a decoder error to a status and a fixed cause.
-func decodeCause(err error) (int, error) {
-	var tooLarge *http.MaxBytesError
-	var syntax *json.SyntaxError
-	var wrongType *json.UnmarshalTypeError
-	switch {
-	case errors.As(err, &tooLarge):
-		return http.StatusRequestEntityTooLarge, errBodyTooLarge
-	case errors.Is(err, io.EOF):
-		return http.StatusBadRequest, errBodyEmpty
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		return http.StatusBadRequest, errBodyTruncated
-	case errors.As(err, &syntax):
-		return http.StatusBadRequest, errBodyMalformed
-	case errors.As(err, &wrongType):
-		return http.StatusBadRequest, errBodyWrongType
-	case strings.HasPrefix(err.Error(), "json: unknown field"):
-		return http.StatusBadRequest, errBodyUnknownField
-	}
-	return http.StatusBadRequest, errBodyMalformed
-}
-
 // decode reads a bounded body and rejects unknown fields: contracts are closed,
 // so a field nobody recognises is a mistake or an attack, not something to skip.
 // A body is required on every command: an absent one is refused rather than
-// read as "every field at its zero value".
+// read as "every field at its zero value". The refusal httpjson answers with
+// is classified into a fixed cause, so the log never carries a fragment of the
+// body: the decoder's own errors name the unknown field or quote the offending
+// character, and either is body text.
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(into); err != nil {
-		status, cause := decodeCause(err)
-		h.refuse(w, r, status, codeInvalidRequestBody, messageInvalidRequestBody, cause, "")
-		return false
-	}
-	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		h.refuse(w, r, http.StatusBadRequest, codeInvalidRequestBody, messageInvalidRequestBody, errBodySecondDocument, "")
+	if status, err := httpjson.Decode(w, r, into, h.maxBodyBytes); err != nil {
+		h.refuse(w, r, status, codeInvalidRequestBody, messageInvalidRequestBody, err, "")
 		return false
 	}
 	return true
@@ -360,19 +317,5 @@ func (h *Handler) failStage(w http.ResponseWriter, r *http.Request) {
 // interpreted by the transport.
 func pageRequest(r *http.Request) application.PageRequest {
 	q := r.URL.Query()
-	return application.PageRequest{Limit: atoiOrZero(q.Get("limit")), Cursor: q.Get("cursor")}
-}
-
-// atoiOrZero parses a small non-negative decimal; anything else is zero, which
-// the use case reads as "the default".
-func atoiOrZero(raw string) int {
-	n := 0
-	for i := range len(raw) {
-		c := raw[i]
-		if c < '0' || c > '9' || n > 1_000_000 {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
+	return application.PageRequest{Limit: httpjson.PageLimit(q.Get("limit")), Cursor: q.Get("cursor")}
 }
