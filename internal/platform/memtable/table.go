@@ -96,9 +96,13 @@ type Delete struct {
 }
 
 // Stored is one item as read back: its keys and its record bytes, or, from an
-// index, the keys and the projected record.
+// index, the keys and the projected record. PK and SK are always the base
+// item's. Index is the item's key in the index queried, as DynamoDB returns an
+// index's key attributes with every item it projects; it is zero from Get and
+// from a base-table query.
 type Stored struct {
 	PK, SK string
+	Index  IndexKey
 	Record []byte
 }
 
@@ -435,7 +439,11 @@ func (t *Table) query(q Query) (Page, error) {
 			}
 			record = projected
 		}
-		page.Items = append(page.Items, Stored{PK: r.base.pk, SK: r.base.sk, Record: bytes.Clone(record)})
+		out := Stored{PK: r.base.pk, SK: r.base.sk, Record: bytes.Clone(record)}
+		if q.Index != "" {
+			out.Index = IndexKey{PK: q.PK, SK: r.sortKey}
+		}
+		page.Items = append(page.Items, out)
 	}
 	return page, nil
 }

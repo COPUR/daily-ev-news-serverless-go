@@ -32,7 +32,10 @@
 //     attributes it projects (INCLUDE, never ALL), is sparse, and returns only
 //     its projection.
 //   - Reads: exact-key Get, and Query by partition key with a sort-key prefix
-//     or range, in byte order, in bounded pages. There is no Scan (clause 4).
+//     or range, in byte order, in bounded pages. An index read returns each
+//     item's base keys and its key in that index. There is no Scan
+//     (clause 4); a test that must check a whole table reads it through
+//     memtabletest, which archcheck keeps out of shipped code.
 //
 // Item size is estimated from the record's JSON encoding, sized by DynamoDB's
 // documented attribute rules (see EstimateItemSize). It is an estimate of the
