@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +70,11 @@ type rules struct {
 		Path   string `json:"path"`
 		Reason string `json:"reason"`
 	} `json:"testOnlyPackages"`
-	KeyLiterals keyLiteralRules `json:"keyLiterals"`
+	KeyLiterals  keyLiteralRules `json:"keyLiterals"`
+	LoggedCauses struct {
+		Layers []string `json:"layers"`
+		Reason string   `json:"reason"`
+	} `json:"loggedCauses"`
 }
 
 // keyLiteralRules is the keyLiterals section: where a hand-built key may still
@@ -253,6 +258,9 @@ func check(root string, cfg rules) ([]finding, error) {
 				packageDeclarations[dir] = declared
 			}
 			out = append(out, checkContextValues(rel, file, declared, line)...)
+		}
+		if !isTest && slices.Contains(cfg.LoggedCauses.Layers, layer) {
+			out = append(out, checkLoggedCauses(rel, cfg.LoggedCauses.Reason, file, line)...)
 		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
 		out = append(out, keys.check(rel, dir, file, line)...)

@@ -305,8 +305,14 @@ func TestTheCauseGoesToTheLogAndNotTheBody(t *testing.T) {
 	if line["errorCode"] != "read_failed" || line["status"] != float64(http.StatusServiceUnavailable) || line["method"] != http.MethodGet {
 		t.Errorf("log line = %v", line)
 	}
-	if cause, _ := line["cause"].(string); !strings.Contains(cause, "dynamodb: throttled") {
+	// The cause is the typed chain (httpjson.Cause, SR-2): the application's
+	// code and detail, then the port's error by kind. The port's own text is
+	// not logged: an untyped error may name a key or quote a value.
+	if cause, _ := line["cause"].(string); !strings.Contains(cause, "cpo.query.read_failed") || !strings.Contains(cause, "*errors.errorString") {
 		t.Errorf("the cause is missing from the log: %v", line)
+	}
+	if cause, _ := line["cause"].(string); strings.Contains(cause, "dynamodb: throttled") {
+		t.Errorf("the log carries an untyped error's text: %v", line)
 	}
 	if route, _ := line["route"].(string); !strings.Contains(route, "{tenantId}") {
 		t.Errorf("the route pattern is missing from the log: %v", line)

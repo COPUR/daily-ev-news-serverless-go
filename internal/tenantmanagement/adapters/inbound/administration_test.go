@@ -163,6 +163,13 @@ func platformSeam(t *testing.T) *stubPlatformContexts {
 
 func newAdminRigWith(t *testing.T, contexts *stubPlatformContexts) *adminRig {
 	t.Helper()
+	return newAdminRigLogging(t, contexts, io.Discard)
+}
+
+// newAdminRigLogging is newAdminRigWith with the handler's JSON log written to
+// logs.
+func newAdminRigLogging(t *testing.T, contexts *stubPlatformContexts, logs io.Writer) *adminRig {
+	t.Helper()
 	p := tenanttest.Paired(t)
 	reg := newRegistry()
 	scopeA := seed(t, reg, p.A.Tenant, p.A.Principal.Subject)
@@ -173,7 +180,7 @@ func newAdminRigWith(t *testing.T, contexts *stubPlatformContexts) *adminRig {
 		t.Fatal(err)
 	}
 	principals := &stubPrincipals{principal: p.A.Principal}
-	opts := inbound.AdministrationOptions{Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	opts := inbound.AdministrationOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))}
 	if contexts != nil {
 		opts.Contexts = contexts
 	}
