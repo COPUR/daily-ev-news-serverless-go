@@ -137,7 +137,7 @@ func (v *LocalTokenVerifier) Middleware(next http.Handler) http.Handler {
 			// The reason goes to the log, never to the client, and the token
 			// itself goes nowhere: it is a credential.
 			v.log.DebugContext(r.Context(), "inbound: local development credential refused",
-				slog.String("reason", err.Error()))
+				slog.String("reason", causeFor(err)))
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -148,58 +148,58 @@ func (v *LocalTokenVerifier) Middleware(next http.Handler) http.Handler {
 func (v *LocalTokenVerifier) verify(header string) (sk.Principal, error) {
 	rest, ok := strings.CutPrefix(header, LocalTokenScheme+" ")
 	if !ok {
-		return sk.Principal{}, errors.New("no local credential")
+		return sk.Principal{}, credentialRefusal("no local credential")
 	}
 	encodedPayload, encodedMac, ok := strings.Cut(rest, ".")
 	if !ok || encodedPayload == "" || encodedMac == "" {
-		return sk.Principal{}, errors.New("malformed credential")
+		return sk.Principal{}, credentialRefusal("malformed credential")
 	}
 	// The signature is checked before the payload is decoded: unverified bytes
 	// are never parsed into anything this process then reasons about.
 	mac, err := base64.RawURLEncoding.DecodeString(encodedMac)
 	if err != nil {
-		return sk.Principal{}, errors.New("malformed signature")
+		return sk.Principal{}, credentialRefusal("malformed signature")
 	}
 	expected := v.sign(encodedPayload)
 	if !hmac.Equal(mac, expected) {
-		return sk.Principal{}, errors.New("signature does not verify")
+		return sk.Principal{}, credentialRefusal("signature does not verify")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(encodedPayload)
 	if err != nil {
-		return sk.Principal{}, errors.New("malformed payload")
+		return sk.Principal{}, credentialRefusal("malformed payload")
 	}
 
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	var claims localClaims
 	if err := dec.Decode(&claims); err != nil {
-		return sk.Principal{}, errors.New("payload does not match the local credential contract")
+		return sk.Principal{}, credentialRefusal("payload does not match the local credential contract")
 	}
 	// DisallowUnknownFields does not reject a second document or trailing
 	// bytes, and a credential is exactly where that matters.
 	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
-		return sk.Principal{}, errors.New("payload carries more than one document")
+		return sk.Principal{}, credentialRefusal("payload carries more than one document")
 	}
 
 	if claims.Subject == "" || claims.SessionId == "" {
-		return sk.Principal{}, errors.New("credential names no subject or session")
+		return sk.Principal{}, credentialRefusal("credential names no subject or session")
 	}
 	if claims.IssuedAt <= 0 || claims.ExpiresAt <= 0 {
-		return sk.Principal{}, errors.New("credential carries no usable validity window")
+		return sk.Principal{}, credentialRefusal("credential carries no usable validity window")
 	}
 	issuedAt, expiresAt := time.Unix(claims.IssuedAt, 0).UTC(), time.Unix(claims.ExpiresAt, 0).UTC()
 	// The bound is on the lifetime the token was ISSUED with, not on the time
 	// it has left: a token minted to live a year is refused on its first use,
 	// not accepted for its final fifteen minutes.
 	if !expiresAt.After(issuedAt) || expiresAt.Sub(issuedAt) > v.maxLifetime {
-		return sk.Principal{}, errors.New("credential lifetime is outside the permitted bound")
+		return sk.Principal{}, credentialRefusal("credential lifetime is outside the permitted bound")
 	}
 	now := v.clock.Now()
 	if now.Before(issuedAt) {
-		return sk.Principal{}, errors.New("credential is dated in the future")
+		return sk.Principal{}, credentialRefusal("credential is dated in the future")
 	}
 	if !now.Before(expiresAt) {
-		return sk.Principal{}, errors.New("credential has expired")
+		return sk.Principal{}, credentialRefusal("credential has expired")
 	}
 
 	// Subject and session are what the credential establishes. Placement is
@@ -225,9 +225,9 @@ func SignLocalDevelopmentToken(key []byte, subject, sessionId string, issuedAt t
 	case len(key) < LocalTokenMinKeyBytes:
 		return "", ErrLocalTokenKeyTooShort
 	case subject == "" || sessionId == "":
-		return "", errors.New("inbound: a local credential names a subject and a session")
+		return "", credentialRefusal("inbound: a local credential names a subject and a session")
 	case lifetime <= 0 || lifetime > LocalTokenMaxLifetime:
-		return "", errors.New("inbound: a local credential's lifetime is outside the permitted bound")
+		return "", credentialRefusal("inbound: a local credential's lifetime is outside the permitted bound")
 	}
 	payload, err := json.Marshal(localClaims{
 		Subject: subject, SessionId: sessionId,
@@ -242,3 +242,10 @@ func SignLocalDevelopmentToken(key []byte, subject, sessionId string, issuedAt t
 	mac.Write([]byte(encoded))
 	return encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
+
+// credentialRefusal is why verify refused a local credential. Every value is
+// fixed text written above; none carries the token, a claim or any byte the
+// caller sent, which is what lets causeFor log it as a detail.
+type credentialRefusal string
+
+func (c credentialRefusal) Error() string { return string(c) }

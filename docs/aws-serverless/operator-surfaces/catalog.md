@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-09-24
 
 Context: `catalog` (Product catalog, Supporting). Pipeline position: product
 reference data beside the pipeline (M7). Deployable owed: FN-API-07
@@ -46,6 +46,7 @@ context's `Routes()` when its stage is added.
 | `internal/catalog/adapters/inbound/tenant_isolation_test.go` | The paired fixtures through the routes |
 | `internal/content/adapters/inbound/{handler.go,problem.go,response.go}` | Route-shape and refusal-set precedent |
 | `internal/platform/httpauth/tenant.go` | The 401/403 every adapter inherits |
+| `internal/platform/httpjson` | The bounded strict decoder, the response headers, the logged-cause rendering (`causeFor` supplies this context's typed errors) and the page-limit parser every adapter shares |
 | `docs/adr/ADR-0028-product-catalog-context.md` | Decisions 1-12; operator rule; grants |
 | `docs/adr/ADR-0033-operator-surfaces-and-the-local-console.md` | The rule this document follows |
 | `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` §5.7, §6.1 | The five current routes and their disposition; `catalog:manage` -> `catalog:admin` |
