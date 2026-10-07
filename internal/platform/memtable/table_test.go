@@ -311,6 +311,11 @@ func TestQueryOrdersFiltersAndPages(t *testing.T) {
 		if got := strings.Join(sks(page), ","); err != nil || got != "REV#001,REV#002,REV#003" || page.Next != "" {
 			t.Fatalf("got %s next=%q (%v)", got, page.Next, err)
 		}
+		for _, it := range page.Items {
+			if it.Index != (memtable.IndexKey{}) {
+				t.Fatalf("a base-table read carries index key %+v", it.Index)
+			}
+		}
 	})
 
 	t.Run("between is inclusive", func(t *testing.T) {
@@ -392,6 +397,9 @@ func TestIndexesProjectAndPageWithTies(t *testing.T) {
 			}
 			if _, has := fields["body"]; has || fields["id"] == nil || fields["state"] == nil {
 				t.Fatalf("the index returned %v; want exactly its projection", fields)
+			}
+			if want := (memtable.IndexKey{PK: pk(a, "STATE#DRAFT"), SK: "SAME"}); it.Index != want {
+				t.Fatalf("an index item carries index key %+v; want %+v", it.Index, want)
 			}
 		}
 		if page.Next == "" {

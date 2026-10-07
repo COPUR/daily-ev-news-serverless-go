@@ -231,6 +231,7 @@ var domainRefusals = []error{
 	domain.ErrInvalidRequestedTenant,
 	domain.ErrInvalidReservation,
 	domain.ErrInvalidResidency,
+	domain.ErrInvalidStoredRecord,
 	domain.ErrInvalidTenantIdStanding,
 	domain.ErrInvalidWriterId,
 	domain.ErrLegalHoldAlreadyDecided,

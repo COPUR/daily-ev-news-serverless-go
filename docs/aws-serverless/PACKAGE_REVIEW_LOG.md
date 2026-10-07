@@ -3106,3 +3106,35 @@ The regression tests fail on the old classifier and pass on the new one.
 `TestDoTimesOut` passed 300 consecutive runs. After `main` (#58) was merged
 up the stack, `make verify` passes on every branch, and each branch's
 manifest was regenerated **last**.
+
+## 2026-09-29 — DKP-20: Tenant Management's store on memtable
+
+The memtable follow-up to DKP-04, split out on
+COPUR/daily-ev-news-serverless-go#59 and stacked on
+COPUR/daily-ev-news-serverless-go#62. It is Proposed code under the
+ADR-0021 exception, has no authority, and changes no key: the DATA-11 and
+DATA-16 key goldens are byte-unchanged. It is not merged, so no backlog row
+is updated here (plan section 5 item 5).
+
+| # | Change | Evidence |
+| --- | --- | --- |
+| DKP20-1 | Tenant Management's outbound store replaces its hand-rolled item maps with three `memtable` tables: ORCH, AUTH (with the MEMBERSHIP listing and clause 9 inventory indexes) and the DATA-16 ledger. Each namespace keeps its own key type and table, so the orchestration path holds no reference from which an AUTH or ledger item can be reached | `TestTenantIsolationOrchPathHoldsNoAuthPath` and `TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths` walk the types and parse the files, as before; the second now also proves the only item removal in the package is the compensating undo |
+| DKP20-2 | Every item is a persistence record with a schema version and its tenant, mapped to the domain only through new `Rehydrate*` constructors that refuse state no transition could produce (`domain.ErrInvalidStoredRecord`) | `TestGoldenRecords` pins every record, including the in-flight placement, authority transfer and tombstone forms; `TestTenantIsolationRecordsReadBackOnlyUnderTheirOwnTenant` reads each Tenant A and Tenant B record back, and refuses it under the other tenant, the platform scope, another schema or an unknown state |
+| DKP20-3 | ADR-0003 clause 7's item budget (NFR-CAP-001) now applies to this context. A subject, service or command family is kept verbatim, so free text could grow an item past 256 KiB; the old maps accepted it | `TestTenantIsolationAnItemOverTheBudgetIsRefusedAndWritesNothing`, for Tenant A and Tenant B |
+| DKP20-4 | The mixed-scope bootstrap and the terminal transaction are staged in full, then written in order under the store lock by `commit`, which undoes every earlier write if a later one is refused. `memtable` still refuses a transaction that spans two scopes; WP-2.1's DynamoDB adapter writes each as one `TransactWriteItems` | `TestTenantIsolationARefusedCommitUndoesEveryEarlierWrite`, shown to fail when the undo is removed; the existing bootstrap and tombstone tests pass unchanged |
+| DKP20-5 | `memtable` returns each item's key in the index an index read used, and a test-only `memtabletest` package reads a whole table. `archcheck` keeps `memtabletest` out of shipped code, since a shipped caller would hold a Scan (clause 4) | `TestTheTableAuditIsTestOnly`; the inventory, ORCH and ledger audits read whole tables through it |
+
+### What this does not change
+
+No key, index name, projection or IAM prefix changes. An oversized subject
+is refused by the store as it is written; bounding the subject's length in
+the domain or at the inbound contract is a separate decision and is not made
+here. The harness still emulates one cross-table transaction with several
+single-scope ones under one lock, which a concurrent reader cannot observe
+because every read takes the same lock.
+
+### Verification performed
+
+`go test -race ./internal/tenantmanagement/... ./internal/platform/memtable/...
+./test/...`, then `make verify`; `python3 scripts/verify_artifacts.py
+--write-manifest` was run **last**.

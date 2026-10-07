@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable/memtabletest"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
@@ -232,10 +233,11 @@ func TestTenantIsolationLeadingKeyPrefixesSeparateTheNamespaces(t *testing.T) {
 // These method expressions stop compiling if any of them is widened to take
 // another key type.
 var (
-	_ func(*orchNamespace, kg.OrchPartitionKey, kg.SortKey, any) error          = (*orchNamespace).put
-	_ func(*orchNamespace, kg.OrchPartitionKey, kg.SortKey) (any, bool)         = (*orchNamespace).get
-	_ func(*orchNamespace, kg.OrchPartitionKey, string, int) []row              = (*orchNamespace).query
-	_ func(accountRegistry, kg.OrchPartitionKey, kg.SortKey, sk.TenantId) error = accountRegistry.register
+	_ func(*orchNamespace, kg.OrchPartitionKey, kg.SortKey, any) (staged, error)          = (*orchNamespace).stage
+	_ func(*orchNamespace, kg.OrchPartitionKey, kg.SortKey, any) error                    = (*orchNamespace).put
+	_ func(*orchNamespace, kg.OrchPartitionKey, kg.SortKey, any) (bool, error)            = (*orchNamespace).get
+	_ func(*orchNamespace, kg.OrchPartitionKey, string, int) ([]row, error)               = (*orchNamespace).query
+	_ func(accountRegistry, kg.OrchPartitionKey, kg.SortKey, sk.TenantId) (staged, error) = accountRegistry.stageEntry
 )
 
 // reachableTypes walks every type a value of t can reach through its fields,
@@ -259,16 +261,16 @@ func reachableTypes(t reflect.Type, seen map[reflect.Type]bool) {
 }
 
 // Structurally, the orchestration path holds nothing from which the
-// protected namespace can be reached: not the AUTH item map, not the store
-// that owns it, not an AUTH key. And orch.go, the file that is the ORCH
+// protected namespace can be reached: not the AUTH namespace or its table,
+// not the store that owns it, not an AUTH key. Each namespace is its own
+// memtable.Table, so the ORCH table reaches no AUTH item or index. And orch.go, the file that is the ORCH
 // namespace, never names an AUTH builder, key type or namespace.
 func TestTenantIsolationOrchPathHoldsNoAuthPath(t *testing.T) {
 	forbidden := map[reflect.Type]string{}
 	forbidden[reflect.TypeOf(authNamespace{})] = "the AUTH namespace"
 	forbidden[reflect.TypeOf(MemoryStore{})] = "the store that owns the AUTH namespace"
 	forbidden[reflect.TypeOf(kg.AuthPartitionKey{})] = "an AUTH partition key"
-	forbidden[reflect.TypeOf(authItem{})] = "an AUTH item"
-	forbidden[reflect.TypeOf(inventoryIndex{})] = "the inventory index, whose entries name AUTH keys"
+	forbidden[reflect.TypeOf(listingEntry{})] = "a membership listing entry"
 	forbidden[reflect.TypeOf(ledgerNamespace{})] = "the DATA-16 ledger namespace"
 	forbidden[reflect.TypeOf(kg.ErasurePartitionKey{})] = "a DATA-16 ledger key"
 	for _, root := range []reflect.Type{reflect.TypeOf(accountRegistry{}), reflect.TypeOf(orchNamespace{})} {
@@ -286,8 +288,8 @@ func TestTenantIsolationOrchPathHoldsNoAuthPath(t *testing.T) {
 	names := map[string]bool{}
 	for _, name := range strings.Fields("TenantAuthPartition AuthPartitionKey authNamespace authPartition singletonKey " +
 		"MemoryStore accountKey membershipKey placementKey entitlementKey authorityKey serviceGrantKeys requireTenant " +
-		"authItem stageAuth stagedAuth inventoryIndex authInventoryKeys InventoryEntry InventoryPartition Inventory " +
-		"TenantErasurePartition ErasurePartitionKey ledgerNamespace reservationKey tombstoneKey stageLedger") {
+		"listingEntry inventoryIndexName membershipIndexName authInventoryKeys InventoryEntry InventoryPartition Inventory " +
+		"TenantErasurePartition ErasurePartitionKey ledgerNamespace reservationKey tombstoneKey accountRecordOf") {
 		names[name] = true
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -327,7 +329,7 @@ func TestTenantIsolationOrchWriterCannotAddressAuthKeys(t *testing.T) {
 		if orchKey.String() == authKey.String() {
 			t.Fatalf("%s: the ORCH and AUTH builders rendered one key %q", f.Name, orchKey)
 		}
-		mustOK(t, store.orch.put(orchKey, kg.Meta(), "pending"))
+		mustOK(t, store.orch.put(orchKey, kg.Meta(), map[string]string{"state": "pending"}))
 
 		account, err := store.Accounts().Load(context.Background(), f.Scope)
 		if err != nil || account.State() != domain.LifecycleActive {
@@ -351,14 +353,14 @@ func TestTenantIsolationOrchWriterCannotAddressAuthKeys(t *testing.T) {
 	}
 	// And at rest: every item in each namespace is under that namespace's
 	// prefixes, whoever wrote it, the bootstrap registry entries included.
-	for pk := range store.orch.items {
-		if !hasAnyPrefix(pk, orchPrefixes) {
-			t.Errorf("the ORCH namespace holds %q", pk)
+	for _, item := range memtabletest.Items(t, store.orch.table) {
+		if !hasAnyPrefix(item.PK, orchPrefixes) {
+			t.Errorf("the ORCH namespace holds %q", item.PK)
 		}
 	}
-	for pk := range store.auth.items {
-		if !hasAnyPrefix(pk, authPrefixes) {
-			t.Errorf("the AUTH namespace holds %q", pk)
+	for _, item := range memtabletest.Items(t, store.auth.table) {
+		if !hasAnyPrefix(item.PK, authPrefixes) {
+			t.Errorf("the AUTH namespace holds %q", item.PK)
 		}
 	}
 }
@@ -388,7 +390,7 @@ func TestTenantIsolationAccountListingReadsTheRegistryNotTenantPartitions(t *tes
 	mustOK(t, err)
 	strayKey, err := accountKey(unregisteredScope)
 	mustOK(t, err)
-	mustOK(t, store.auth.put(strayKey, kg.Meta(), stray))
+	mustOK(t, store.auth.put(strayKey, kg.Meta(), accountRecordOf(stray)))
 
 	store.log.enabled = true
 	page, err := store.Administration().List(context.Background(), sk.PlatformScope(), application.PageRequest{Limit: 10})
@@ -561,19 +563,13 @@ func TestFreeTextIdentitiesAreKeyedByTheirDigest(t *testing.T) {
 
 	// No stored key spells a value: every AUTH partition and sort key, and
 	// every membership index key, is the grammar's tokens and fixed-width hex.
-	store.mu.Lock()
 	var keys []string
-	for pk, partition := range store.auth.items {
-		for sortKey := range partition {
-			keys = append(keys, pk+"|"+sortKey)
+	for _, item := range memtabletest.Items(t, store.auth.table) {
+		keys = append(keys, item.PK+"|"+item.SK)
+		for _, index := range item.Indexes {
+			keys = append(keys, index.PK+"|"+index.SK)
 		}
 	}
-	for ipk, entries := range store.auth.index {
-		for isk := range entries {
-			keys = append(keys, ipk+"|"+isk)
-		}
-	}
-	store.mu.Unlock()
 	for _, key := range keys {
 		for _, value := range append(adversarial, "CMD ACQ", "CMD#ACQ", string(sk.ServiceScheduler)) {
 			if value != "" && strings.Contains(key, value) {
@@ -681,7 +677,7 @@ func TestTenantIsolationOnlyTheBootstrapTransitionReachesPlatformScope(t *testin
 	if writes := writesOf(fresh.log); len(writes) != 0 {
 		t.Errorf("refused bootstraps wrote %+v", writes)
 	}
-	if len(fresh.orch.items) != 0 || len(fresh.auth.items) != 0 || len(fresh.auth.inventory.entries) != 0 || len(fresh.ledger.items) != 0 {
+	if len(memtabletest.Items(t, fresh.orch.table)) != 0 || len(memtabletest.Items(t, fresh.auth.table)) != 0 || len(memtabletest.Items(t, fresh.ledger.table)) != 0 {
 		t.Errorf("refused bootstraps left items behind")
 	}
 }

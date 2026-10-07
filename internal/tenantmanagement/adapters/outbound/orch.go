@@ -1,9 +1,11 @@
 package outbound
 
 import (
+	"encoding/json"
 	"errors"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 )
@@ -14,7 +16,7 @@ import (
 // PLATFORM#ORCH#.... Nothing in this file names, builds or accepts a key of
 // the protected AUTH namespace, and nothing here holds a value from which one
 // could be reached. auth.go is the other namespace. The two are separate
-// files, separate key types and separate item maps on purpose: a builder that
+// files, separate key types and separate tables on purpose: a builder that
 // renders both namespaces from one function does not conform (ADR-0003
 // clause 2), and a writer typed on kg.OrchPartitionKey cannot be handed an
 // AUTH key.
@@ -37,46 +39,52 @@ const (
 // after measured heat, and arrives as a new scheme so V1 items still list.
 const registryScheme = kg.BucketSchemeV1
 
-// orchNamespace holds the items whose partition key is a DATA-11 ORCH key.
+// orchNamespace is the table whose partition keys are DATA-11 ORCH keys.
 // Every method takes kg.OrchPartitionKey, so no call can address anything
-// else. It does not lock: the store that owns it holds the table's one lock
-// around every call, so a transaction spanning the two namespaces is one
-// critical section.
+// else, and the table it holds is its own: no AUTH or ledger item is in it
+// (table.go). It does not lock: the store that owns it holds its one lock
+// around every call, so a transaction spanning namespaces is one critical
+// section.
 type orchNamespace struct {
 	log   *accessLog
-	items map[string]map[string]any
+	table *memtable.Table
 }
 
 func newOrchNamespace(log *accessLog) *orchNamespace {
-	return &orchNamespace{log: log, items: map[string]map[string]any{}}
+	table, err := memtable.New()
+	if err != nil {
+		panic(err) // a table with no index cannot be refused
+	}
+	return &orchNamespace{log: log, table: table}
 }
 
-func (n *orchNamespace) put(pk kg.OrchPartitionKey, sortKey kg.SortKey, record any) error {
+// stage renders one ORCH item for commit.
+func (n *orchNamespace) stage(pk kg.OrchPartitionKey, sortKey kg.SortKey, record any) (staged, error) {
 	if pk.IsZero() || sortKey.IsZero() {
-		return errKeyNotBuilt
+		return staged{}, errKeyNotBuilt
 	}
-	n.log.record(opPut, spaceOrch, pk.String())
-	partition, ok := n.items[pk.String()]
-	if !ok {
-		partition = map[string]any{}
-		n.items[pk.String()] = partition
-	}
-	partition[sortKey.String()] = record
-	return nil
+	return stage(n.table, spaceOrch, pk.Scope(), memtable.Put{Item: memtable.Item{PK: pk.String(), SK: sortKey.String(), Record: record}})
 }
 
-func (n *orchNamespace) get(pk kg.OrchPartitionKey, sortKey kg.SortKey) (any, bool) {
-	n.log.record(opGet, spaceOrch, pk.String())
-	record, ok := n.items[pk.String()][sortKey.String()]
-	return record, ok
+// put writes one ORCH item on its own.
+func (n *orchNamespace) put(pk kg.OrchPartitionKey, sortKey kg.SortKey, record any) error {
+	item, err := n.stage(pk, sortKey, record)
+	if err != nil {
+		return err
+	}
+	return commit(n.log, item)
+}
+
+// get reads one ORCH item into dst.
+func (n *orchNamespace) get(pk kg.OrchPartitionKey, sortKey kg.SortKey, dst any) (bool, error) {
+	return getInto(n.table, n.log, spaceOrch, pk.Scope(), pk.String(), sortKey.String(), dst)
 }
 
 // query reads one partition in sort-key order, strictly after the sort key
 // named, at most limit items. It is DynamoDB's Query with a key condition on
 // the partition and SK > after; there is no scan.
-func (n *orchNamespace) query(pk kg.OrchPartitionKey, after string, limit int) []row {
-	n.log.record(opQuery, spaceOrch, pk.String())
-	return pageRows(n.items[pk.String()], after, limit)
+func (n *orchNamespace) query(pk kg.OrchPartitionKey, after string, limit int) ([]row, error) {
+	return queryRows(n.table, n.log, spaceOrch, pk.Scope(), "", pk.String(), after, limit)
 }
 
 // accountRegistry is the platform account registry,
@@ -88,11 +96,6 @@ func (n *orchNamespace) query(pk kg.OrchPartitionKey, after string, limit int) [
 // and no later account write has to reach platform scope to keep it current.
 type accountRegistry struct {
 	orch *orchNamespace
-}
-
-// registryEntry is the one record an entry holds.
-type registryEntry struct {
-	tenant sk.TenantId
 }
 
 // entryKeys renders a tenant's registry item. It refuses anything but the
@@ -126,10 +129,11 @@ func registryPartition(platform sk.DataScope, bucket kg.FixedBucket) (kg.OrchPar
 	return pk, nil
 }
 
-// register writes one tenant's entry. It is idempotent: the entry's key is
-// the tenant, so a redelivered registration lands on the same item.
-func (r accountRegistry) register(pk kg.OrchPartitionKey, sortKey kg.SortKey, tenant sk.TenantId) error {
-	return r.orch.put(pk, sortKey, registryEntry{tenant: tenant})
+// stageEntry renders one tenant's entry for the bootstrap transaction. It is
+// idempotent: the entry's key is the tenant, so a redelivered registration
+// lands on the same item.
+func (r accountRegistry) stageEntry(pk kg.OrchPartitionKey, sortKey kg.SortKey, tenant sk.TenantId) (staged, error) {
+	return r.orch.stage(pk, sortKey, registryRecordOf(tenant))
 }
 
 // page reads one page of registered tenants in tenant-identifier order,
@@ -158,16 +162,24 @@ func (r accountRegistry) page(platform sk.DataScope, cursor string, limit int) (
 	}
 	var rows []row
 	for _, pk := range partitions {
-		rows = append(rows, r.orch.query(pk, after, limit+1)...)
+		found, err := r.orch.query(pk, after, limit+1)
+		if err != nil {
+			return nil, "", err
+		}
+		rows = append(rows, found...)
 	}
 	window, more := firstRows(rows, limit)
 	out := make([]sk.TenantId, 0, len(window))
 	for _, found := range window {
-		entry, ok := found.record.(registryEntry)
-		if !ok {
-			return nil, "", errors.New("tenantmanagement/outbound: a registry item holds no registry entry")
+		var entry registryRecord
+		if err := json.Unmarshal(found.record, &entry); err != nil {
+			return nil, "", errStoredRecord
 		}
-		out = append(out, entry.tenant)
+		tenant, err := entry.tenant()
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, tenant)
 	}
 	next := ""
 	if more && len(out) > 0 {

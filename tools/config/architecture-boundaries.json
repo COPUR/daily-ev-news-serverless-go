@@ -146,6 +146,10 @@
     {
       "path": "internal/sharedkernel/tenanttest",
       "reason": "P-06, P-07: tenanttest mints TenantContexts from fabricated admission decisions so tests can exercise Tenant A, Tenant B and Platform. Shipped code that imports it holds a way to obtain a scope without admission. Only _test.go files and the test/ position may import it."
+    },
+    {
+      "path": "internal/platform/memtable/memtabletest",
+      "reason": "ADR-0003 clause 4: memtable has no Scan on any read path. memtabletest reads a whole table so an adapter's isolation test can check everything stored against its invariants; a shipped caller would hold the Scan the clause rules out. Only _test.go files and the test/ position may import it."
     }
   ],
   "forbiddenPackageNames": {

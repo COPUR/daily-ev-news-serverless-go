@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
@@ -256,102 +257,83 @@ func serviceGrantKeys(scope sk.DataScope, service sk.SystemService, commandFamil
 	return pk, sortKey, nil
 }
 
-// authNamespace holds the items whose partition key is a DATA-11 AUTH key,
-// the tenant-leading membership index derived from them, and the clause 9
+// The AUTH table's two indexes. Both are tenant-leading and sparse, and both
+// project INCLUDE, never ALL (ADR-0003 clause 11.3).
+const (
+	// membershipIndexName is the MEMBERSHIP listing index; it projects the
+	// membership record, so a listing reads no base item.
+	membershipIndexName = "membership"
+	// inventoryIndexName is the clause 9 inventory index (inventory.go); it
+	// projects nothing but its keys, because its reader needs only the base
+	// key each entry points at.
+	inventoryIndexName = "inventory"
+)
+
+// authNamespace is the table whose partition keys are DATA-11 AUTH keys, with
+// the tenant-leading membership index derived from them and the clause 9
 // inventory index every one of them enters (inventory.go). Every method takes
 // kg.AuthPartitionKey. Like orchNamespace it does not lock; the store holds
-// the table's one lock around every call.
+// its one lock around every call.
 type authNamespace struct {
 	log   *accessLog
-	items map[string]map[string]authItem
-	// index is the membership listing index: index partition -> index sort
-	// key -> the base item it projects. It is maintained in the same
-	// critical section as the base write, as a GSI is by the table.
-	index map[string]map[string]any
-	// inventory is the clause 9 inventory index over every item above.
-	inventory inventoryIndex
+	table *memtable.Table
 }
 
 func newAuthNamespace(log *accessLog) *authNamespace {
-	return &authNamespace{
-		log: log, items: map[string]map[string]authItem{},
-		index: map[string]map[string]any{}, inventory: newInventoryIndex(),
+	table, err := memtable.New(
+		memtable.IndexSpec{Name: membershipIndexName, Projection: membershipProjection},
+		memtable.IndexSpec{Name: inventoryIndexName},
+	)
+	if err != nil {
+		panic(err) // two distinct, named indexes cannot be refused
 	}
+	return &authNamespace{log: log, table: table}
 }
 
-// stagedAuth is one AUTH item rendered, inventory pair included, and not yet
-// written. Rendering everything before writing anything is what lets a
-// transaction that also writes elsewhere refuse without leaving a half.
-type stagedAuth struct {
-	pk      kg.AuthPartitionKey
+// listingEntry is a membership's key in the MEMBERSHIP listing index.
+type listingEntry struct {
+	pk      kg.IndexKey
 	sortKey kg.SortKey
-	item    authItem
 }
 
-// stageAuth renders an AUTH item and the inventory pair it carries.
-func stageAuth(pk kg.AuthPartitionKey, sortKey kg.SortKey, record any) (stagedAuth, error) {
+// stage renders an AUTH item for commit, with the inventory pair it carries
+// and, for a membership, its listing entry. An AUTH item cannot be staged
+// without its inventory pair: this is the only way to build one.
+func (n *authNamespace) stage(pk kg.AuthPartitionKey, sortKey kg.SortKey, record any, cond memtable.Condition, listing *listingEntry) (staged, error) {
 	if pk.IsZero() || sortKey.IsZero() {
-		return stagedAuth{}, errKeyNotBuilt
+		return staged{}, errKeyNotBuilt
 	}
 	invPK, invSK, err := authInventoryKeys(pk, sortKey)
 	if err != nil {
-		return stagedAuth{}, err
+		return staged{}, err
 	}
-	return stagedAuth{pk: pk, sortKey: sortKey, item: authItem{record: record, invPK: invPK.String(), invSK: invSK.String()}}, nil
+	indexes := map[string]memtable.IndexKey{inventoryIndexName: {PK: invPK.String(), SK: invSK.String()}}
+	if listing != nil {
+		if listing.pk.IsZero() || listing.sortKey.IsZero() {
+			return staged{}, errKeyNotBuilt
+		}
+		indexes[membershipIndexName] = memtable.IndexKey{PK: listing.pk.String(), SK: listing.sortKey.String()}
+	}
+	item := memtable.Item{PK: pk.String(), SK: sortKey.String(), Indexes: indexes, Record: record}
+	return stage(n.table, spaceAuth, pk.Scope(), memtable.Put{Item: item, Condition: cond})
 }
 
-// apply writes a staged item and keeps the inventory index in step: the entry
-// of the item it replaces is removed and its own is added.
-func (n *authNamespace) apply(staged stagedAuth) {
-	pk, sortKey := staged.pk.String(), staged.sortKey.String()
-	n.log.record(opPut, spaceAuth, pk)
-	partition, ok := n.items[pk]
-	if !ok {
-		partition = map[string]authItem{}
-		n.items[pk] = partition
-	}
-	if old, replaced := partition[sortKey]; replaced {
-		n.inventory.remove(old.invPK, old.invSK)
-	}
-	partition[sortKey] = staged.item
-	n.inventory.add(staged.item.invPK, staged.item.invSK, baseRef{pk: pk, sk: sortKey})
-}
-
+// put writes one AUTH item on its own, unconditionally.
 func (n *authNamespace) put(pk kg.AuthPartitionKey, sortKey kg.SortKey, record any) error {
-	staged, err := stageAuth(pk, sortKey, record)
+	item, err := n.stage(pk, sortKey, record, memtable.Condition{}, nil)
 	if err != nil {
 		return err
 	}
-	n.apply(staged)
-	return nil
+	return commit(n.log, item)
 }
 
-// putIndexed writes the item and its listing-index entry together.
-func (n *authNamespace) putIndexed(pk kg.AuthPartitionKey, sortKey kg.SortKey, record any, ipk kg.IndexKey, isk kg.SortKey) error {
-	if ipk.IsZero() || isk.IsZero() {
-		return errKeyNotBuilt
-	}
-	if err := n.put(pk, sortKey, record); err != nil {
-		return err
-	}
-	partition, ok := n.index[ipk.String()]
-	if !ok {
-		partition = map[string]any{}
-		n.index[ipk.String()] = partition
-	}
-	partition[isk.String()] = record
-	return nil
+// get reads one AUTH item into dst.
+func (n *authNamespace) get(pk kg.AuthPartitionKey, sortKey kg.SortKey, dst any) (bool, error) {
+	return getInto(n.table, n.log, spaceAuth, pk.Scope(), pk.String(), sortKey.String(), dst)
 }
 
-func (n *authNamespace) get(pk kg.AuthPartitionKey, sortKey kg.SortKey) (any, bool) {
-	n.log.record(opGet, spaceAuth, pk.String())
-	item, ok := n.items[pk.String()][sortKey.String()]
-	return item.record, ok
-}
-
-// queryIndex reads one index partition in sort-key order, strictly after
-// the sort key named, at most limit items.
-func (n *authNamespace) queryIndex(ipk kg.IndexKey, after string, limit int) []row {
-	n.log.record(opQuery, spaceMembershipIndex, ipk.String())
-	return pageRows(n.index[ipk.String()], after, limit)
+// queryIndex reads one MEMBERSHIP index partition in sort-key order, strictly
+// after the sort key named, at most limit items.
+func (n *authNamespace) queryIndex(ipk kg.IndexKey, after string, limit int) ([]row, error) {
+	return queryRows(n.table, n.log, spaceMembershipIndex, ipk.Scope(), membershipIndexName, ipk.String(), after, limit)
 }

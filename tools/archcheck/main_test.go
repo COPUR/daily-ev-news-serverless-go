@@ -844,6 +844,29 @@ func TestTheTenantFixturesAreTestOnly(t *testing.T) {
 	}
 }
 
+// memtabletest reads a whole in-memory table. Shipped code that imports it
+// holds the Scan ADR-0003 clause 4 rules out of every read path; a test may
+// import it to audit what an adapter stored.
+func TestTheTableAuditIsTestOnly(t *testing.T) {
+	importAudit := "import _ \"" + testModule + "/internal/platform/memtable/memtabletest\"\n"
+	pkg := map[string]string{"internal/platform/memtable/memtabletest/memtabletest.go": "package memtabletest\n"}
+	with := func(path, body string) map[string]string {
+		files := map[string]string{path: body}
+		for k, v := range pkg {
+			files[k] = v
+		}
+		return files
+	}
+	t.Run("from an outbound adapter", func(t *testing.T) {
+		found := run(t, with("internal/tenantmanagement/adapters/outbound/memory.go", "package outbound\n\n"+importAudit))
+		assertRule(t, found, "test-only-import")
+	})
+	t.Run("from an adapter's test", func(t *testing.T) {
+		found := run(t, with("internal/tenantmanagement/adapters/outbound/memory_test.go", "package outbound\n\n"+importAudit))
+		assertQuiet(t, found, "test-only-import")
+	})
+}
+
 func TestTheTenantFixturesMayBeImportedByTests(t *testing.T) {
 	importFixtures := "import _ \"" + testModule + "/internal/sharedkernel/tenanttest\"\n"
 	found := run(t, map[string]string{

@@ -2,21 +2,24 @@ package outbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
 	"testing"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable/memtabletest"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
 
 // The clause 9 inventory attribute on every tenant-owned AUTH item (ADR-0003
 // clause 11.7; data key design slice DKP-09, the record half of DKB-08).
-// These tests read the namespaces directly, so the inventory is checked
-// against everything that was stored rather than against a list the test
-// keeps in step with the store.
+// These tests read every table whole through memtabletest, so the inventory
+// is checked against everything that was stored rather than against a list
+// the test keeps in step with the store.
 
 // authGaps compares every stored item with the tenants' inventories and
 // describes each disagreement: an AUTH item without the pair, one missing
@@ -42,34 +45,28 @@ func authGaps(t *testing.T, store *MemoryStore, fixtures ...tenanttest.Fixture) 
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	stored := map[string]bool{}
-	for pk, partition := range store.auth.items {
-		for sortKey, item := range partition {
-			key := pk + "|" + sortKey
-			stored[key] = true
-			if item.invPK == "" || item.invSK == "" {
-				gaps = append(gaps, key+" carries no inventory attribute")
-			}
-			owner, ok := listed[key]
-			switch {
-			case !ok:
-				gaps = append(gaps, key+" is in no inventory")
-			case !strings.HasPrefix(pk, "TENANT#"+owner+"#AUTH#"):
-				gaps = append(gaps, key+" is listed in the inventory of "+owner)
-			}
+	for _, item := range memtabletest.Items(t, store.auth.table) {
+		key := item.PK + "|" + item.SK
+		stored[key] = true
+		if inv, ok := item.Indexes[inventoryIndexName]; !ok || inv.PK == "" || inv.SK == "" {
+			gaps = append(gaps, key+" carries no inventory attribute")
+		}
+		owner, ok := listed[key]
+		switch {
+		case !ok:
+			gaps = append(gaps, key+" is in no inventory")
+		case !strings.HasPrefix(item.PK, "TENANT#"+owner+"#AUTH#"):
+			gaps = append(gaps, key+" is listed in the inventory of "+owner)
 		}
 	}
-	for pk, partition := range store.orch.items {
-		for sortKey := range partition {
-			if _, ok := listed[pk+"|"+sortKey]; ok {
-				gaps = append(gaps, pk+"|"+sortKey+" is an ORCH item and is inventoried")
-			}
+	for _, item := range memtabletest.Items(t, store.orch.table) {
+		if _, ok := listed[item.PK+"|"+item.SK]; ok {
+			gaps = append(gaps, item.PK+"|"+item.SK+" is an ORCH item and is inventoried")
 		}
 	}
-	for pk, partition := range store.ledger.items {
-		for sortKey := range partition {
-			if _, ok := listed[pk+"|"+sortKey]; ok {
-				gaps = append(gaps, pk+"|"+sortKey+" is a DATA-16 ledger item and is inventoried")
-			}
+	for _, item := range memtabletest.Items(t, store.ledger.table) {
+		if _, ok := listed[item.PK+"|"+item.SK]; ok {
+			gaps = append(gaps, item.PK+"|"+item.SK+" is a DATA-16 ledger item and is inventoried")
 		}
 	}
 	for key := range listed {
@@ -95,7 +92,7 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnAuthItems(t *testing
 	if gaps := authGaps(t, store, p.A, p.B); len(gaps) != 0 {
 		t.Errorf("the inventory disagrees with the table:\n%s", strings.Join(gaps, "\n"))
 	}
-	if len(store.orch.items) == 0 {
+	if len(memtabletest.Items(t, store.orch.table)) == 0 {
 		t.Fatal("the fixture wrote no registry entry, so its absence was not tested")
 	}
 
@@ -146,38 +143,51 @@ func TestTenantIsolationInventoryEnumeratesOnlyTheTenantsOwnAuthItems(t *testing
 
 // TestTenantIsolationAnAuthItemStrippedOfItsInventoryAttributeIsDetected
 // proves the check above can fail: one Tenant A AUTH item stored without the
-// pair, whether the index keeps a stale entry or (as a sparse DynamoDB index
-// would) drops it, is reported, and nothing else is. A stale entry is also
-// refused by the reader itself, which never trusts INVSK over the item.
+// pair, which a sparse index drops as DynamoDB's would, is reported, and
+// nothing else is. An item whose INVSK names another base key (a forged
+// pair) is refused by the reader itself, which never trusts INVSK over the
+// item, and does not reach Tenant B's inventory. Both are written by a raw
+// transaction on the AUTH table, which only a write that bypassed this
+// package's writers could make.
 func TestTenantIsolationAnAuthItemStrippedOfItsInventoryAttributeIsDetected(t *testing.T) {
-	for _, stale := range []bool{false, true} {
+	for _, forged := range []bool{false, true} {
 		for _, name := range []string{"auth.account", "auth.membership", "auth.serviceGrant"} {
 			label := name + ", dropped from the index"
-			if stale {
-				label = name + ", stale index entry"
+			if forged {
+				label = name + ", forged index entry"
 			}
 			t.Run(label, func(t *testing.T) {
 				p := tenanttest.Paired(t)
 				store := NewMemoryStore()
 				seed(t, store, p.A.Scope)
 				seed(t, store, p.B.Scope)
-				key := tenantKeys(t, p.A.Scope)[name]
-				item, ok := store.auth.items[key["pk"]][key["sk"]]
+				keys := tenantKeys(t, p.A.Scope)
+				key := keys[name]
+				stored, ok, err := store.auth.table.Get(p.A.Scope, key["pk"], key["sk"])
+				mustOK(t, err)
 				if !ok {
 					t.Fatalf("the fixture stored no %s", name)
 				}
-				if !stale {
-					store.auth.inventory.remove(item.invPK, item.invSK)
+				indexes := map[string]memtable.IndexKey{}
+				if name == "auth.membership" {
+					listing := keys["index.membershipList"]
+					indexes[membershipIndexName] = memtable.IndexKey{PK: listing["pk"], SK: listing["sk"]}
 				}
-				item.invPK, item.invSK = "", ""
-				store.auth.items[key["pk"]][key["sk"]] = item
+				if forged {
+					// The pair of another Tenant A item: a well-formed INVSK
+					// that points away from the item carrying it.
+					other := keys["auth.placement"]
+					indexes[inventoryIndexName] = memtable.IndexKey{PK: other["invpk"], SK: other["invsk"]}
+				}
+				raw := memtable.Item{PK: key["pk"], SK: key["sk"], Indexes: indexes, Record: json.RawMessage(stored.Record)}
+				mustOK(t, store.auth.table.Transact(p.A.Scope, []memtable.Put{{Item: raw}}, nil))
 
-				if stale {
+				if forged {
 					if _, err := store.Inventory(context.Background(), p.A.Scope); !errors.Is(err, errInventoryEntry) {
-						t.Fatalf("a stale inventory entry was served: %v", err)
+						t.Fatalf("a forged inventory entry was served: %v", err)
 					}
 					if _, err := store.Inventory(context.Background(), p.B.Scope); err != nil {
-						t.Fatalf("Tenant A's stale entry broke Tenant B's inventory: %v", err)
+						t.Fatalf("Tenant A's forged entry broke Tenant B's inventory: %v", err)
 					}
 					return
 				}

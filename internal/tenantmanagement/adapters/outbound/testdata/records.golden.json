@@ -1,0 +1,110 @@
+{
+  "account": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "state": "provisioning",
+    "residency": [
+      "eu-central-1"
+    ],
+    "tenantEpoch": 1,
+    "recoveryAuthEpoch": 1,
+    "lastReceiptSequence": 0
+  },
+  "authority.current": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "boundedContext": "acquisition",
+    "writer": "acquisition-api",
+    "phase": "current",
+    "epoch": 1
+  },
+  "authority.transfer": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "boundedContext": "acquisition",
+    "writer": "acquisition-api",
+    "incoming": "acquisition-worker",
+    "phase": "transferring",
+    "epoch": 1
+  },
+  "entitlement": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "policyVersion": 1,
+    "budgetPolicy": "budget-standard",
+    "quotas": {
+      "acquisition-runs": 20
+    }
+  },
+  "erasure.reservation": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "record": {
+      "lastSequence": 0,
+      "tombstoned": false
+    }
+  },
+  "erasure.tombstone": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "record": {
+      "lastSequence": 1,
+      "tombstoned": true
+    },
+    "entry": {
+      "sequence": 1,
+      "kind": "tombstone",
+      "subject": "sjr-ledger-ERASURE_TERMINAL_INTENT"
+    }
+  },
+  "membership": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "subject": "sub-shared-1",
+    "grants": [
+      "catalog:admin",
+      "catalog:read",
+      "cpo:read",
+      "editorial:review",
+      "news:read",
+      "newsletter:approve",
+      "newsletter:edit",
+      "newsletter:read",
+      "pipeline:read",
+      "pipeline:recover",
+      "pipeline:run",
+      "sources:admin",
+      "sources:read"
+    ],
+    "version": 1,
+    "active": true
+  },
+  "placement.fencing": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "cell": "cell-01",
+    "region": "eu-central-1",
+    "state": "fencing",
+    "epoch": 1,
+    "targetCell": "cell-02",
+    "targetRegion": "eu-central-1"
+  },
+  "placement.settled": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "cell": "cell-01",
+    "region": "eu-central-1",
+    "state": "settled",
+    "epoch": 1
+  },
+  "registry": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H"
+  },
+  "serviceGrant": {
+    "schemaVersion": 1,
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "service": "scheduler",
+    "commandFamily": "CMD-ACQ-002"
+  }
+}
