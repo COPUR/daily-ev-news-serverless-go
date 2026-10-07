@@ -150,6 +150,33 @@ func TestABodyThatDoesNotMatchItsVersionIsRefused(t *testing.T) {
 	}
 }
 
+// A store that answers a version read with a different version is refused
+// rather than compared against: an approval must bind the version it names.
+func TestAStoreThatAnswersWithAnotherVersionIsRefused(t *testing.T) {
+	p := tenanttest.Paired(t)
+	doc := draftedDocument(t, p.A.Scope)
+	other, err := domain.NewVersion(2, sk.ContentHashOf([]byte("body")), doc.NewVersions()[0].Items(),
+		doc.NewVersions()[0].Authorship(), 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newService(t, stubDocuments{doc: doc, answer: &other}, stubContent{body: []byte("body")})
+	ctx := context.Background()
+
+	if _, _, err := svc.GetVersion(ctx, p.A.Context, "", doc.Id().String(), 1); !errors.Is(err, application.ErrRefused) {
+		t.Errorf("a version read answered with another version was returned: %v", err)
+	}
+	if _, err := svc.Approve(ctx, p.A.Context, application.ApproveCommand{
+		NewsletterId: doc.Id().String(), VersionNumber: 1, ContentHash: doc.Latest().ContentHash().String(),
+		Items: []application.ItemInput{{ArticleId: someArticle, Revision: 1}},
+	}); !errors.Is(err, application.ErrRefused) {
+		t.Errorf("an approval was bound through a version read that answered with another version: %v", err)
+	}
+	if _, err := svc.RollBack(ctx, p.A.Context, application.RollBackCommand{NewsletterId: doc.Id().String(), ToVersion: 1}); err == nil {
+		t.Error("a rollback went ahead on a version read that answered with another version")
+	}
+}
+
 // A document loaded from a foreign scope is refused by the use case even if an
 // adapter returned it. Defence in depth.
 func TestAForeignDocumentIsRefusedEvenIfStorageReturnsIt(t *testing.T) {
@@ -208,6 +235,9 @@ func draftedDocument(t *testing.T, scope sk.DataScope) *domain.NewsletterDocumen
 type stubDocuments struct {
 	doc       *domain.NewsletterDocument
 	createErr error
+	// answer, when set, is the version LoadVersion returns whatever it is
+	// asked for.
+	answer *domain.Version
 }
 
 func (s stubDocuments) Load(context.Context, sk.DataScope, domain.NewsletterId) (*domain.NewsletterDocument, error) {
@@ -216,10 +246,23 @@ func (s stubDocuments) Load(context.Context, sk.DataScope, domain.NewsletterId) 
 	}
 	return s.doc, nil
 }
-func (s stubDocuments) Create(context.Context, sk.DataScope, *domain.NewsletterDocument, []domain.Event) error {
+func (s stubDocuments) LoadVersion(_ context.Context, _ sk.DataScope, _ domain.NewsletterId, number uint64) (domain.Version, error) {
+	if s.answer != nil {
+		return *s.answer, nil
+	}
+	if s.doc != nil {
+		for _, v := range s.doc.NewVersions() {
+			if v.Number() == number {
+				return v, nil
+			}
+		}
+	}
+	return domain.Version{}, application.ErrNotFound
+}
+func (s stubDocuments) Create(context.Context, sk.DataScope, sk.Epochs, *domain.NewsletterDocument, []domain.Event) error {
 	return s.createErr
 }
-func (s stubDocuments) Save(context.Context, sk.DataScope, *domain.NewsletterDocument, uint64, []domain.Event) error {
+func (s stubDocuments) Save(context.Context, sk.DataScope, sk.Epochs, *domain.NewsletterDocument, uint64, []domain.Event) error {
 	return nil
 }
 func (s stubDocuments) List(context.Context, sk.DataScope, application.PageRequest) (application.DocumentPage, error) {

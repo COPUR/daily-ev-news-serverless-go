@@ -6,20 +6,51 @@
 // local console admits through (ADR-0033 decision 4) and the substitute a
 // composition root binds until Gate G0 opens the cloud tier; a DynamoDB store
 // against DATA-11 (tenant control) and DATA-12 (tenant usage) is Proposed and
-// not written. The partition key it files under is the one that store would
-// use. The seam is wider than the key: DATA-11 keeps the orchestration and
-// the protected authority namespaces physically apart, with one designated
-// raw writer for the protected one (ADR-0010), and this store has one writer
-// and one namespace. That split is the real store's, not the harness's.
+// not written. The keys it files under are the ones that store would use, and
+// they are rendered only by internal/platform/keygrammar (data key design plan
+// slice DKP-04, backlog DKB-05).
+//
+// DATA-11 keeps two physically distinct partition-key namespaces so that
+// dynamodb:LeadingKeys can keep API roles out of authority data, and DATA-16,
+// the erasure ledger, is a third:
+//
+//	ORCH     TENANT#<tenantId>#ORCH#<TYPE>#<id>, PLATFORM#ORCH#<TYPE>#<id>   orch.go
+//	AUTH     TENANT#<tenantId>#AUTH#<TYPE>#<id>                            auth.go
+//	ERASURE  TENANT#<tenantId>#ERASURE#<TYPE>#<id>   (DATA-16)             ledger.go
+//
+// Each namespace has its own key type, its own memtable.Table and its own file
+// (data key design slice DKP-20): memtable enforces ADR-0003's item and
+// transaction budgets, scope-owned keys, conditional writes, sparse INCLUDE
+// indexes and bounded pages on every one of them, and every record is a
+// persistence record (records.go) rather than a domain value. Every
+// tenant-owned AUTH item carries the ADR-0003 clause 9 inventory pair; the
+// index and its worker-side reader are in inventory.go.
+// The orchestration path, accountRegistry, holds only the ORCH namespace and
+// cannot obtain, build or write an AUTH or ledger key. MemoryStore owns the
+// three tables and is the protected writer's path over them: in the proposed
+// deployment that is FN-WRK-29, the sole raw writer of AUTH and of the DATA-16
+// ledger, which also completes ORCH. The ledger is written by two
+// transactions only, the bootstrap and the terminal one, and neither ever
+// updates or deletes a ledger item; the only removal is commit's undo of the
+// item a refused transaction had just created (table.go).
+//
+// What remains harness-shaped: the administration write ports below write
+// AUTH records directly, standing in for the broker aliases the operator
+// verbs will invoke. In the proposed deployment FN-API-09 commits an ORCH
+// pending record and invokes an exact FN-WRK-29 alias; a DynamoDB adapter for
+// the API role built from these ports would be refused by its own
+// LeadingKeys condition, which is the point of the split.
 package outbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"sort"
 	"strings"
 	"sync"
 
+	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
@@ -30,156 +61,262 @@ import (
 // a defect on this side, never as an absent record the caller may create.
 var ErrUnscoped = errors.New("tenantmanagement/outbound: no data scope was supplied")
 
-// errPlatformScope refuses the platform scope. Every record this context
-// stores is tenant-owned and files under a tenant-leading partition; the
-// platform has no partition here, so a platform-scoped read or write
-// addresses nothing.
-var errPlatformScope = errors.New("tenantmanagement/outbound: the platform scope has no tenant partition")
-
-// TenantPartitionKey renders the tenant-leading partition every record of this
-// context files under: TENANT#<tenant id>. It refuses the platform scope and an
-// unset scope, so nothing tenant-owned is ever filed anywhere but under its
-// tenant (P-07).
-func TenantPartitionKey(scope sk.DataScope) (string, error) {
-	if err := scope.Validate(); err != nil {
-		return "", ErrUnscoped
-	}
-	if !scope.IsTenant() {
-		return "", errPlatformScope
-	}
-	return scope.String(), nil
-}
-
-// MemoryStore holds one tenant's records per partition, in memory, safely
-// across goroutines. It implements the six ports admission declares and the
-// two administration declares; the accessors hand each port out as its own
-// narrow interface, so a composition root that wires only admission cannot
-// reach a write.
+// MemoryStore is DATA-11 and DATA-16 in memory, safely across goroutines: one
+// lock over three tables, so the bootstrap and terminal transactions that
+// span them are each one critical section, and every read-check-write below
+// is serial with every other. It implements the seven ports admission
+// declares, the two administration declares and the bootstrap and terminal
+// ports (ledger.go); the accessors hand each port out as its own narrow
+// interface, so a composition root that wires only admission cannot reach a
+// write.
 type MemoryStore struct {
-	mu           sync.RWMutex
-	accounts     map[string]domain.TenantAccount
-	memberships  map[string]domain.TenantMembership
-	placements   map[string]domain.TenantPlacement
-	entitlements map[string]domain.EntitlementProfile
-	authorities  map[string]domain.TenantAuthorityBinding
-	allowlist    map[string]struct{}
+	mu     sync.RWMutex
+	log    *accessLog
+	orch   *orchNamespace
+	auth   *authNamespace
+	ledger *ledgerNamespace
 }
 
 // NewMemoryStore builds an empty store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{
-		accounts:     map[string]domain.TenantAccount{},
-		memberships:  map[string]domain.TenantMembership{},
-		placements:   map[string]domain.TenantPlacement{},
-		entitlements: map[string]domain.EntitlementProfile{},
-		authorities:  map[string]domain.TenantAuthorityBinding{},
-		allowlist:    map[string]struct{}{},
-	}
+	log := &accessLog{}
+	return &MemoryStore{log: log, orch: newOrchNamespace(log), auth: newAuthNamespace(log), ledger: newLedgerNamespace(log)}
 }
 
-// partitionFor checks that a record may be filed under the partition named:
-// the partition must be usable, and the record must carry that same scope. A
-// record carrying no valid scope, or another tenant's, is refused as a scope
-// mismatch rather than filed where it does not belong.
-func partitionFor(scope sk.DataScope, recordScope sk.DataScope) (string, error) {
-	key, err := TenantPartitionKey(scope)
-	if err != nil {
-		return "", err
-	}
+// registry is the store's orchestration path: the platform account
+// registry, over the ORCH namespace alone.
+func (s *MemoryStore) registry() accountRegistry { return accountRegistry{orch: s.orch} }
+
+// checkRecord refuses a record that carries no valid scope, or another
+// scope than the partition named, rather than filing it where it does not
+// belong.
+func checkRecord(scope sk.DataScope, recordScope sk.DataScope) error {
 	if recordScope.Validate() != nil || !recordScope.Equal(scope) {
-		return "", application.ErrScopeMismatch
+		return application.ErrScopeMismatch
 	}
-	return key, nil
-}
-
-func membershipKey(partition, subject string) string { return partition + "|" + subject }
-
-func authorityKey(partition string, boundedContext domain.BoundedContext) string {
-	return partition + "|" + boundedContext.String()
-}
-
-func allowKey(partition string, service sk.SystemService, family string) string {
-	return partition + "|" + string(service) + "|" + family
-}
-
-// PutAccount files the account under the tenant's partition, replacing any
-// earlier record.
-func (s *MemoryStore) PutAccount(scope sk.DataScope, account domain.TenantAccount) error {
-	key, err := partitionFor(scope, account.Scope())
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.accounts[key] = account
 	return nil
 }
 
-// PutMembership files the membership under the tenant's partition and the
-// subject it binds, replacing any earlier record for that subject.
+// notFoundIfUnkeyable answers not-found for an identity that cannot be a key
+// segment on a read: nothing can have been filed under it.
+func notFoundIfUnkeyable(err error) error {
+	if errors.Is(err, errUnkeyable) {
+		return application.ErrNotFound
+	}
+	return err
+}
+
+// loadAuth reads the META item of one protected partition, decodes it into
+// the record type its key promises and maps it to the aggregate. The caller
+// holds at least the read lock.
+func loadAuth[R any, T any](s *MemoryStore, scope sk.DataScope, pk kg.AuthPartitionKey, toDomain func(R, sk.DataScope) (T, error)) (T, error) {
+	var zero T
+	var record R
+	found, err := s.auth.get(pk, kg.Meta(), &record)
+	if err != nil {
+		return zero, err
+	}
+	if !found {
+		return zero, application.ErrNotFound
+	}
+	return toDomain(record, scope)
+}
+
+func (s *MemoryStore) loadAccount(scope sk.DataScope, pk kg.AuthPartitionKey) (domain.TenantAccount, error) {
+	return loadAuth(s, scope, pk, accountRecord.domain)
+}
+
+func (s *MemoryStore) loadMembership(scope sk.DataScope, pk kg.AuthPartitionKey) (domain.TenantMembership, error) {
+	return loadAuth(s, scope, pk, membershipRecord.domain)
+}
+
+// bootstrapTransition is the harness's TENANT_BOOTSTRAP_TRANSITION, the one
+// mixed-scope transaction ADR-0003 clause 7 and Pool section 3 invariant 2
+// permit. In one critical section it condition-creates the tenant's DATA-16
+// never-reuse reservation, the platform registry entry for the same tenant
+// identifier and the tenant's AUTH account, or writes none of them.
+//
+// It is create-only (ADR-0013 clause 8). It refuses with
+// application.ErrTenantIdNotReusable when the ledger holds a reservation or a
+// tombstone for the identifier, or an account is already filed under it: an
+// identifier is provisioned once, and a tombstoned one is never provisioned
+// again. It never replaces an account; a later account write is
+// administration.Save, conditioned on the tenant epoch, and touches the
+// tenant's AUTH partition alone.
+//
+// Every key is rendered and every condition checked before anything is
+// written, the AUTH account's inventory pair included, so a refusal writes
+// nothing. The reservation and the account are created under
+// attribute_not_exists as well, so memtable refuses them again as they are
+// written, and commit undoes whatever was written if a later write is
+// refused (table.go). The registry entry is platform scope and carries no
+// inventory pair; the reservation is ledger and carries none either
+// (ledger.go). It binds exactly one tenant: every item's identity is the
+// scope's tenant, and the account and the reservation must both carry that
+// scope.
+func (s *MemoryStore) bootstrapTransition(scope sk.DataScope, account domain.TenantAccount, reservation domain.TenantErasureRecord) error {
+	tenant, err := requireTenant(scope)
+	if err != nil {
+		return err
+	}
+	pk, err := accountKey(scope)
+	if err != nil {
+		return err
+	}
+	if err := checkRecord(scope, account.Scope()); err != nil {
+		return err
+	}
+	if err := checkRecord(scope, reservation.Scope()); err != nil {
+		return err
+	}
+	// A bootstrap creates an account in provisioning and a reservation with
+	// nothing appended. Anything further along did not come from a bootstrap
+	// receipt, and filing it here would skip the transitions that lead to it.
+	if account.State() != domain.LifecycleProvisioning || reservation.IsTombstoned() || reservation.LastSequence() != 0 {
+		return application.ErrIllegalTransition
+	}
+	reservationPK, err := reservationKey(scope)
+	if err != nil {
+		return err
+	}
+	tombstonePK, err := tombstoneKey(scope)
+	if err != nil {
+		return err
+	}
+	registryPK, registrySK, err := s.registry().entryKeys(sk.PlatformScope(), tenant)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ledgerPK := range []kg.ErasurePartitionKey{reservationPK, tombstonePK} {
+		held, err := s.ledger.held(ledgerPK)
+		if err != nil {
+			return err
+		}
+		if held {
+			return application.ErrTenantIdNotReusable
+		}
+	}
+	var existing accountRecord
+	exists, err := s.auth.get(pk, kg.Meta(), &existing)
+	if err != nil && !errors.Is(err, errStoredRecord) {
+		return err
+	}
+	if exists {
+		return application.ErrTenantIdNotReusable
+	}
+	stagedReservation, err := s.ledger.stage(reservationPK, kg.Meta(), reservationRecordOf(reservation))
+	if err != nil {
+		return err
+	}
+	stagedEntry, err := s.registry().stageEntry(registryPK, registrySK, tenant)
+	if err != nil {
+		return err
+	}
+	stagedAccount, err := s.auth.stage(pk, kg.Meta(), accountRecordOf(account), memtable.Condition{IfAbsent: true}, nil)
+	if err != nil {
+		return err
+	}
+	return commit(s.log, stagedReservation, stagedEntry, stagedAccount)
+}
+
+// PutMembership files the membership under its subject, replacing any
+// earlier record for that subject.
 func (s *MemoryStore) PutMembership(scope sk.DataScope, membership domain.TenantMembership) error {
-	key, err := partitionFor(scope, membership.Scope())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putMembership(scope, membership, memtable.Condition{})
+}
+
+// putMembership writes a membership and its listing-index entry under a
+// condition. The caller holds the lock.
+func (s *MemoryStore) putMembership(scope sk.DataScope, membership domain.TenantMembership, cond memtable.Condition) error {
+	if _, err := requireTenant(scope); err != nil {
+		return err
+	}
+	if err := checkRecord(scope, membership.Scope()); err != nil {
+		return err
+	}
+	pk, subject, err := membershipKey(scope, membership.Subject())
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.memberships[membershipKey(key, membership.Subject())] = membership
-	return nil
+	ipk, isk, err := membershipIndexKeys(scope, subject)
+	if err != nil {
+		return err
+	}
+	item, err := s.auth.stage(pk, kg.Meta(), membershipRecordOf(membership), cond, &listingEntry{pk: ipk, sortKey: isk})
+	if err != nil {
+		return err
+	}
+	return commit(s.log, item)
 }
 
-// PutPlacement files the placement under the tenant's partition.
+// PutPlacement files the placement in the protected namespace.
 func (s *MemoryStore) PutPlacement(scope sk.DataScope, placement domain.TenantPlacement) error {
-	key, err := partitionFor(scope, placement.Scope())
+	pk, err := placementKey(scope)
 	if err != nil {
+		return err
+	}
+	if err := checkRecord(scope, placement.Scope()); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.placements[key] = placement
-	return nil
+	return s.auth.put(pk, kg.Meta(), placementRecordOf(placement))
 }
 
-// PutEntitlements files the entitlement profile under the tenant's partition.
+// PutEntitlements files the entitlement profile in the protected namespace.
 func (s *MemoryStore) PutEntitlements(scope sk.DataScope, profile domain.EntitlementProfile) error {
-	key, err := partitionFor(scope, profile.Scope())
+	pk, err := entitlementKey(scope)
 	if err != nil {
+		return err
+	}
+	if err := checkRecord(scope, profile.Scope()); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entitlements[key] = profile
-	return nil
+	return s.auth.put(pk, kg.Meta(), entitlementRecordOf(profile))
 }
 
-// PutAuthority files the authority binding under the tenant's partition and
-// the bounded context it binds.
+// PutAuthority files the authority binding under the bounded context it
+// binds.
 func (s *MemoryStore) PutAuthority(scope sk.DataScope, binding domain.TenantAuthorityBinding) error {
-	key, err := partitionFor(scope, binding.Scope())
+	if _, err := requireTenant(scope); err != nil {
+		return err
+	}
+	if err := checkRecord(scope, binding.Scope()); err != nil {
+		return err
+	}
+	pk, err := authorityKey(scope, binding.Context())
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.authorities[authorityKey(key, binding.Context())] = binding
-	return nil
+	return s.auth.put(pk, kg.Meta(), authorityRecordOf(binding))
 }
 
-// Allow allowlists one service for one command family under the tenant's
-// partition. A blank service or family is refused: an entry that names
-// nothing would bind nothing, or everything.
+// Allow allowlists one service for one command family. A blank service or
+// family is refused: an entry that names nothing would bind nothing, or
+// everything.
 func (s *MemoryStore) Allow(scope sk.DataScope, service sk.SystemService, commandFamily string) error {
-	key, err := TenantPartitionKey(scope)
-	if err != nil {
+	if _, err := requireTenant(scope); err != nil {
 		return err
 	}
 	if strings.TrimSpace(string(service)) == "" || strings.TrimSpace(commandFamily) == "" {
 		return errors.New("tenantmanagement/outbound: an allowlist entry names a service and a command family")
 	}
+	pk, sortKey, err := serviceGrantKeys(scope, service, commandFamily)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.allowlist[allowKey(key, service, commandFamily)] = struct{}{}
-	return nil
+	return s.auth.put(pk, sortKey, serviceGrantRecordOf(scope, service, commandFamily))
 }
 
 // Accounts is the store as the account repository port.
@@ -212,101 +349,84 @@ type authorities struct{ *MemoryStore }
 type allowlist struct{ *MemoryStore }
 
 func (a accounts) Load(_ context.Context, scope sk.DataScope) (domain.TenantAccount, error) {
-	key, err := TenantPartitionKey(scope)
+	pk, err := accountKey(scope)
 	if err != nil {
 		return domain.TenantAccount{}, err
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	account, ok := a.accounts[key]
-	if !ok {
-		return domain.TenantAccount{}, application.ErrNotFound
-	}
-	return account, nil
+	return a.loadAccount(scope, pk)
 }
 
 func (m memberships) Load(_ context.Context, scope sk.DataScope, subject string) (domain.TenantMembership, error) {
-	key, err := TenantPartitionKey(scope)
+	pk, _, err := membershipKey(scope, subject)
 	if err != nil {
-		return domain.TenantMembership{}, err
+		return domain.TenantMembership{}, notFoundIfUnkeyable(err)
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	membership, ok := m.memberships[membershipKey(key, subject)]
-	if !ok {
-		return domain.TenantMembership{}, application.ErrNotFound
-	}
-	return membership, nil
+	return m.loadMembership(scope, pk)
 }
 
 func (p placements) Load(_ context.Context, scope sk.DataScope) (domain.TenantPlacement, error) {
-	key, err := TenantPartitionKey(scope)
+	pk, err := placementKey(scope)
 	if err != nil {
 		return domain.TenantPlacement{}, err
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	placement, ok := p.placements[key]
-	if !ok {
-		return domain.TenantPlacement{}, application.ErrNotFound
-	}
-	return placement, nil
+	return loadAuth(p.MemoryStore, scope, pk, placementRecord.domain)
 }
 
 func (e entitlements) Load(_ context.Context, scope sk.DataScope) (domain.EntitlementProfile, error) {
-	key, err := TenantPartitionKey(scope)
+	pk, err := entitlementKey(scope)
 	if err != nil {
 		return domain.EntitlementProfile{}, err
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	profile, ok := e.entitlements[key]
-	if !ok {
-		return domain.EntitlementProfile{}, application.ErrNotFound
-	}
-	return profile, nil
+	return loadAuth(e.MemoryStore, scope, pk, entitlementRecord.domain)
 }
 
 func (a authorities) Load(_ context.Context, scope sk.DataScope, boundedContext domain.BoundedContext) (domain.TenantAuthorityBinding, error) {
-	key, err := TenantPartitionKey(scope)
+	pk, err := authorityKey(scope, boundedContext)
 	if err != nil {
-		return domain.TenantAuthorityBinding{}, err
+		return domain.TenantAuthorityBinding{}, notFoundIfUnkeyable(err)
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	binding, ok := a.authorities[authorityKey(key, boundedContext)]
-	if !ok {
-		return domain.TenantAuthorityBinding{}, application.ErrNotFound
-	}
-	return binding, nil
+	return loadAuth(a.MemoryStore, scope, pk, authorityRecord.domain)
 }
 
 func (l allowlist) Allows(_ context.Context, scope sk.DataScope, service sk.SystemService, commandFamily string) (bool, error) {
-	key, err := TenantPartitionKey(scope)
+	pk, sortKey, err := serviceGrantKeys(scope, service, commandFamily)
+	if errors.Is(err, errUnkeyable) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	_, ok := l.allowlist[allowKey(key, service, commandFamily)]
-	return ok, nil
+	var record serviceGrantRecord
+	found, err := l.auth.get(pk, sortKey, &record)
+	if err != nil || !found {
+		return false, err
+	}
+	return record.grants(scope, service, commandFamily)
 }
 
 // --- administration ------------------------------------------------------------
 //
 // The administration ports are the same records under a second, wider set of
-// operations: a listing across tenants and a compare-and-set write. They are
-// handed out as their own types for the same reason the read-only ports are,
-// so a composition root that wires only admission cannot reach a write.
+// operations: a listing and a compare-and-set write. They are handed out as
+// their own types for the same reason the read-only ports are, so a
+// composition root that wires only admission cannot reach a write.
 //
-// The listing is the one operation here that is not tenant-leading. It reads
-// under the platform scope, and it is the operation the proposed DynamoDB
-// store (DATA-11) would serve from an index rather than from the tenant
-// partitions; no index row is allocated for it, so what this store does — walk
-// its own keys in order — stands in for a decision the data architect has not
-// taken. The cursor is the last partition key returned, which is exactly what
-// a key-ordered index would page on and is therefore the one part of this
-// that is not harness-shaped.
+// The account listing is the one operation here that is not tenant-leading.
+// It reads the platform account registry under the platform scope, then each
+// listed account by its exact key: a bounded read of the page it returns,
+// never a walk of tenant partitions.
 
 // Administration is the store as the account administration port.
 func (s *MemoryStore) Administration() application.AccountAdministration { return administration{s} }
@@ -319,156 +439,199 @@ func (s *MemoryStore) MembershipAdministration() application.MembershipAdministr
 type administration struct{ *MemoryStore }
 type membershipAdministration struct{ *MemoryStore }
 
-// platformListingScope refuses anything but the platform scope. A listing
-// across tenants under a tenant scope would be a tenant reading its
-// neighbours, so it is refused here as well as by the use case.
-func platformListingScope(scope sk.DataScope) error {
-	if scope.Validate() != nil {
-		return ErrUnscoped
-	}
-	if !scope.IsPlatform() {
-		return application.ErrScopeMismatch
-	}
-	return nil
-}
-
-// pageOf walks a sorted key slice from just after the cursor and returns at
-// most limit keys and the cursor to continue from. An empty next cursor means
-// the page was the last one.
-func pageOf(keys []string, page application.PageRequest) ([]string, string) {
-	sort.Strings(keys)
-	start := 0
-	if page.Cursor != "" {
-		start = sort.SearchStrings(keys, page.Cursor)
-		for start < len(keys) && keys[start] <= page.Cursor {
-			start++
-		}
-	}
-	end := start + page.Limit
-	if page.Limit <= 0 || end > len(keys) {
-		end = len(keys)
-	}
-	out := keys[start:end]
-	if end < len(keys) && len(out) > 0 {
-		return out, out[len(out)-1]
-	}
-	return out, ""
-}
-
 func (a administration) Load(ctx context.Context, scope sk.DataScope) (domain.TenantAccount, error) {
 	return accounts{a.MemoryStore}.Load(ctx, scope)
 }
 
-// List reads one page of accounts in partition-key order.
+// List reads one page of accounts in tenant-identifier order through the
+// registry. A registry entry whose account is absent is skipped: the
+// registry is orchestration, the account is the authority, and the listing
+// shows only what admission would read.
 func (a administration) List(_ context.Context, scope sk.DataScope, page application.PageRequest) (application.AccountPage, error) {
-	if err := platformListingScope(scope); err != nil {
-		return application.AccountPage{}, err
-	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	keys := make([]string, 0, len(a.accounts))
-	for key := range a.accounts {
-		keys = append(keys, key)
+	tenants, next, err := a.registry().page(scope, page.Cursor, page.Limit)
+	if err != nil {
+		return application.AccountPage{}, err
 	}
-	window, next := pageOf(keys, page)
-	items := make([]application.AccountSummary, 0, len(window))
-	for _, key := range window {
-		items = append(items, application.AccountSummaryOf(a.accounts[key]))
+	items := make([]application.AccountSummary, 0, len(tenants))
+	for _, tenant := range tenants {
+		tenantScope := sk.TenantScope(tenant)
+		pk, err := accountKey(tenantScope)
+		if err != nil {
+			return application.AccountPage{}, err
+		}
+		account, err := a.loadAccount(tenantScope, pk)
+		if errors.Is(err, application.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return application.AccountPage{}, err
+		}
+		items = append(items, application.AccountSummaryOf(account))
 	}
 	return application.AccountPage{Items: items, NextCursor: next}, nil
 }
 
 // Save writes the account only if the stored one still carries the expected
 // tenant epoch. The compare and the write are under one lock, so two callers
-// holding the same epoch cannot both succeed.
+// holding the same epoch cannot both succeed, and the write is conditioned on
+// the same epoch, so memtable refuses it again if the stored one moved. It
+// writes the tenant's partition alone.
+//
+// It never writes the terminal state, and never writes over it. A tombstoned
+// account is written only by the terminal transaction, together with the
+// ledger tombstone (ledger.go), so an account cannot reach its tombstone
+// without the ledger recording it; and a tenant whose tombstone the ledger
+// holds, or whose stored account is tombstoned, takes no further write, so
+// no save can put a living account back under a tombstoned identifier.
 func (a administration) Save(_ context.Context, scope sk.DataScope, account domain.TenantAccount, expectedTenantEpoch uint64) error {
-	key, err := partitionFor(scope, account.Scope())
+	pk, err := accountKey(scope)
 	if err != nil {
 		return err
 	}
+	if err := checkRecord(scope, account.Scope()); err != nil {
+		return err
+	}
+	if account.IsTombstoned() {
+		return application.ErrIllegalTransition
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	stored, ok := a.accounts[key]
-	if !ok {
+	tombstoned, err := a.tombstoned(scope)
+	if err != nil {
+		return err
+	}
+	if tombstoned {
+		return application.ErrTenantTombstoned
+	}
+	stored, err := a.loadAccount(scope, pk)
+	if errors.Is(err, application.ErrNotFound) {
 		return application.ErrTenantNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if stored.IsTombstoned() {
+		return application.ErrTenantTombstoned
 	}
 	if stored.TenantEpoch() != expectedTenantEpoch {
 		return application.ErrVersionConflict
 	}
-	a.accounts[key] = account
-	return nil
+	item, err := a.auth.stage(pk, kg.Meta(), accountRecordOf(account),
+		memtable.Condition{VersionAttr: accountVersionAttr, Version: expectedTenantEpoch}, nil)
+	if err != nil {
+		return err
+	}
+	return commit(a.log, item)
 }
 
 func (m membershipAdministration) Load(ctx context.Context, scope sk.DataScope, subject string) (domain.TenantMembership, error) {
 	return memberships{m.MemoryStore}.Load(ctx, scope, subject)
 }
 
-// List reads one page of a tenant's memberships in subject order.
+// List reads one page of a tenant's memberships from the tenant's MEMBERSHIP
+// index, every bucket of its scheme, merged. The index is ordered by subject
+// digest, so a page is in that order, not the subjects'. The cursor a caller
+// sees is a subject, never the store's key; it is digested the way the index
+// sort key was, so the next page starts after it. The index projects the
+// membership record, so the listing reads no base item.
 func (m membershipAdministration) List(_ context.Context, scope sk.DataScope, page application.PageRequest) (application.MembershipPage, error) {
-	partition, err := TenantPartitionKey(scope)
+	if _, err := requireTenant(scope); err != nil {
+		return application.MembershipPage{}, err
+	}
+	buckets, err := membershipIndex.Buckets()
+	if err != nil {
+		return application.MembershipPage{}, err
+	}
+	after, err := membershipCursorSortKey(scope, page.Cursor)
 	if err != nil {
 		return application.MembershipPage{}, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	prefix := partition + "|"
-	keys := make([]string, 0, len(m.memberships))
-	for key := range m.memberships {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
+	var rows []row
+	for _, bucket := range buckets {
+		ipk, err := kg.TenantIndexPartition(scope, membershipQuery, bucket)
+		if err != nil {
+			return application.MembershipPage{}, tenantKeyError(err)
 		}
+		found, err := m.auth.queryIndex(ipk, after, page.Limit+1)
+		if err != nil {
+			return application.MembershipPage{}, err
+		}
+		rows = append(rows, found...)
 	}
-	window, next := pageOf(keys, application.PageRequest{Limit: page.Limit, Cursor: cursorKey(prefix, page.Cursor)})
+	window, more := firstRows(rows, page.Limit)
 	items := make([]application.MembershipSummary, 0, len(window))
-	for _, key := range window {
-		items = append(items, application.MembershipSummaryOf(m.memberships[key]))
+	for _, found := range window {
+		var record membershipRecord
+		if err := json.Unmarshal(found.record, &record); err != nil {
+			return application.MembershipPage{}, errStoredRecord
+		}
+		membership, err := record.domain(scope)
+		if err != nil {
+			return application.MembershipPage{}, err
+		}
+		items = append(items, application.MembershipSummaryOf(membership))
 	}
-	return application.MembershipPage{Items: items, NextCursor: strings.TrimPrefix(next, prefix)}, nil
+	next := ""
+	if more && len(items) > 0 {
+		next = items[len(items)-1].Subject
+	}
+	return application.MembershipPage{Items: items, NextCursor: next}, nil
 }
 
-// cursorKey turns a subject cursor back into a partition-qualified key, and
-// leaves an empty cursor empty. The cursor a caller sees is a subject, never
-// the store's key: a key would tell a caller how this store files things.
-func cursorKey(prefix, cursor string) string {
-	if cursor == "" {
-		return ""
-	}
-	return prefix + cursor
-}
-
-// Create files a membership only if the subject has none.
+// Create files a membership only if the subject has none. The write is
+// conditioned on attribute_not_exists as well.
 func (m membershipAdministration) Create(_ context.Context, scope sk.DataScope, membership domain.TenantMembership) error {
-	partition, err := partitionFor(scope, membership.Scope())
+	if _, err := requireTenant(scope); err != nil {
+		return err
+	}
+	if err := checkRecord(scope, membership.Scope()); err != nil {
+		return err
+	}
+	pk, _, err := membershipKey(scope, membership.Subject())
 	if err != nil {
 		return err
 	}
-	key := membershipKey(partition, membership.Subject())
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, exists := m.memberships[key]; exists {
+	var existing membershipRecord
+	exists, err := m.auth.get(pk, kg.Meta(), &existing)
+	if err != nil && !errors.Is(err, errStoredRecord) {
+		return err
+	}
+	if exists {
 		return application.ErrMembershipExists
 	}
-	m.memberships[key] = membership
-	return nil
+	return m.putMembership(scope, membership, memtable.Condition{IfAbsent: true})
 }
 
 // Save writes the membership only if the stored one still carries the
-// expected version.
+// expected version, and conditions the write on that version.
 func (m membershipAdministration) Save(_ context.Context, scope sk.DataScope, membership domain.TenantMembership, expectedVersion uint64) error {
-	partition, err := partitionFor(scope, membership.Scope())
+	if _, err := requireTenant(scope); err != nil {
+		return err
+	}
+	if err := checkRecord(scope, membership.Scope()); err != nil {
+		return err
+	}
+	pk, _, err := membershipKey(scope, membership.Subject())
 	if err != nil {
 		return err
 	}
-	key := membershipKey(partition, membership.Subject())
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	stored, ok := m.memberships[key]
-	if !ok {
+	stored, err := m.loadMembership(scope, pk)
+	if errors.Is(err, application.ErrNotFound) {
 		return application.ErrMembershipNotFound
+	}
+	if err != nil {
+		return err
 	}
 	if stored.Version() != expectedVersion {
 		return application.ErrVersionConflict
 	}
-	m.memberships[key] = membership
-	return nil
+	return m.putMembership(scope, membership, memtable.Condition{VersionAttr: membershipVersionAttr, Version: expectedVersion})
 }

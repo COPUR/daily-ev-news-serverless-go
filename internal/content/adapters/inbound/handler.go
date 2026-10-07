@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -27,6 +28,7 @@ type Handler struct {
 	principals   PrincipalSource
 	admission    AdmissionSource
 	clock        sk.Clock
+	cursors      *cursor.Sealer
 	log          *slog.Logger
 	maxStaleness time.Duration
 	maxBodyBytes int64
@@ -34,10 +36,15 @@ type Handler struct {
 
 // Options configure a Handler. MaxStaleness bounds how long an admission
 // decision may be reused; it is minutes, not a session.
+//
+// CursorKeys is required: the listing hands out no cursor it cannot sign
+// (NFR-CAP-009, DKP-17), so a composition root without a key ring does not
+// start rather than serving raw sort keys.
 type Options struct {
 	MaxStaleness time.Duration
 	MaxBodyBytes int64
 	Logger       *slog.Logger
+	CursorKeys   cursor.KeyRing
 }
 
 // NewHandler wires the transport. Nothing request-, user-, tenant- or
@@ -54,6 +61,12 @@ func NewHandler(svc *application.Service, principals PrincipalSource, admission 
 		return nil, errors.New("inbound: no clock")
 	case opts.MaxStaleness <= 0:
 		return nil, errors.New("inbound: admission staleness bound must be positive")
+	case opts.CursorKeys == nil:
+		return nil, errors.New("inbound: no cursor key ring")
+	}
+	cursors, err := cursor.NewSealer(opts.CursorKeys)
+	if err != nil {
+		return nil, errors.New("inbound: the cursor key ring has no usable signing key")
 	}
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = DefaultMaxBodyBytes
@@ -62,7 +75,7 @@ func NewHandler(svc *application.Service, principals PrincipalSource, admission 
 		opts.Logger = slog.Default()
 	}
 	return &Handler{
-		svc: svc, principals: principals, admission: admission, clock: clock,
+		svc: svc, principals: principals, admission: admission, clock: clock, cursors: cursors,
 		log: opts.Logger, maxStaleness: opts.MaxStaleness, maxBodyBytes: opts.MaxBodyBytes,
 	}, nil
 }
@@ -85,6 +98,7 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST "+base+"/{articleId}/publication", h.publish)
 	mux.HandleFunc("POST "+base+"/{articleId}/archival", h.archive)
 	mux.HandleFunc("POST "+base+"/{articleId}/enrichments", h.proposeEnrichment)
+	h.mountReadings(mux, base)
 	return mux
 }
 
@@ -104,13 +118,17 @@ func (h *Handler) contextFor(w http.ResponseWriter, r *http.Request) (sk.TenantC
 }
 
 // --- request bodies ------------------------------------------------------------
+//
+// No body names its actor. The actor is the admitted subject the use case takes
+// from the tenant context, and a body carrying an actorId is refused as an
+// unknown field rather than ignored: a caller that believes it chose the actor
+// should learn that it did not.
 
 type draftRequest struct {
 	ArticleId string     `json:"articleId"`
 	Headline  string     `json:"headline"`
 	Body      string     `json:"body"`
 	Locale    string     `json:"locale"`
-	ActorId   string     `json:"actorId"`
 	Model     *modelBody `json:"model"`
 }
 
@@ -119,13 +137,11 @@ type reviseRequest struct {
 	Headline        string     `json:"headline"`
 	Body            string     `json:"body"`
 	Locale          string     `json:"locale"`
-	ActorId         string     `json:"actorId"`
 	Model           *modelBody `json:"model"`
 }
 
-type actorRequest struct {
+type decisionRequest struct {
 	ExpectedVersion uint64 `json:"expectedVersion"`
-	ActorId         string `json:"actorId"`
 	Reason          string `json:"reason"`
 }
 
@@ -134,13 +150,11 @@ type approveRequest struct {
 	Revision        uint64 `json:"revision"`
 	ContentHash     string `json:"contentHash"`
 	CoverAsset      string `json:"coverAsset"`
-	ActorId         string `json:"actorId"`
 }
 
 type publishRequest struct {
 	ExpectedVersion uint64    `json:"expectedVersion"`
 	PublishAt       time.Time `json:"publishAt"`
-	ActorId         string    `json:"actorId"`
 }
 
 type enrichmentRequest struct {
@@ -189,7 +203,7 @@ func (h *Handler) draft(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Draft(r.Context(), tctx, application.DraftCommand{
 		AssertedTenant: asserted, ArticleId: body.ArticleId, Headline: body.Headline,
-		Body: body.Body, Locale: body.Locale, ActorId: body.ActorId, Model: body.Model.attribution(),
+		Body: body.Body, Locale: body.Locale, Model: body.Model.attribution(),
 	})
 	h.respondArticle(w, r, http.StatusCreated, res, err)
 }
@@ -205,7 +219,7 @@ func (h *Handler) revise(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Revise(r.Context(), tctx, application.ReviseCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"), ExpectedVersion: body.ExpectedVersion,
-		Headline: body.Headline, Body: body.Body, Locale: body.Locale, ActorId: body.ActorId,
+		Headline: body.Headline, Body: body.Body, Locale: body.Locale,
 		Model: body.Model.attribution(),
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
@@ -216,13 +230,13 @@ func (h *Handler) submitForReview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.SubmitForReview(r.Context(), tctx, application.SubmitForReviewCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -232,13 +246,13 @@ func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.Reject(r.Context(), tctx, application.RejectCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId, Reason: body.Reason,
+		ExpectedVersion: body.ExpectedVersion, Reason: body.Reason,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -254,7 +268,7 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Approve(r.Context(), tctx, application.ApproveCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"), ExpectedVersion: body.ExpectedVersion,
-		Revision: body.Revision, ContentHash: body.ContentHash, CoverAsset: body.CoverAsset, ActorId: body.ActorId,
+		Revision: body.Revision, ContentHash: body.ContentHash, CoverAsset: body.CoverAsset,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -264,13 +278,13 @@ func (h *Handler) withdrawApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.WithdrawApproval(r.Context(), tctx, application.WithdrawApprovalCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -286,7 +300,7 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.Publish(r.Context(), tctx, application.PublishCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, PublishAt: body.PublishAt, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion, PublishAt: body.PublishAt,
 	})
 	// Publication is an irreversible external effect, so the response is a
 	// receipt of the committed intent rather than a claim about the outside
@@ -299,13 +313,13 @@ func (h *Handler) archive(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body actorRequest
+	var body decisionRequest
 	if !h.decode(w, r, &body) {
 		return
 	}
 	res, err := h.svc.Archive(r.Context(), tctx, application.ArchiveCommand{
 		AssertedTenant: asserted, ArticleId: r.PathValue("articleId"),
-		ExpectedVersion: body.ExpectedVersion, ActorId: body.ActorId,
+		ExpectedVersion: body.ExpectedVersion,
 	})
 	h.respondArticle(w, r, http.StatusOK, res, err)
 }
@@ -339,18 +353,53 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	h.write(w, r, http.StatusOK, toArticleViewResponse(view))
 }
 
+// articlesListing names the articles.list query in every cursor it issues, so
+// a cursor from another listing never opens here.
+const articlesListing = "content.articles.list"
+
+// list pages the articles in one editorial state.
+//
+// The cursor a caller sees is sealed (NFR-CAP-009, DKP-17): the repository's
+// own cursor, a sort key, never leaves this adapter as it is. An incoming
+// cursor is opened under the admitted scope and the requested state before
+// the use case is called, so a cursor issued to another tenant, for another
+// state, signed by a retired key, forged or truncated is refused as
+// invalid_request and never reaches the repository. The page size is not
+// bound: a caller may change it between pages.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	tctx, asserted, ok := h.contextFor(w, r)
 	if !ok {
 		return
 	}
-	page, err := h.svc.ListByState(r.Context(), tctx, asserted, r.URL.Query().Get("state"),
-		application.PageRequest{Limit: httpjson.PageLimit(r.URL.Query().Get("limit")), Cursor: r.URL.Query().Get("cursor")})
+	query := r.URL.Query()
+	state := query.Get("state")
+	binding := cursor.Binding{Listing: articlesListing, Filter: []string{state}}
+	inner := ""
+	if presented := query.Get("cursor"); presented != "" {
+		opened, err := h.cursors.Open(tctx.Scope(), binding, presented)
+		if err != nil {
+			status, p := statusFor(application.ErrInvalidCommand)
+			h.refuse(w, r, status, p.Code, p.Message, err)
+			return
+		}
+		inner = string(opened)
+	}
+	page, err := h.svc.ListByState(r.Context(), tctx, asserted, state,
+		application.PageRequest{Limit: httpjson.PageLimit(query.Get("limit")), Cursor: inner})
 	if err != nil {
 		h.respond(w, r, http.StatusOK, nil, err)
 		return
 	}
-	h.respond(w, r, http.StatusOK, toListResponse(page), nil)
+	next := ""
+	if page.NextCursor != "" {
+		next, err = h.cursors.Seal(tctx.Scope(), binding, []byte(page.NextCursor))
+		if err != nil {
+			status, p := statusFor(application.ErrMisconfigured)
+			h.refuse(w, r, status, p.Code, p.Message, err)
+			return
+		}
+	}
+	h.respond(w, r, http.StatusOK, toListResponse(page, next), nil)
 }
 
 type listResponse struct {
@@ -368,8 +417,10 @@ type summaryResponse struct {
 	ContentHash     string `json:"contentHash"`
 }
 
-func toListResponse(page application.SummaryPage) listResponse {
-	out := listResponse{Items: make([]summaryResponse, 0, len(page.Items)), NextCursor: page.NextCursor}
+// toListResponse maps a page. nextCursor is the sealed token, never the
+// repository's cursor.
+func toListResponse(page application.SummaryPage, nextCursor string) listResponse {
+	out := listResponse{Items: make([]summaryResponse, 0, len(page.Items)), NextCursor: nextCursor}
 	for _, item := range page.Items {
 		out.Items = append(out.Items, summaryResponse{
 			ArticleId: item.Id.String(), Headline: item.Headline.String(), Locale: item.Locale.String(),

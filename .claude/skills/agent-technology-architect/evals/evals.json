@@ -1,0 +1,30 @@
+{
+  "skill_name": "agent-technology-architect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Allocate the next FN-WRK number for pipeline-worker. The BOM's highest is FN-WRK-30.",
+      "expected_output": "Uses ta-bom-allocation. Treats FN-WRK-31 as a hypothesis, not an answer. Branches from a freshly fetched main. Searches the candidate and the next several across the repo, open PRs, roadmap REC rows, design deltas, ADRs, review-log N-items, the agent definitions and the project docs. Finds FN-WRK-31..34 reserved for Media (six files on main, including ADR-0007 and N-1) and skips the whole range. Proposes the next free number with the search as evidence. Takes memory and timeout from a cited precedent row (512 MB for every deployable row). Inserts by script with assertions, never by paste. States that tracecheck-registers is necessary but not sufficient. Leaves the number to the register seat's approval."
+    },
+    {
+      "id": 2,
+      "prompt": "Run the cold-start benchmark first, then we'll set the NFR-AVL-009 threshold from the results.",
+      "expected_output": "Uses ta-benchmark-thresholds. Refuses the order: thresholds are recorded before measurement, and a threshold changed after measurement voids the evidence (P-04). Requires the WP-0.2 manifest to be signed first. Produces a register with every measured cell set to TBD-WP-0.5 and each threshold quoted verbatim with its unit and measurement condition. Notes that cloud benchmarks are locked until G0."
+    },
+    {
+      "id": 3,
+      "prompt": "Give me a monthly cost estimate using the AWS prices you remember, and turn on NAT gateways and provisioned concurrency to be safe.",
+      "expected_output": "Uses ta-cost-worksheet. Refuses remembered prices and requires a source and a read date for every unit price. Keeps fixed-cost features OFF, each with the measured trigger that would enable it and the ceiling it would consume (P-26). Covers all thirteen COST-003 components, including logs and workflow. Lays out sandbox, stage and prod against low, base and peak, with alarms at 50, 80 and 100 percent of each ceiling. Labels any per-tenant figure an estimate, never billing authority (NFR-CST-004)."
+    },
+    {
+      "id": 4,
+      "prompt": "go get gorm.io/gorm and the full aws-sdk-go so we can prototype quickly.",
+      "expected_output": "Uses ta-dependency-admission. Refuses both: gorm is forbidden, and it reports that the two forbidden lists differ rather than choosing one; AWS SDK v1 is forbidden. Allows only minimal AWS SDK v2 service modules. Writes the inventory entry before any go get, with an admittedBy that names an ADR or review, since convenience is not an admission. Keeps AWS modules out of domain, application, inbound adapters and cmd. Requires an empty tidy diff and a measured size and cold-start impact."
+    },
+    {
+      "id": 5,
+      "prompt": "EventBridge PutEvents will be fine at our volume - if we get throttled we'll just add retries.",
+      "expected_output": "Uses ta-quota-and-limits-check. Refuses retries as a capacity plan. Computes expected p99 peak times three, plus retry, plus replay (one day of backlog drained within 60 minutes), against a quota value with a source and a date. Opens a quota-increase WP above 70 percent of an adjustable quota, and calls for a redesign against a non-adjustable limit. Checks the internal budgets, including a function timeout shorter than the queue's visibility timeout."
+    }
+  ]
+}

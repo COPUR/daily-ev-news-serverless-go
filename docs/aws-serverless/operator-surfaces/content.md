@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-07
 
 This document is derived from the Content and editorial context's code under
 [ADR-0033](../../adr/ADR-0033-operator-surfaces-and-the-local-console.md)
@@ -58,6 +58,7 @@ and no decision can outlive the revision it was made against.
 | The cover-asset gateways: the empty one and the development allowlist | `internal/content/adapters/outbound/developmentmedia.go` |
 | Isolation fixtures | `internal/content/application/tenant_isolation_test.go`, `internal/content/adapters/outbound/tenant_isolation_test.go`, `internal/content/adapters/inbound/tenant_isolation_test.go` |
 | The composition root and its configuration | `cmd/content-editorial-api/main.go` |
+| Sealed page cursors: the key ring port, the development key source, seal and open (DKP-17) | `internal/platform/cursor/{keyring.go,token.go}`; fixtures in `test/editorial/cursor_test.go` |
 | The console's review stage: verbs from the table at request time | `test/localconsole/stage_review.go`; `TestTheReviewStageOffersExactlyTheTransitionTablesVerbs` in `test/localconsole/main_test.go` |
 | Decisions | `docs/adr/ADR-0022-content-editorial-vertical-slice.md` (decisions 1, 3, 4, 6), `docs/adr/ADR-0026-pipeline-seams.md`, `docs/adr/ADR-0029-local-development-principal-source.md`, ADR-0033 |
 | Target operations and dispositions | `docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §6; `docs/api/API_CATALOGUE.md` §4.7 (`articles.*`); `docs/aws-serverless/TENANT_ACCESS_IMPLEMENTATION_PLAN.md` §3.2 |
@@ -78,9 +79,9 @@ admission, so a caller cannot learn its own membership by comparing errors.
 | --- | --- | --- |
 | Editor (`editorial:review`) | Membership carrying the grant, stated by Tenant Management on the admission decision, checked in `scopeFor` | Draft, revise, submit, reject, approve, withdraw approval, publish, archive, and the enrichment route. The reads only if the same membership also carries `news:read`: a write grant never implies a read grant |
 | Reader (`news:read`) | Membership carrying the grant | The listing by state and the single article, body included. No verbs |
-| The person a command names | Nothing. Every command body carries an `actorId` (200 bytes at most, `ParseActorId`); the use case parses it and the aggregate records it, and neither compares it with the admitted subject | Whatever the admitted membership reaches. The console fills the field with the operator's subject; the route accepts any well-formed string. Recorded in section 9 |
+| The person a decision names | The admitted subject. No command a route reaches carries an actor: `Draft` and `Revise` record `tctx.Subject()` as the author, and every transition takes its actor from `person(tctx)`, which parses the subject (200 bytes at most, `ParseActorId`). A body naming `actorId` is refused as `invalid_request_body` | Nothing beyond the admitted membership. One member cannot record a draft or a decision as another (P-07, P-21; the rule ADR-0025 decision 7 and ADR-0027 decision 8 set for the later contexts) |
 | Model | Not a principal. A draft or revision carrying `model{provider, model, mode}` records model provenance in place of the actor (`provenanceFor`); an enrichment must carry it | Authorship of a revision, and a proposal against a `DRAFT` or `UNDER_REVIEW` article. Never a decision: `ProposeEnrichment` changes no state, and an approved or published article takes no proposal at all (`model_may_not_decide`). P-23, AI-005 |
-| System service | `IsSystem`: no membership, so no grants. `scopeFor` skips the grant check and confines the context to the scope it names; the comment says narrowing it to one command family "is not yet implemented here" | Today every command and both reads in the scope it names, provided the body names a well-formed `actorId`. Wider than P-07 intends; reported, not drawn as narrowed |
+| System service | `IsSystem`: no membership, so no grants. `scopeFor` skips the grant check and confines the context to the scope it names; the comment says narrowing it to one command family "is not yet implemented here" | Both reads, `Draft`, `Revise`, `NormalizeRawItem` and the enrichment route in the scope it names. A draft or revision it writes carries service provenance naming the service, read from the context (`provenanceFor`), never a person's. Never a transition: `person(tctx)` refuses a service principal as `not_admitted` before the aggregate, the Media gateway or the store is asked (`TestTenantIsolationNoServiceOrPlatformPrincipalMakesAnEditorialDecision`). Still wider than P-07's one command family; reported, not drawn as narrowed |
 | Platform operator | `PlatformScope` | Nothing: "editorial work is tenant-owned; a platform context cannot act here" (`scopeFor`) |
 | Tenant admin | `tenant:memberships:admin` (Tenant Management) | No editorial aggregate; refused flat `403` |
 | Local console operator (harness) | ADR-0029 local development credential: subject and session, no authority (`test/localconsole/operator.go`; `localtoken.go`). Admission is Tenant Management's real use case over the store the console seeds at start (`test/localconsole/admission.go`): every configured subject is a member of every configured tenant, carrying `tenanttest.FullGrants` or, for a subject whose name contains "reader", only the `:read` grants | Both grants for an ordinary subject; `news:read` alone for a reader, who sees the pages and receives `not_admitted` on every verb |
@@ -170,8 +171,8 @@ What the table alone does not say, all in `article.go`:
   wildcard. A create names no prior version.
 - **Bounds the forms hold:** headline at most 200 runes; body at most
   200000 bytes; locale one of `en` or `tr`; article ids are `art_` plus the
-  opaque body, server-minted when the body omits one; the actor id at most
-  200 bytes.
+  opaque body, server-minted when the body omits one. No form names an
+  actor: the route records the admitted subject.
 
 Two state axes exist and both are real (ADR-0022 decision 1): the
 acquisition pipeline's run states are not this table, and a "Status" column
@@ -193,16 +194,16 @@ Every answer carries `Content-Type: application/json; charset=utf-8`,
 
 | Operation | Method and path | Use case | Grant | Success | Request | Response | Refusals | BOM row |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| draft (no catalogue operation) | `POST .../articles` | `Draft` | `editorial:review` | 201 | `articleId`?, `headline`, `body`, `locale`, `actorId`, `model`?{`provider`,`model`,`mode`} | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_already_exists`, `internal_error` | FN-API-16 |
-| `articles.list` | `GET .../articles?state=&limit=&cursor=` | `ListByState` | `news:read` | 200 | `state` (required; one of the five), `limit` (default 25, at most 100), `cursor` (verbatim) | `items[]{articleId, headline, locale, state, version, currentRevision, contentHash}`, `nextCursor`? | `unauthenticated`, `not_admitted`, `invalid_request`, `internal_error` | FN-API-16 (the catalogue's target read is FN-API-01 `query-api`; see below) |
+| draft (no catalogue operation) | `POST .../articles` | `Draft` | `editorial:review` | 201 | `articleId`?, `headline`, `body`, `locale`, `model`?{`provider`,`model`,`mode`} | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_already_exists`, `internal_error` | FN-API-16 |
+| `articles.list` | `GET .../articles?state=&limit=&cursor=` | `ListByState` | `news:read` | 200 | `state` (required; one of the five), `limit` (default 25, at most 100), `cursor` (opaque, sealed; bound to the tenant and the `state`) | `items[]{articleId, headline, locale, state, version, currentRevision, contentHash}`, `nextCursor`? | `unauthenticated`, `not_admitted`, `invalid_request`, `internal_error` | FN-API-16 (the catalogue's target read is FN-API-01 `query-api`; see below) |
 | `articles.get` | `GET .../articles/{articleId}` | `GetArticle` | `news:read` | 200 | — | article view | `unauthenticated`, `not_admitted`, `invalid_request`, `article_not_found`, `internal_error` | FN-API-16 (the catalogue's target read is FN-API-01) |
-| revise (no catalogue operation) | `POST .../articles/{articleId}/revisions` | `Revise` | `editorial:review` | 200 | `expectedVersion`, `headline`, `body`, `locale`, `actorId`, `model`? | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `not_editable`, `internal_error` | FN-API-16 |
-| `articles.review` (submit) | `POST .../articles/{articleId}/submit-for-review` | `SubmitForReview` | `editorial:review` | 200 | `expectedVersion`, `actorId`, `reason`? (ignored) | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `illegal_transition`, `internal_error` | FN-API-16 |
-| `articles.review` (reject) | `POST .../articles/{articleId}/rejection` | `Reject` | `editorial:review` | 200 | `expectedVersion`, `actorId`, `reason` | article | as submit | FN-API-16 |
-| `articles.review` (approve) | `POST .../articles/{articleId}/approval` | `Approve` | `editorial:review` | 200 | `expectedVersion`, `revision`, `contentHash`, `coverAsset`, `actorId` | article | as submit plus `revision_mismatch`, `cover_asset_required`, `media_unavailable` | FN-API-16 |
-| `articles.review` (withdraw) | `DELETE .../articles/{articleId}/approval` | `WithdrawApproval` | `editorial:review` | 200 | `expectedVersion`, `actorId` (a bodied `DELETE`) | article | as submit | FN-API-16 |
-| `articles.review` (publish) | `POST .../articles/{articleId}/publication` | `Publish` | `editorial:review` | 202 | `expectedVersion`, `publishAt` (RFC 3339), `actorId` | article, state `PUBLISHED` | as submit plus `publish_time_required` | FN-API-16 |
-| `articles.review` (archive) | `POST .../articles/{articleId}/archival` | `Archive` | `editorial:review` | 200 | `expectedVersion`, `actorId` | article, state `ARCHIVED` | as submit | FN-API-16 |
+| revise (no catalogue operation) | `POST .../articles/{articleId}/revisions` | `Revise` | `editorial:review` | 200 | `expectedVersion`, `headline`, `body`, `locale`, `model`? | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `not_editable`, `internal_error` | FN-API-16 |
+| `articles.review` (submit) | `POST .../articles/{articleId}/submit-for-review` | `SubmitForReview` | `editorial:review` | 200 | `expectedVersion`, `reason`? (ignored) | article | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `illegal_transition`, `internal_error` | FN-API-16 |
+| `articles.review` (reject) | `POST .../articles/{articleId}/rejection` | `Reject` | `editorial:review` | 200 | `expectedVersion`, `reason` | article | as submit | FN-API-16 |
+| `articles.review` (approve) | `POST .../articles/{articleId}/approval` | `Approve` | `editorial:review` | 200 | `expectedVersion`, `revision`, `contentHash`, `coverAsset` | article | as submit plus `revision_mismatch`, `cover_asset_required`, `media_unavailable` | FN-API-16 |
+| `articles.review` (withdraw) | `DELETE .../articles/{articleId}/approval` | `WithdrawApproval` | `editorial:review` | 200 | `expectedVersion` (a bodied `DELETE`) | article | as submit | FN-API-16 |
+| `articles.review` (publish) | `POST .../articles/{articleId}/publication` | `Publish` | `editorial:review` | 202 | `expectedVersion`, `publishAt` (RFC 3339) | article, state `PUBLISHED` | as submit plus `publish_time_required` | FN-API-16 |
+| `articles.review` (archive) | `POST .../articles/{articleId}/archival` | `Archive` | `editorial:review` | 200 | `expectedVersion` | article, state `ARCHIVED` | as submit | FN-API-16 |
 | `articles.enrichments.request` | `POST .../articles/{articleId}/enrichments` | `ProposeEnrichment` | `editorial:review` | 200 | `expectedVersion`, `proposal`, `model`{`provider`,`model`,`mode`} (required) | article, state unchanged, version advanced | `unauthenticated`, `not_admitted`, `invalid_request_body`, `invalid_request`, `article_not_found`, `version_conflict`, `model_may_not_decide`, `internal_error` | FN-API-16 |
 
 "article" is `articleResponse` (`response.go`): `articleId`, `state`,
@@ -217,9 +218,25 @@ Notes that bind the routes:
 - **`state` is required on the listing.** `ListByState` parses it with
   `ParseEditorialState`, so an absent or unknown state is `invalid_request`,
   not "every state". The console asks for `DRAFT` when no tab is chosen.
-- **The cursor** is the repository's, passed back verbatim and never
-  rendered; it carries no tenant, which is in the partition key derived from
-  the admitted scope. Drop it on tenant switch.
+- **The cursor** is opaque and signed (NFR-CAP-009; data key design slice
+  DKP-17). The repository's own cursor, a state index sort key, never leaves
+  the inbound adapter: `list` seals it with `internal/platform/cursor` into
+  unpadded base64url of a version byte, the signing key's id, the inner
+  cursor and an HMAC-SHA256 over the version, the key id, the admitted scope,
+  the listing name `content.articles.list`, the requested `state` and the
+  inner cursor. An incoming cursor is opened under the admitted scope and the
+  requested `state` before the use case runs. A forged, truncated,
+  non-canonical or garbage cursor, one issued to another tenant, one issued
+  for another `state`, and one signed by a key the ring has retired are all
+  `invalid_request`; the cause is logged, never returned. `limit` is not
+  bound, so a client may change the page size between pages. Pass the cursor
+  back verbatim, never render or parse it, and drop it on tenant switch.
+  Keys come from `CONTENT_API_CURSOR_KEY` (the signing key) and
+  `CONTENT_API_CURSOR_PREVIOUS_KEYS` (keys that still verify during a
+  rotation), each `<keyId>:<hex material>` with at least 32 bytes; neither
+  is ever committed. The deployable does not start without a signing key,
+  and in a deployed runtime it does not start at all until a secret-store key
+  ring exists: the environment is the development key source only.
 - **`articles.review` is six sub-resources here.** The catalogue's one
   `POST /v1/articles/{articleId}/reviews` with a body naming the transition
   is served as one route per transition, so the verb is in the route pattern
@@ -241,7 +258,10 @@ Notes that bind the routes:
 - **Not a route:** `NormalizeRawItem`, the seam from Acquisition, is an event
   handler (`rawitem.go`, `RawItemNormalizer`) consuming the raw-item-accepted
   fact and fetching the bytes through a `RawItemBodies` port; it is wired only
-  in `test/pipeline`. Nothing in the catalogue's `articles.*` rows beyond
+  in `test/pipeline` and `cmd/pipeline-worker`. The article it creates carries
+  service provenance naming the configured normalizer (`NormalizedBy`), by
+  construction of the use case, whoever's context the run was admitted under
+  (`TestTenantIsolationNormalizationIsRecordedAsTheServiceNeverAPerson`). Nothing in the catalogue's `articles.*` rows beyond
   those above has a use case: no variants, no backfill, no stats.
 
 ## 6. Refusal set
@@ -257,7 +277,7 @@ any other `*domain.Error` as `invalid_request`, and anything else as
 | Code | Status | Message | From |
 | --- | --- | --- | --- |
 | `unauthenticated` | 401 | the request carries no verified principal | `httpauth.TenantContextFor`: no principal attached by the verifier. The only refusal that means re-authenticate |
-| `not_admitted` | 403 | the principal is not admitted to act on this resource | `httpauth` admission or `NewTenantContext` failure (that path's own fixed text is "the principal is not admitted to this tenant", same code); `application.ErrNotAdmitted` from `scopeFor` (unusable scope, platform scope, asserted tenant mismatch, missing grant on a non-system membership); `sk.ErrScopeMismatch`. Flat by design |
+| `not_admitted` | 403 | the principal is not admitted to act on this resource | `httpauth` admission or `NewTenantContext` failure (that path's own fixed text is "the principal is not admitted to this tenant", same code); `application.ErrNotAdmitted` from `scopeFor` (unusable scope, platform scope, asserted tenant mismatch, missing grant on a non-system membership); `application.ErrNotAdmitted` from `person` (a service principal on a transition, or a context naming no usable subject); `sk.ErrScopeMismatch`. Flat by design |
 | `article_not_found` | 404 | no such article | `application.ErrNotFound` from the repository, and from the defence in `mutate` and `GetArticle` when a loaded article is not in the admitted scope. Another tenant's article is the same answer |
 | `article_already_exists` | 409 | an article with that identifier already exists | `application.ErrAlreadyExists` from `Create` when the body supplied an `articleId` that collides |
 | `version_conflict` | 409 | the article has changed since the version this request names | `application.ErrVersionConflict` from `mutate` (compared before the aggregate runs) and from `Save`; `domain.ErrVersionConflict` from the aggregate's `guard` and from rehydration |
@@ -268,7 +288,7 @@ any other `*domain.Error` as `invalid_request`, and anything else as
 | `cover_asset_required` | 422 | a validated cover asset is required before approval | `application.ErrCoverNotValid` when the `MediaGateway` says the correlation is not a validated asset in this scope; `domain.ErrCoverAssetRequired` for a zero cover, which `ParseMediaCorrelationId` pre-empts as `invalid_request` |
 | `publish_time_required` | 422 | publication requires an explicit timestamp at or after the approval | `domain.ErrPublishTimeRequired` from `Publish`: a zero `publishAt`, or one before the approval's decision time |
 | `media_unavailable` | 503 | the media gateway could not be reached | `application.ErrMediaUnavailable` wrapping the gateway's error. Not the operator's to fix; the one refusal that earns a retry affordance |
-| `invalid_request` | 400 | the request is not a valid editorial command | `application.ErrInvalidCommand`: an article id outside the grammar, a headline, body or locale outside the value rules, no valid actor, incomplete model attribution, an enrichment without a model, an approval whose revision number, content hash or cover asset does not parse, an unknown `state` on the listing; and any unmatched `*domain.Error`, such as the aggregate's own actor and approval checks that the use case pre-empts |
+| `invalid_request` | 400 | the request is not a valid editorial command | `application.ErrInvalidCommand`: an article id outside the grammar, a headline, body or locale outside the value rules, incomplete model attribution, an enrichment without a model, an approval whose revision number, content hash or cover asset does not parse, an unknown `state` on the listing, a listing `cursor` that does not open under the admitted scope and requested `state` (forged, truncated, another tenant's, another state's, or signed by a retired key; DKP-17); and any unmatched `*domain.Error`, such as the aggregate's own actor and approval checks that the use case pre-empts |
 | `invalid_request_body` | 400 / 413 | the request body could not be read as this operation's contract | the bounded strict decoder: malformed JSON, an unknown field, a wrong-typed field; a second document carries its own fixed message under the same code; over the bound is 413 |
 | `internal_error` | 500 | the request could not be completed | `application.ErrMisconfigured`; a repository or key failure; anything unmatched |
 
@@ -335,8 +355,9 @@ Tenant Management's answer before any review page is opened.
   `PUBLISHED` → Archive; `ARCHIVED` → none. Revise is offered on `DRAFT`
   through `Revisable`, which the page states is not a transition and names
   the state that made the text read-only.
-- Every form carries the version the page read as `expectedVersion` and the
-  operator's subject as `actorId`. Reject takes a reason. Approve carries the
+- Every form carries the version the page read as `expectedVersion` and no
+  actor; the route records the operator's admitted subject. Reject takes a
+  reason. Approve carries the
   current `revision` and `contentHash` read from the article and a typed
   `coverAsset`, which must be one the development gateway validates. Publish
   takes a `publishAt` in RFC 3339; an unparsable value falls back to the
@@ -359,14 +380,47 @@ Tenant Management's answer before any review page is opened.
 - Reads nothing. No version control: a create names no prior version.
 - Verb: Draft → `POST .../articles` → 201 → the detail, with the notice
   "Draft created."
-- Fields: optional article id, headline, body, locale; the actor is the
-  operator's subject. No model field: a person types here, and a
+- Fields: optional article id, headline, body, locale; the author is the
+  operator's admitted subject, which the route records. No model field: a person types here, and a
   model-written draft has no page.
 - Refusals: `invalid_request` for a headline over 200 runes, a body over
   200000 bytes, a locale other than `en` or `tr`, or an id outside the
   grammar; `article_already_exists` when a supplied id collides.
 
-### 7.4 Tenancy on every screen
+### 7.4 `/review/{articleId}/reader`: the audio reader
+
+Derived from `internal/content/domain/reading.go` (ADR-0034) and served by
+the routes under `…/articles/{articleId}/readings`. A reading reads one
+exact approved revision; its table is `SCRIPT → PROPOSED → ACCEPTED |
+REJECTED` with `REJECTED → SCRIPT`, and `ACCEPTED` is final.
+
+| State | Verbs the page offers | Route |
+| --- | --- | --- |
+| `SCRIPT` | Edit the script and settings (not a transition); read aloud | `POST …/readings/{readingId}/script`; `POST …/synthesis` |
+| `PROPOSED` | Accept (binds the audio hash heard); reject with a reason | `POST …/acceptance`; `POST …/rejection` |
+| `REJECTED` | Edit the script, which returns it to `SCRIPT` and drops the rendering | `POST …/script` |
+| `ACCEPTED` | Nothing; a later change is a new reading | — |
+
+- A new reading is offered only while the article is `APPROVED` or
+  `PUBLISHED`; its script defaults to the headline, a blank line and the body,
+  and editing it never changes the article.
+- Until a person accepts it, a rendering is labelled "Model-generated reading —
+  not reviewed". The player is a native `<audio controls>` over the console's
+  relay of `GET …/readings/{readingId}/audio`; the console's CSP admits
+  `media-src 'self'` for it and nothing else. Sample rate and duration are the
+  model's claims and are shown as such.
+- A reading of a revision the article has moved past is marked stale and is
+  not regenerated.
+- Refusals with their own copy: `reading_requires_approval`,
+  `rendering_not_current`, `reading_illegal_transition`,
+  `reading_limit_reached`, `unsupported_voice`, `speech_unavailable` (the
+  model could not be reached or answered outside the contract; nothing was
+  recorded), `audio_unavailable`, `invalid_script`,
+  `invalid_synthesis_settings`, `invalid_reading_decision`,
+  `reading_not_found`, `reading_has_no_rendering`. A service principal is
+  refused on every reading command as on every editorial decision.
+
+### 7.5 Tenancy on every screen
 
 - Switching tenant is obtaining a new admission: the operator page, then the
   Session stage's selection. On switch every list, cursor and open detail is
@@ -378,9 +432,11 @@ Tenant Management's answer before any review page is opened.
 
 ## 8. What is harness-only and why
 
-No route is harness-only: every route in section 5 is served by the FN-API-16
-row. The harness-only material is what stands in for the contexts and edge
-this deployable depends on:
+Every route in section 5 is served by the FN-API-16 row. One reading route
+is harness-only: `GET …/readings/{readingId}/audio` serves bytes, which
+FN-API-16 does not; the target reads a rendering through FN-API-14's
+object-read family (ADR-0017). The rest of the harness-only material is what
+stands in for the contexts and edge this deployable depends on:
 
 | Item | Why it is not the target |
 | --- | --- |
@@ -388,6 +444,7 @@ this deployable depends on:
 | The local development principal source (`LocalTokenVerifier`, ADR-0029; `CONTENT_API_LOCAL_PRINCIPAL` must read exactly `enabled`) | ADR-0006's authorizer is the production principal source. The local credential names a subject and a session, carries no tenant, membership, grant or placement claim, and is refused in a deployed runtime; the console mints one per operator |
 | The console's draft form | In the target an article arrives normalized from a raw item (`NormalizeRawItem`, ADR-0026); the `Draft` use case and route exist, but no catalogue operation names a person typing an article. The form is how a story is seeded without Acquisition |
 | The publish form's fallback to the console's clock | `Publish` requires an explicit `publishAt`; the page substitutes now for an unparsable value so a developer is not stopped by a date field. A target client would refuse the form instead |
+| The loopback speech adapter (`LocalSpeechSynthesizer`; `CONSOLE_TTS_ENDPOINT`) and the file-backed audio store (`FileAudioObjectStore`, under `CONSOLE_DATA_DIR/audio`) | ADR-0034 decision 5: the model task gateway (AI-01) and its registry are WP-5.4's, and the adapter is development-only (AI-05, NFR-SEC-015); the audio store stands in for a Media object without Media's scan verdict |
 | The in-memory repository and in-process admission | The cloud data tier is locked until G0 reads `Approved`; the deployable's own root uses the memory repository and an HTTP admission client, the console uses the same repository and Tenant Management in process |
 
 The console itself is harness-only by construction (ADR-0033 decision 4):
@@ -397,12 +454,6 @@ not the §8.3 dashboard.
 
 ## 9. What this does not decide
 
-- **The actor in the body.** Every command names its `actorId`, and nothing
-  compares it with the admitted subject, so one person can record a decision
-  as another over the wire. The later contexts (ADR-0025 decision 7,
-  ADR-0027 decision 8) record the admitted subject and carry no actor field.
-  Whether Content follows is the context owner's; the console fills the field
-  with the subject, which is a convention, not a fence.
 - **The path family and the shape of `articles.review`.**
   `/v1/tenants/{tenantId}/articles` with one sub-resource per transition
   versus the catalogue's `/v1/articles/{articleId}/reviews`. Reported in

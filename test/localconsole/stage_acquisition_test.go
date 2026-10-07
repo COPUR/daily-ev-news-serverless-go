@@ -22,7 +22,7 @@ func acquireHarness(t *testing.T) *stageHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage, err := newAcquireStage(source, clock, log)
+		stage, err := newAcquireStage(source, clock, log, tenanttest.CellPrimary)
 		if err != nil {
 			t.Fatal(err)
 		}

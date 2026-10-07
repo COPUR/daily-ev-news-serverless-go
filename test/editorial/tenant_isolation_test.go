@@ -3,6 +3,7 @@ package editorial_test
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -44,7 +45,7 @@ func TestTenantIsolationTenantHeadersAreIgnored(t *testing.T) {
 
 	resp, raw := r.do(http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{
 		"articleId": "", "headline": "Charging corridor opens",
-		"body": "The corridor spans four provinces.", "locale": "en", "actorId": "editor-17",
+		"body": "The corridor spans four provinces.", "locale": "en",
 	},
 		[2]string{"X-Tenant-Id", tenanttest.TenantBRaw},
 		[2]string{"X-Tenant", tenanttest.TenantBRaw},
@@ -54,17 +55,19 @@ func TestTenantIsolationTenantHeadersAreIgnored(t *testing.T) {
 		t.Fatalf("status %d: %s", resp.StatusCode, raw)
 	}
 
-	// The row landed in tenant A's partition, and nothing landed in B's.
-	aPending, err := r.repo.PendingOutbox(r.pair.A.Scope)
-	if err != nil {
-		t.Fatalf("PendingOutbox A: %v", err)
+	// The rows landed in tenant A's article partition, and nothing landed in
+	// B's: META, the first revision and the drafting's outbox row.
+	var aRows, bRows int
+	for _, row := range r.repo.Rows() {
+		switch {
+		case strings.HasPrefix(row, "TENANT#"+tenanttest.TenantARaw+"#ARTICLE#"):
+			aRows++
+		case strings.Contains(row, tenanttest.TenantBRaw):
+			bRows++
+		}
 	}
-	bPending, err := r.repo.PendingOutbox(r.pair.B.Scope)
-	if err != nil {
-		t.Fatalf("PendingOutbox B: %v", err)
-	}
-	if len(aPending) != 1 || len(bPending) != 0 {
-		t.Fatalf("headers moved the write: A has %d facts, B has %d", len(aPending), len(bPending))
+	if aRows != 3 || bRows != 0 {
+		t.Fatalf("headers moved the write: A has %d rows, B has %d", aRows, bRows)
 	}
 }
 
@@ -80,7 +83,6 @@ func TestTenantIsolationTwoTenantsHoldTheSameArticleIdOverHttp(t *testing.T) {
 			"headline":  "Headline for " + who.Name,
 			"body":      "Body for " + who.Name,
 			"locale":    "en",
-			"actorId":   "editor-" + who.Name,
 		})
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("%s draft: %d %s", who.Name, resp.StatusCode, raw)
@@ -162,7 +164,7 @@ func TestTenantIsolationADeniedAdmissionNeverReachesTheUseCase(t *testing.T) {
 	r.admission.err = errors.New("not a member")
 
 	resp, raw := r.do(http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{
-		"headline": "h", "body": "b", "locale": "en", "actorId": "e"})
+		"headline": "h", "body": "b", "locale": "en"})
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status %d, want 403 (%s)", resp.StatusCode, raw)
 	}

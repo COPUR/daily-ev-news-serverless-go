@@ -8,7 +8,10 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
@@ -22,19 +25,51 @@ import (
 type reviewStage struct {
 	handler *inbound.Handler
 	log     *slog.Logger
+	// articles and svc are the repository and the use case behind the
+	// handler, kept so the relay stage can read the outbox the commits here
+	// wrote and deliver into the same editorial service. No page reads them:
+	// a page acts only through the routes.
+	articles *outbound.MemoryArticleRepository
+	svc      *application.Service
+	// voices is the synthesizer's closed voice list for the reader's forms,
+	// and speechReady says whether a synthesizer is connected at all.
+	voices      []string
+	speechReady bool
 }
 
-func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string) (*reviewStage, error) {
-	handler, _, err := newContentHandler(admission, clock, log, coverAssets)
+// reviewOption configures the Review stage beyond its required wiring.
+type reviewOption func(*reviewConfig)
+
+type reviewConfig struct {
+	speech application.SpeechSynthesizer
+	voices []string
+}
+
+// withSpeech connects a speech synthesizer to the article readings (ADR-0034)
+// and names the voices it answers for.
+func withSpeech(speech application.SpeechSynthesizer, voices []string) reviewOption {
+	return func(c *reviewConfig) { c.speech, c.voices = speech, voices }
+}
+
+func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing, opts ...reviewOption) (*reviewStage, error) {
+	var cfg reviewConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	handler, svc, articles, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors, cfg.speech)
 	if err != nil {
 		return nil, err
 	}
-	return &reviewStage{handler: handler, log: log}, nil
+	voices := cfg.voices
+	if len(voices) == 0 {
+		voices = []string{application.DefaultVoice}
+	}
+	return &reviewStage{handler: handler, log: log, articles: articles, svc: svc, voices: voices, speechReady: cfg.speech != nil}, nil
 }
 
 func (s *reviewStage) Slug() string      { return "review" }
 func (s *reviewStage) Name() string      { return "Review" }
-func (s *reviewStage) Templates() string { return "" }
+func (s *reviewStage) Templates() string { return readerTemplates }
 func (s *reviewStage) Summary() string {
 	return "Content and editorial: a draft is reviewed, approved, published and archived by a person. DRAFT → UNDER_REVIEW → APPROVED → PUBLISHED → ARCHIVED, with rejection and withdrawal returning to DRAFT."
 }
@@ -52,6 +87,7 @@ func (s *reviewStage) Pages(mux *http.ServeMux, c *Console) {
 	mux.HandleFunc("POST /review/draft", func(w http.ResponseWriter, r *http.Request) { s.draft(w, r, c) })
 	mux.HandleFunc("GET /review/{articleId}", func(w http.ResponseWriter, r *http.Request) { s.detail(w, r, c) })
 	mux.HandleFunc("POST /review/{articleId}/{action}", func(w http.ResponseWriter, r *http.Request) { s.act(w, r, c) })
+	s.readerPages(mux, c)
 }
 
 // --- the wire contract, as this client reads it -------------------------------
@@ -230,7 +266,7 @@ func (s *reviewStage) draft(w http.ResponseWriter, r *http.Request, c *Console) 
 	}
 	body := map[string]any{
 		"articleId": values.Get("articleId"), "headline": values.Get("headline"), "body": values.Get("body"),
-		"locale": values.Get("locale"), "actorId": c.operators.view(r, c.clock()).Subject,
+		"locale": values.Get("locale"),
 	}
 	rep := c.call(r, http.MethodPost, base, body)
 	if !rep.OK() {
@@ -263,8 +299,9 @@ func (s *reviewStage) act(w http.ResponseWriter, r *http.Request, c *Console) {
 		return
 	}
 	expected, _ := strconv.ParseUint(values.Get("expectedVersion"), 10, 64)
-	actor := c.operators.view(r, c.clock()).Subject
-	body := map[string]any{"expectedVersion": expected, "actorId": actor}
+	// No actorId: the route records the admitted subject and refuses a body
+	// that names one.
+	body := map[string]any{"expectedVersion": expected}
 	switch action {
 	case "reject":
 		body["reason"] = values.Get("reason")

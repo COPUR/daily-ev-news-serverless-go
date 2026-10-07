@@ -76,7 +76,7 @@ func service(t *testing.T, store *outbound.Store, source application.CandidateSo
 // leaves a fact in the outbox that maps to EVT-DED-001.
 func TestAPassDecidesStoresAndAnnouncesItself(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	source := candidates{items: map[string][]domain.Candidate{
 		p.A.Scope.String(): {
 			candidate(t, 1, "https://news.example/corridor", "Corridor opens", "The corridor opens in March.", at),
@@ -111,32 +111,28 @@ func TestAPassDecidesStoresAndAnnouncesItself(t *testing.T) {
 		t.Fatalf("GetRun: %+v %v", back, err)
 	}
 
-	pending, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pending := outboxRows(t, store, p.A.Scope)
 	var completions int
 	for _, record := range pending {
 		if record.TenantId != p.A.Tenant.String() {
 			t.Errorf("a fact in tenant A's outbox names %s", record.TenantId)
 		}
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("ToIntegrationEvent: %v", err)
-		}
-		if !ok {
+		if record.Message == "" {
 			continue
 		}
 		completions++
-		if publication.Envelope.EventType != events.DedupRunCompleted ||
-			publication.Envelope.Scope.TenantId != p.A.Tenant.String() ||
-			publication.Envelope.IdempotencyKey != result.RunId {
-			t.Errorf("the published fact is %+v", publication.Envelope)
+		envelope, err := events.Decode([]byte(record.Message))
+		if err != nil {
+			t.Fatalf("the stored message does not decode: %v", err)
 		}
-		payload, ok := publication.Payload.(events.DedupRunCompletedV1)
-		if !ok || payload.ClusterCount != 1 || payload.ThresholdBits != domain.DefaultThresholdBits {
-			t.Errorf("the published payload is %+v", publication.Payload)
+		if envelope.EventType != events.DedupRunCompleted ||
+			envelope.Scope.TenantId != p.A.Tenant.String() ||
+			envelope.IdempotencyKey != result.RunId {
+			t.Errorf("the published fact is %+v", envelope)
+		}
+		payload, err := events.DecodePayload[events.DedupRunCompletedV1](envelope)
+		if err != nil || payload.ClusterCount != 1 || payload.ThresholdBits != domain.DefaultThresholdBits {
+			t.Errorf("the published payload is %+v, %v", payload, err)
 		}
 	}
 	// Exactly one fact crosses the boundary. The accepted, started and
@@ -157,7 +153,7 @@ func TestTenantIsolationOnePassNeverSeesAnotherTenantsArticles(t *testing.T) {
 		candidate(t, 1, "https://news.example/corridor", "Corridor opens", "The corridor opens in March.", at),
 		candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Other words.", at.Add(time.Hour)),
 	}
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{items: map[string][]domain.Candidate{
 		p.A.Scope.String(): pair,
 		p.B.Scope.String(): pair,
@@ -210,7 +206,7 @@ func mustRunId(t *testing.T, _ string) domain.RunId {
 // disappearing, and decides nothing.
 func TestAPassThatCannotReadItsCandidatesClosesAsFailed(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{err: errors.New("the projection is unavailable")})
 
 	result, err := svc.RunDedup(context.Background(), p.A.Context, application.RunDedupCommand{})
@@ -230,7 +226,7 @@ func TestAPassThatCannotReadItsCandidatesClosesAsFailed(t *testing.T) {
 // capabilities, and holding one does not imply another.
 func TestEachUseCaseRequiresItsOwnGrant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{})
 
 	readOnly := p.A.WithGrants(t, application.GrantRead)

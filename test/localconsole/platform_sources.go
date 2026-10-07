@@ -82,7 +82,7 @@ func (c platformSourceCatalogue) enabled(key string) bool {
 // platform scope, enabling the ones the record enables. The robots decision
 // is dated at seed time so an enablement's freshness check can pass in the
 // harness; the record says the decision is a fixture and not a read.
-func seedPlatformSources(store *outbound.Store, record platformSourceCatalogue, clock sk.Clock) error {
+func seedPlatformSources(store *outbound.ReferenceStore, record platformSourceCatalogue, clock sk.Clock) error {
 	now := clock.Now()
 	agent, err := domain.ParseUserAgent(record.UserAgent)
 	if err != nil {

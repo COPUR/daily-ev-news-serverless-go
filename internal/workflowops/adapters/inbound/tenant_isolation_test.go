@@ -423,8 +423,10 @@ func TestTenantIsolationADeniedAdmissionNeverReachesTheUseCase(t *testing.T) {
 	}
 }
 
-// A cursor is opaque to the transport and scoped by the port: one tenant's
-// cursor presented by another opens nothing of the first tenant's.
+// A cursor is sealed under the scope it was issued to (DKP-17): one tenant's
+// cursor presented by another is refused as invalid_request before the port
+// is asked anything, in both directions, while each tenant's own cursor
+// still opens for it.
 func TestTenantIsolationACursorIsNotAKeyIntoAnotherTenant(t *testing.T) {
 	r := newRig(t)
 	a, b := tenanttest.TenantARaw, tenanttest.TenantBRaw
@@ -437,13 +439,26 @@ func TestTenantIsolationACursorIsNotAKeyIntoAnotherTenant(t *testing.T) {
 
 	r.principals.set(r.pair.B.Principal, nil)
 	r.startRun(b, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
-	page := r.page(runsPath(b) + "?limit=10&cursor=" + url.QueryEscape(*first.NextCursor))
-	for _, item := range page.Items {
-		if item.RunId != namedRun {
-			t.Errorf("tenant A's cursor showed tenant B a run of A's: %+v", item)
-		}
+	r.startRun(b, startBody("k-b-two"))
+	before := r.store.lastPage()
+	resp, raw := r.do(http.MethodGet, runsPath(b)+"?limit=10&cursor="+url.QueryEscape(*first.NextCursor), nil)
+	if resp.StatusCode != http.StatusBadRequest || problemCode(t, raw) != "invalid_request" {
+		t.Fatalf("tenant A's cursor under tenant B: %d %s, want 400 invalid_request", resp.StatusCode, raw)
 	}
-	if got := r.store.lastPage(); got.Cursor != *first.NextCursor {
-		t.Errorf("the cursor reached the port as %q", got.Cursor)
+	if after := r.store.lastPage(); after != before {
+		t.Errorf("a refused cursor reached the port: %+v", after)
+	}
+
+	pageB := r.page(runsPath(b) + "?limit=1")
+	if pageB.NextCursor == nil || *pageB.NextCursor == *first.NextCursor {
+		t.Fatalf("tenant B's cursor: %+v", pageB)
+	}
+	r.principals.set(r.pair.A.Principal, nil)
+	resp, raw = r.do(http.MethodGet, runsPath(a)+"?limit=10&cursor="+url.QueryEscape(*pageB.NextCursor), nil)
+	if resp.StatusCode != http.StatusBadRequest || problemCode(t, raw) != "invalid_request" {
+		t.Fatalf("tenant B's cursor under tenant A: %d %s, want 400 invalid_request", resp.StatusCode, raw)
+	}
+	if own := r.page(runsPath(a) + "?limit=10&cursor=" + url.QueryEscape(*first.NextCursor)); len(own.Items) != 1 {
+		t.Errorf("tenant A's own cursor: %+v", own)
 	}
 }

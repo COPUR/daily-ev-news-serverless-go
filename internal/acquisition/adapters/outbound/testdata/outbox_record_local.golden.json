@@ -1,0 +1,22 @@
+{
+  "PK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#SOURCE_POLICY#src_2m9q4x7k3b8vn5htgpr61z",
+  "SK": "OUTBOX#V#00000000000000000001#000",
+  "INVPK": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "INVSK": "SOURCE_POLICY#src_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#SOURCE_POLICY#src_2m9q4x7k3b8vn5htgpr61z#OUTBOX#V#00000000000000000001#000",
+  "schemaVersion": 2,
+  "bucketScheme": 1,
+  "timeBucketScheme": 1,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "aggregateType": "SourcePolicy",
+  "aggregateId": "src_2m9q4x7k3b8vn5htgpr61z",
+  "aggregateVersion": 1,
+  "ordinal": 0,
+  "eventId": "evt_rk6pvws0ff992rb4a0rt5s",
+  "eventName": "acquisition.source_policy.registered.v1",
+  "occurredAt": "2026-09-12T08:00:30Z",
+  "event": {
+    "name": "acquisition.source_policy.registered.v1",
+    "key": "zes",
+    "method": "feed"
+  }
+}

@@ -1,0 +1,30 @@
+[
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "sk": "META",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#META",
+    "catalog": {
+      "schemaVersion": 1,
+      "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "active": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "activations": 1,
+      "version": 2,
+      "createdAt": "2026-09-12T08:00:00Z",
+      "updatedAt": "2026-09-12T08:04:00Z"
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "sk": "ACTIVATION#00000000000000000001",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ACTIVATION#00000000000000000001",
+    "activation": {
+      "schemaVersion": 1,
+      "ordinal": 1,
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "activatedBy": "operator-7",
+      "at": "2026-09-12T08:04:00Z"
+    }
+  }
+]

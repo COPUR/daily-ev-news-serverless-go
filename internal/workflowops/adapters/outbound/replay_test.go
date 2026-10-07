@@ -5,9 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/domain"
 )
 
 // Two run ids in the opaque grammar. Both tenants use both, with the same key,
@@ -23,7 +25,7 @@ const (
 // own, still returns the run as it now stands (P-15, P-21).
 func TestAReplayNamingADifferentRunIsRefusedAndWritesNothing(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	key := tenanttest.SharedIdempotencyKey
@@ -37,10 +39,8 @@ func TestAReplayNamingADifferentRunIsRefusedAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginStage: %v", err)
 	}
-	factsBefore, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rowsBefore := store.Rows()
+	factsBefore := outboxRows(t, store, p.A.Scope, firstRun, secondRun)
 
 	refused, err := svc.StartRun(ctx, p.A.Context, application.StartRunCommand{IdempotencyKey: key, RunId: secondRun})
 	if !errors.Is(err, application.ErrIdempotencyMismatch) {
@@ -57,12 +57,11 @@ func TestAReplayNamingADifferentRunIsRefusedAndWritesNothing(t *testing.T) {
 	if _, err := svc.GetRun(ctx, p.A.Context, "", secondRun); !application.IsNotFound(err) {
 		t.Errorf("the refused run id was recorded: %v", err)
 	}
-	factsAfter, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
+	if factsAfter := outboxRows(t, store, p.A.Scope, firstRun, secondRun); factsAfter != factsBefore {
+		t.Errorf("the refusal queued %d new facts", factsAfter-factsBefore)
 	}
-	if len(factsAfter) != len(factsBefore) {
-		t.Errorf("the refusal queued %d new facts", len(factsAfter)-len(factsBefore))
+	if rowsAfter := store.Rows(); len(rowsAfter) != len(rowsBefore) {
+		t.Errorf("the refusal changed the table from %d to %d rows", len(rowsBefore), len(rowsAfter))
 	}
 
 	for _, runId := range []string{"", firstRun} {
@@ -84,7 +83,7 @@ func TestAReplayNamingADifferentRunIsRefusedAndWritesNothing(t *testing.T) {
 // context nor a tenant asserting the other's id reaches the rule at all.
 func TestTenantIsolationAnIdempotencyMismatchIsJudgedOnlyInsideTheCallersTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	key := tenanttest.SharedIdempotencyKey
@@ -147,4 +146,23 @@ func TestTenantIsolationAnIdempotencyMismatchIsJudgedOnlyInsideTheCallersTenant(
 			t.Errorf("%s holds %d runs, want 1", fixture.Name, len(page.Items))
 		}
 	}
+}
+
+// outboxRows counts the outbox rows of the named runs in one scope: the
+// facts their commits queued.
+func outboxRows(t *testing.T, store *outbound.Store, scope sk.DataScope, runs ...string) int {
+	t.Helper()
+	n := 0
+	for _, raw := range runs {
+		id, err := domain.ParseRunId(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.OutboxOf(context.Background(), scope, id)
+		if err != nil {
+			t.Fatalf("OutboxOf(%s): %v", raw, err)
+		}
+		n += len(rows)
+	}
+	return n
 }

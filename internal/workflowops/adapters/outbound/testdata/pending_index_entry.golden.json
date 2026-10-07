@@ -1,0 +1,12 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#PIPELINE_RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "sk": "OUTBOX#V#00000000000000000002#000",
+  "opspk": "CELL#cell-01#OUTBOX#2026-09-12#000",
+  "opssk": "2026-09-12T08:00:01.000000000Z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#evt_yfth5azhq3jbxztzyn7n6w",
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "runId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "aggregateVersion": 2,
+  "ordinal": 0,
+  "eventId": "evt_yfth5azhq3jbxztzyn7n6w",
+  "nextAttemptAt": "2026-09-12T08:00:01Z"
+}

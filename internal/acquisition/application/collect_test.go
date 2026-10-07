@@ -41,10 +41,10 @@ func (f *fakePolicies) Load(_ context.Context, scope sk.DataScope, id domain.Sou
 	}
 	return policy, nil
 }
-func (f *fakePolicies) Create(context.Context, sk.DataScope, *domain.SourcePolicy, []domain.Event) error {
+func (f *fakePolicies) Create(context.Context, sk.DataScope, sk.Epochs, *domain.SourcePolicy, []domain.Event) error {
 	return nil
 }
-func (f *fakePolicies) Save(context.Context, sk.DataScope, *domain.SourcePolicy, uint64, []domain.Event) error {
+func (f *fakePolicies) Save(context.Context, sk.DataScope, sk.Epochs, *domain.SourcePolicy, uint64, []domain.Event) error {
 	return nil
 }
 func (f *fakePolicies) List(context.Context, sk.DataScope, PageRequest) (PolicyPage, error) {
@@ -74,14 +74,14 @@ func (f *fakeRuns) Load(_ context.Context, scope sk.DataScope, id domain.RunId) 
 	}
 	return run, nil
 }
-func (f *fakeRuns) Create(_ context.Context, scope sk.DataScope, run *domain.AcquisitionRun, _ []domain.Event) error {
+func (f *fakeRuns) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.AcquisitionRun, _ []domain.Event) error {
 	if f.byId == nil {
 		f.byId = map[string]*domain.AcquisitionRun{}
 	}
 	f.byId[scope.String()+"|"+run.Id().String()] = run
 	return nil
 }
-func (f *fakeRuns) Save(_ context.Context, scope sk.DataScope, run *domain.AcquisitionRun, _ uint64, _ []domain.Event) error {
+func (f *fakeRuns) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.AcquisitionRun, _ uint64, _ []domain.Event) error {
 	f.byId[scope.String()+"|"+run.Id().String()] = run
 	return nil
 }

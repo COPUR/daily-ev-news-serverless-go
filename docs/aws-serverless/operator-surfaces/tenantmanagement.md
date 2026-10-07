@@ -261,8 +261,11 @@ operator verb.**
 ### 4.9 TenantProvisioningRequest — `provisioning.go`
 
 (none) → requested (`RequestProvisioning`; `PlatformScope` always,
-104-105); requested → reserved (`ReserveTenantId`); reserved → completed
-(`Complete`, 153, `TENANT_BOOTSTRAP` receipt); requested or reserved →
+167-168); requested → reserved (`ReserveTenantId`, 214, only on the DATA-16
+ledger's standing for that identifier, and only when the ledger has never
+reserved it: a live or tombstoned identifier is `ErrTenantIdNotReusable`,
+ADR-0013 clause 8); reserved → completed
+(`Complete`, 231, `TENANT_BOOTSTRAP` receipt); requested or reserved →
 rejected (`Reject`); completed and rejected are terminal
 (`ErrInvalidProvisioningTransition`). Only completed yields a scope.
 Operator verb: Provision, via `tenants.provision` (DIA: 'a client-chosen
@@ -282,7 +285,12 @@ acknowledgement and completion is a participant's or worker's.
 (none) → open (`ReserveErasureRecord`, 292, the tenant's own bootstrap
 receipt); open → open (`Append`, 321, kinds legal-hold, deletion, recovery);
 open → tombstoned (`Tombstone`, 330, `ERASURE_TERMINAL_INTENT` receipt);
-tombstoned takes nothing (`ErrErasureRecordTombstoned`). **No operator verb.**
+tombstoned takes nothing (`ErrErasureRecordTombstoned`). The open record is
+the DATA-16 never-reuse reservation, created once by the bootstrap
+transaction, and the tombstone is appended once by the terminal
+transaction with the account's terminal state; neither is ever updated or
+deleted (`internal/tenantmanagement/adapters/outbound/ledger.go`). **No
+operator verb.**
 
 ### 4.12 TenantOffboardingRun — `offboarding.go`
 

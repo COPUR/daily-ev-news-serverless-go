@@ -264,10 +264,10 @@ func (s stubImports) LoadBySource(context.Context, sk.DataScope, sk.ContentHash)
 	}
 	return nil, application.ErrNotFound
 }
-func (s stubImports) Create(context.Context, sk.DataScope, *domain.CatalogImport, []domain.Event) error {
+func (s stubImports) Create(context.Context, sk.DataScope, sk.Epochs, *domain.CatalogImport, []domain.Event) error {
 	return s.createErr
 }
-func (s stubImports) Save(context.Context, sk.DataScope, *domain.CatalogImport, uint64, []domain.Event) error {
+func (s stubImports) Save(context.Context, sk.DataScope, sk.Epochs, *domain.CatalogImport, uint64, []domain.Event) error {
 	return nil
 }
 func (s stubImports) List(context.Context, sk.DataScope, application.PageRequest) (application.ImportPage, error) {
@@ -292,10 +292,10 @@ func (s stubCatalogs) Load(context.Context, sk.DataScope) (*domain.Catalog, erro
 	}
 	return s.catalog, nil
 }
-func (s stubCatalogs) SaveWithImport(context.Context, sk.DataScope, *domain.Catalog, uint64, *domain.CatalogImport, uint64, []domain.Event) error {
+func (s stubCatalogs) SaveWithImport(context.Context, sk.DataScope, sk.Epochs, *domain.Catalog, uint64, *domain.CatalogImport, uint64, []domain.Event) error {
 	return nil
 }
-func (s stubCatalogs) Save(context.Context, sk.DataScope, *domain.Catalog, uint64, []domain.Event) error {
+func (s stubCatalogs) Save(context.Context, sk.DataScope, sk.Epochs, *domain.Catalog, uint64, []domain.Event) error {
 	return nil
 }
 

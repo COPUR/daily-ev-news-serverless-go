@@ -119,6 +119,7 @@ func statusFor(err error) (int, problem) {
 		return refuseWith("invalid_request")
 
 	case errors.Is(err, application.ErrIllegalTransition),
+		errors.Is(err, application.ErrTenantTombstoned),
 		errors.Is(err, domain.ErrInvalidLifecycleTransition),
 		errors.Is(err, domain.ErrInvalidPlacementTransition),
 		errors.Is(err, domain.ErrOffboardingRunNotOpen):
@@ -230,6 +231,8 @@ var domainRefusals = []error{
 	domain.ErrInvalidRequestedTenant,
 	domain.ErrInvalidReservation,
 	domain.ErrInvalidResidency,
+	domain.ErrInvalidStoredRecord,
+	domain.ErrInvalidTenantIdStanding,
 	domain.ErrInvalidWriterId,
 	domain.ErrLegalHoldAlreadyDecided,
 	domain.ErrLegalHoldApplies,
@@ -242,4 +245,5 @@ var domainRefusals = []error{
 	domain.ErrReceiptScopeMismatch,
 	domain.ErrReservationConflict,
 	domain.ErrReservationNotOpen,
+	domain.ErrTenantIdNotReusable,
 }

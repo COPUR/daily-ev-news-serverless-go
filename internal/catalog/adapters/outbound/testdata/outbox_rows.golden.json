@@ -1,0 +1,110 @@
+[
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "OUTBOX#V#00000000000000000001#000",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#OUTBOX#V#00000000000000000001#000",
+    "outbox": {
+      "schemaVersion": 2,
+      "bucketScheme": 1,
+      "timeBucketScheme": 1,
+      "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "aggregateType": "CatalogImport",
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "aggregateVersion": 1,
+      "ordinal": 0,
+      "eventId": "evt_vfce75f2e5y23h9563v56q",
+      "eventName": "catalog.import.requested.v1",
+      "occurredAt": "2026-09-12T08:00:00Z",
+      "event": {
+        "name": "catalog.import.requested.v1",
+        "aggregateId": "imp_2m9q4x7k3b8vn5htgpr61z",
+        "vendor": "Acme Charging",
+        "sourceHash": "sha256:f098566cbf68abcc8b5626695756de83c1e628d6d302ac60ff0de6ada35fc303",
+        "chunkCount": 1,
+        "actor": "operator-7"
+      }
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "OUTBOX#V#00000000000000000002#000",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#OUTBOX#V#00000000000000000002#000",
+    "outbox": {
+      "schemaVersion": 2,
+      "bucketScheme": 1,
+      "timeBucketScheme": 1,
+      "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "aggregateType": "CatalogImport",
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "aggregateVersion": 2,
+      "ordinal": 0,
+      "eventId": "evt_3smaw4x8yeydc61nahcrke",
+      "eventName": "catalog.import.chunk_read.v1",
+      "occurredAt": "2026-09-12T08:01:00Z",
+      "event": {
+        "name": "catalog.import.chunk_read.v1",
+        "aggregateId": "imp_2m9q4x7k3b8vn5htgpr61z",
+        "chunk": 1,
+        "productCount": 1
+      }
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z",
+    "sk": "OUTBOX#V#00000000000000000003#000",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#IMPORT#imp_2m9q4x7k3b8vn5htgpr61z#OUTBOX#V#00000000000000000003#000",
+    "outbox": {
+      "schemaVersion": 2,
+      "bucketScheme": 1,
+      "timeBucketScheme": 1,
+      "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "aggregateType": "CatalogImport",
+      "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+      "aggregateVersion": 3,
+      "ordinal": 0,
+      "eventId": "evt_8d517tsg5q58rr1bjgdce3",
+      "eventName": "catalog.import.validated.v1",
+      "occurredAt": "2026-09-12T08:02:00Z",
+      "event": {
+        "name": "catalog.import.validated.v1",
+        "aggregateId": "imp_2m9q4x7k3b8vn5htgpr61z",
+        "chunkCount": 1,
+        "productCount": 1
+      }
+    }
+  },
+  {
+    "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "sk": "OUTBOX#V#00000000000000000002#000",
+    "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+    "invsk": "CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#CATALOG#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#OUTBOX#V#00000000000000000002#000",
+    "opspk": "CELL#cell-01#OUTBOX#2026-09-12#000",
+    "opssk": "2026-09-12T08:03:00.000000000Z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#evt_6raa79738dkcf84gc65p74",
+    "outbox": {
+      "schemaVersion": 2,
+      "bucketScheme": 1,
+      "timeBucketScheme": 1,
+      "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "aggregateType": "Catalog",
+      "aggregateVersion": 2,
+      "ordinal": 0,
+      "eventId": "evt_6raa79738dkcf84gc65p74",
+      "eventName": "catalog.import.activated.v1",
+      "occurredAt": "2026-09-12T08:03:00Z",
+      "event": {
+        "name": "catalog.import.activated.v1",
+        "aggregateId": "imp_2m9q4x7k3b8vn5htgpr61z",
+        "importId": "imp_2m9q4x7k3b8vn5htgpr61z",
+        "vendor": "Acme Charging",
+        "sourceHash": "sha256:f098566cbf68abcc8b5626695756de83c1e628d6d302ac60ff0de6ada35fc303",
+        "productCount": 1,
+        "actor": "operator-7"
+      },
+      "message": "{\"eventId\":\"evt_6raa79738dkcf84gc65p74\",\"eventType\":\"catalog.import.activated.v1\",\"schemaVersion\":1,\"scope\":{\"kind\":\"tenant\",\"tenantId\":\"tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H\",\"tenantEpoch\":4},\"authority\":{\"context\":\"catalog\",\"epoch\":9},\"routing\":{\"producerCellId\":\"cell-01\"},\"aggregateType\":\"Catalog\",\"aggregateId\":\"imp_2m9q4x7k3b8vn5htgpr61z\",\"aggregateVersion\":2,\"occurredAt\":\"2026-09-12T08:03:00Z\",\"producer\":\"catalog\",\"correlationId\":\"\",\"causation\":{\"kind\":\"\",\"id\":\"\"},\"idempotencyKey\":\"imp_2m9q4x7k3b8vn5htgpr61z#2\",\"dataClassification\":\"internal\",\"payload\":{\"importId\":\"imp_2m9q4x7k3b8vn5htgpr61z\",\"vendor\":\"Acme Charging\",\"productCount\":1,\"sourceHash\":\"sha256:f098566cbf68abcc8b5626695756de83c1e628d6d302ac60ff0de6ada35fc303\",\"activatedBy\":\"operator-7\",\"rollback\":false}}",
+      "nextAttemptAt": "2026-09-12T08:03:00Z"
+    }
+  }
+]

@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-07
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -2568,6 +2568,44 @@ correct it.
 `GITHUB_HEAD_REF=claude/sharp-cerf-luemdj make verify` passes and the manifest
 was regenerated **last**.
 
+## 2026-09-24 — Application architecture review: the findings fixed without an ADR
+
+An application-architecture review of the whole implementation at `bf57f43`
+reported one blocking finding and nine that should be fixed. The blocking one
+and the four that need no new decision are fixed here; the rest need an ADR
+first and are listed below with the reason.
+
+| # | Action | Result |
+| --- | --- | --- |
+| AAR-1 | **Content recorded whichever actor the request body named** | Every Content command carried `actorId`, and nothing compared it with the admitted subject, so a member holding `editorial:review` could record an approval or a publication as someone else. A system context could also approve or publish. The actor is now the admitted subject; `person(tctx)` refuses a service principal on every transition; a body naming `actorId` is refused as `invalid_request_body` (P-07, P-21, P-23; the rule ADR-0025 decision 7 set for Newsletter) |
+| AAR-2 | **Normalization was recorded as human authorship** | A normalized article carried human provenance under `svc_content_normalizer`, and whether text was a person's was whatever the caller declared. Content gains `ProvenanceService`; normalization records it by construction of the use case, and a service principal's draft records it from the context (P-23) |
+| AAR-5 | **The pipeline worker approved its own output** | One run resumed its own review rest, approved the article and approved the issue under the context that started it. The drive now stops at `AWAITING_REVIEW`; REVIEW only reads that a person approved the article through Content; ASSEMBLE drafts the issue and leaves its approval to a person (P-21; ADR-0025 decisions 5 and 6) |
+| AAR-7 | **Dedup wrote clusters and their facts in separate writes** | A failure between `SaveAll` and the run's completion left clusters no fact announced and a run stuck in `STARTED`; a retry minted a second primary decision. `SaveCompleted` now commits the clusters, the completion and its events in one validated write, and cluster ids derive from the run (P-15) |
+| AAR-10 | **archcheck missed violations of rules the documents state** | A planted `net/http` import in a domain, an aliased `context` import, a port method without a context, a case or concatenation variant of a tenant sentinel, `.Value` on a context field or `r.Context()`, and shipped code importing `tenanttest` all reported clean. Each now fires, with a positive and a negative test; the real tree stayed clean, so no code needed changing and no waiver was added. The documents now call the analyzer syntax-only and say which listed checks are still Proposed |
+
+### What this does not change, and why
+
+- **AAR-3, a system context built from a bare scope in the worker's
+  article-text port**, and **AAR-4, Dedup reading Content synchronously**:
+  the fix is to replace that port with a Dedup-owned projection over a
+  versioned Content read contract, which amends ADR-0026 decision 6.
+- **AAR-6, five contexts in one deployable and one execution role**: turning
+  `pipeline-worker` into a test harness or into per-context workers driven by
+  `contracts/commands` is a choice between two shapes and needs an ADR.
+- **AAR-8, Newsletter accepting articles Content never approved**: it needs a
+  new seam, a Newsletter projection over `article.review.state.changed.v1`, and
+  the store it keeps.
+- **AAR-9, tenant authority forgeable by construction in the shared kernel**:
+  sealing `Principal` and `AdmissionDecision`, narrowing a system context to one
+  command family and confining `NewSystemTenantContext` revisit ADR-0022.
+- The archcheck rules that police those constructors, and the unimplemented
+  checks for business behaviour in `cmd`, raw keys and bus calls outside
+  adapters, belong with the same decisions.
+
+### Verification performed
+
+`make verify` passes and the manifest was regenerated **last**.
+
 ---
 ## 2026-09-24 — The DynamoDB key design against ADR-0003
 
@@ -2920,3 +2958,303 @@ one-line change when one does.
 `go test ./tools/archcheck/`, `archcheck` against `main` and this branch,
 then `make verify`; `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
+
+## 2026-09-24 — DKP-02..09: every context re-keyed to the aggregate partition
+
+The data key design plan's phases 2 and 3 are implemented on the owner's
+choice of option A (the ADR-0003 clause 2 amendment and clause 11 drafted in
+pull request #42). Every context now renders its base keys through
+`internal/platform/keygrammar`; the `key-literal` exemption list names only
+each context's legacy outbox file, which phase 4 removes. All of it is
+Proposed code under ADR-0021, backed by in-memory adapters.
+
+| Slice | Backlog | Context | Result |
+| --- | --- | --- | --- |
+| DKP-02 | DKB-03, DKB-06 | Content | `TENANT#<t>#ARTICLE#<id>` with `META` and `REV#<020d>` children, bodies inline; state index `TENANT#<t>#STATE#<s>#<day>#000` with a fixed-width `KeyTime` sort key and a summary-only projection. Model provenance bounded at 64/128/64 bytes before the size fixture; the largest revision item at a 200,000-byte body is 201,427 attribute bytes |
+| DKP-03 | DKB-04 | Newsletter | `TENANT#<t>#NEWSLETTER#<id>` with `META` and `VER#<020d>` children; bodies `TENANT#<t>#BODY#<hash>` (moved out of the table on 2026-09-25, SP-3); one version's item list bounded at 64 KiB. At 200 versions × 50 items the largest version item is 4,667 bytes |
+| DKP-04 | DKB-05 | Tenant Management | `TenantPartitionKey` removed; AUTH and ORCH keys have separate types and store paths, and the ORCH path provably holds no AUTH path; account listing reads `PLATFORM#ORCH#TENANTS#000` through the existing bootstrap transition; subjects, services and command families keyed by digest from 2026-09-25 (SP-4) |
+| DKP-05 | DKB-01, DKB-08, DKB-11 | Acquisition | Receipts are `RECEIPT#<020d>` children of their run; platform source definitions moved to their own reference store (`PLATFORM#SOURCE#<id>`, DATA-13) |
+| DKP-06 | DKB-01, DKB-08, DKB-10 | Duplicate resolution | An `ARTICLE#<id>` pointer makes a repeated offer one exact read; candidate order is byte-identical to before |
+| DKP-07 | DKB-01, DKB-08, DKB-13 | Workflow Operations | `TENANT#<t>#IDEMPOTENCY#START_RUN#<key>` with a request fingerprint; a reused key with another body is `409 idempotency_conflict` instead of a 500 |
+| DKP-08 | DKB-01, DKB-08 | Product Catalog | Chunks, products and activations are child items; source-digest uniqueness is its own conditional item |
+| DKP-09 | DKB-08 | Content, Newsletter, Tenant Management | The inventory attribute on every tenant-owned base item; Tenant Management's inventory reader is unreachable from the ORCH path |
+
+Every slice carries Tenant A, Tenant B and platform-scope positive and
+negative fixtures, and its goldens were regenerated and reviewed. The same
+work fixed one of the two paths behind `TestDoTimesOut`, which failed about
+one run in ten: the client's transport timers and its context deadline are the
+same policy timeout, and a timer that fired first dropped the deadline cause.
+The second path was found on 2026-09-25 (entry below).
+
+### Open for the owner (no number was chosen here, P-04)
+
+- Byte bounds are missing for Acquisition `sourceItemId` and `objectClass`,
+  Workflow Operations `Reason` and `EndedBy`, Catalog chunk `Problem` and
+  rejection `Reason`, and Content's enrichment `Proposal` (DKP-10 must bound
+  it). Until they exist those items have no maximum-size fixture.
+- Newsletter `MaxActorBytes` and `MaxModelBytes` (256) were chosen by the
+  slice before its fixture ran; confirm or replace them.
+- No retention is recorded for idempotency claims; the TTL attribute is named
+  and unset. It belongs on the DATA-08 row (ADR-0003 clause 8).
+- Dedup `SaveCompleted` (up to about 500 reservations) and a Catalog chunk (up
+  to 1,000 products) exceed clause 7's 50-action transaction; decide before
+  WP-2.1.
+- Content's command reload and an Acquisition run's reload read their
+  history, against clause 11.1; closing Content's needs a domain change.
+- Tenant Management operator verbs still write AUTH directly where FN-API-09
+  expects an ORCH pending record and FN-WRK-29; whether the registry entry is
+  the bootstrap's one platform item is ADR-0013's call.
+- DKP-01's `key-literal` rule also refuses hand-built segments such as
+  `ARTICLE#`, which is wider than ADR-0003's text; record it there or narrow
+  the rule.
+
+### Verification performed
+
+`make verify` passes on the integrated branch and the manifest was
+regenerated **last**.
+
+## 2026-09-24 — DKP-10..17: outboxes, inboxes and cursors, and DKB-09 closed by evidence
+
+Phases 4 and 5 of the data key design plan. All of it is Proposed code under
+ADR-0021, backed by in-memory adapters.
+
+| Slice | Backlog | Context | Result |
+| --- | --- | --- | --- |
+| DKP-10 | DKB-07, DKB-08 | Content, keygrammar | Outbox rows co-located in the article partition as `OUTBOX#V#<020d>#<03d>`, one per event, written in the aggregate's transaction with the catalogued fact rendered at commit from the admitted fences and the cell; a worker-only pending index `CELL#<cell>#OUTBOX#<day>#<shard>` replaces the adapter-held counter and the `Delivered` filter; the relay pages the index, reloads each row under its own tenant and marks what it delivered. The raw-item normalizer claims each message (`TENANT#<t>#INBOX#CONTENT_NORMALIZER#FACT#<id>`) in the same transaction as its effect. The pending-index time bucket is one UTC day and the enrichment proposal is bounded at 32,768 bytes, both fixed before any fixture ran |
+| DKP-11 | DKB-07 | Workflow Operations | Same shape; a batch with a foreign-scope event now writes no row (the old partial outbox) |
+| DKP-12 | DKB-07 | Product Catalog | Same shape in the import and catalogue partitions |
+| DKP-13 | DKB-07 | Acquisition, keygrammar | Same shape for the tenant outbox, with a deterministic event id that replaces the relay's per-mapping random id; a platform outbox in the definition partition with its own pending index `PLATFORM#OUTBOX#<day>#<shard>` |
+| DKP-14 | DKB-07 | Duplicate resolution | Same shape inside `SaveCompleted`'s one write; the article projector claims each Content fact |
+| DKP-15 | DKB-07 | Newsletter | Same shape; only EVT-NWS-001 pends (ADR-0025 decision 9). Two domain fixes: every fact of one change carries that change's version, and the fallback expected version is one step back |
+| DKP-16 | DKB-09 | Content (evidence only) | Closed by evidence: erasure exists only per tenant (ADR-0013), and `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` shows a raw-item redelivery for an erased tenant is refused at admission for both a member and the relay, while Tenant B with the identical raw item id is unaffected. Article-level erasure is not a capability today |
+| DKP-17 | DKB-12 | Content, Workflow Operations, `internal/platform/cursor` | Listing cursors are sealed at the inbound adapter with HMAC-SHA256 over the scope, the listing and its filter, through a rotatable key ring; forged, cross-tenant and cross-query cursors are `400 invalid_request`. Local runs read `CONTENT_API_CURSOR_KEY`; a deployed runtime refuses to start until a secret-store key ring exists |
+
+After DKP-15 the `key-literal` exemption list is empty: no context spells a key
+by hand.
+
+### Found, not fixed here
+
+- **Tenant id never-reuse is not enforced** (ADR-0013 clause 8).
+  `MemoryStore.PutAccount` replaces an existing account, `TenantErasureRecord`
+  has no store and admission does not read it, so a tombstoned tenant id could
+  be provisioned and activated again. Tenant Management owns the fix.
+- Listing cursors in Acquisition, Catalog, Duplicate resolution, Newsletter and
+  Tenant Management are still raw keys; the sealed cursor is encoded, not
+  encrypted, so its inner key is readable though not forgeable.
+- No domain byte bound exists for Workflow Operations `Reason`/`EndedBy`,
+  Newsletter `Archived.Reason`/`ArchivedBy`/`SentBy`, Catalog problem and
+  reason text and the activating actor, Dedup merge-proposal model and
+  rationale, or Acquisition `sourceItemId`/`objectClass`. The 64 KiB message cap
+  and the 256 KiB item budget refuse oversized rows at commit.
+- `tenantEpoch` on rendered facts is read as the Lifecycle epoch in every
+  context; the event contract owner should confirm it.
+- Claims carry no TTL, because the replay and DLQ window is not recorded.
+
+### Verification performed
+
+`make verify` passes on the integrated branch and the manifest was
+regenerated **last**.
+
+## 2026-09-24 — A tenant id is never reused (ADR-0013 clause 8)
+
+DKP-16 found that nothing enforced ADR-0013 clause 8: `PutAccount` replaced an
+existing account, `TenantErasureRecord` had no store, admission did not read
+it, and `ReserveTenantId` recorded a check nobody performed. A tombstoned
+tenant id could be provisioned and activated again.
+
+| # | Action | Result |
+| --- | --- | --- |
+| NR-1 | **A DATA-16 ledger namespace** | `TENANT#<t>#ERASURE#<TYPE>#<id>` is its own key type from its own builder, is not a `BaseKey` (so no inventory entry can be made for it), and `ERASURE` is a reserved token the generic, ORCH, AUTH and index builders refuse |
+| NR-2 | **Reservation at bootstrap, tombstone at the end** | The existing `TENANT_BOOTSTRAP_TRANSITION` now writes the never-reuse reservation with the account and the registry entry, create-only; an id with a reservation, a tombstone or an account is refused as `tenantmanagement_tenant_id_not_reusable` and nothing is written. The terminal use case writes the tombstoned account and the `TenantErasureRecord` together, once. The ledger has `create` and `get` and nothing else |
+| NR-3 | **Admission reads the ledger** | An account under a tombstoned or never-reserved id is refused even when an account record is present |
+| NR-4 | **The ledger is outside the inventory** | Erasure, export and restore workers enumerate the clause 9 inventory, and clause 8 excludes the ledger from every deletion role; recorded as a dated, Proposed exception to ADR-0003 clause 11.7 |
+
+A simulated erasure worker that deletes everything in Tenant A's inventory
+removes the account and leaves the reservation and tombstone, and re-provisioning
+stays refused. `TestTenantIsolationAnErasedTenantsRawItemCannotBeReplayed` now
+also asserts that. Disabling the bootstrap's three reuse checks fails four
+ledger tests and the DKP-16 pipeline test. This is the in-memory harness only;
+the real-credential negatives of ADR-0013 stay with WP-2.5A.
+
+### Verification performed
+
+`make verify` passes and the manifest was regenerated **last**.
+
+## 2026-09-25 — The stack split per bounded context, the second `TestDoTimesOut` path, #58, Newsletter bodies and digest keys
+
+The combined change was split, at the owner's request, into one pull request
+per bounded context over a platform base, stacked in merge order: platform
+(key grammar, cursors, analyzer rules, the data key documents), Content,
+Tenant Management, Newsletter, Acquisition, Duplicate resolution, Workflow
+Operations with `cmd/pipeline-worker`, Product Catalog, and this log. Each
+commit kept its content. Two things changed in the split. The platform key
+grammar part of DKP-13 moved to the platform base. `cmd/pipeline-worker`'s
+unused event-id and fence helpers now go with the Acquisition relay, the
+change that leaves them unused. The code at the top of the stack matches the
+combined branch except for the fix below.
+
+| # | Finding | Action |
+| --- | --- | --- |
+| SP-1 | `make verify` on the Catalog branch failed in `make cover`, which named `TestDoTimesOut`: `deadline cause not preserved: httpclient: transport: timeout`. This is the intermittent coverage-step failure left unexplained on 2026-09-24. net/http's response-header timeout matches `context.DeadlineExceeded` through its `Is` method, so `classifyTransportError` took the context branch and recorded `ctx.Err()`, which is still nil when the transport's timer fires a moment before the context does. The earlier regression test used a test double without that `Is` method, so it exercised the other branch | `timeoutCause` returns the context's error once it has one, otherwise the context error the transport's error matches. The test double now has net/http's `Is` method, so the regression test fails deterministically without the fix. A cancellation reported before the context's keeps `context.Canceled` as its cause. Not a re-run: the defect was in the classifier |
+| SP-2 | #58 merged into `main` while the stack was open. It refuses a start-run replay whose idempotency key names a different run, and announces a failed deduplication pass on EVT-DED-001. DKP-07 had already refused a reused key, but it judged "the same request" by the stored request fingerprint, which also refused a replay that dropped or added the run id. #58's tests pin its looser rule. Its Dedup and Workflow Operations tests were written against the stores as they were before DKP-07 and DKP-14 | The owner chose #58's rule. `StartRun` judges a replay by the run id it names (`replayOf`). The claim still stores the fingerprint as a record of the first request, but the fingerprint no longer decides, and `RequestFingerprint.Replays` is removed. DKB-13's stricter reading, which refuses any replay whose body differs, is not enforced; that stays open for the owner. #58's tests were adapted to the co-located outboxes and to DKP-07's port. They now read what a relay reads, through the pending index and the run partitions' outbox rows, and still pin #58's behaviour |
+| SP-3 | Comparing this stack with the parallel one (#43, #44, #45, #56, #59) found that DKP-03 left rendered Newsletter bodies in the table as `TENANT#<t>#BODY#<hash>` items. A body may be `MaxBodyBytes`, 256 KiB, which is the whole item budget before any key. Measured: a maximum-size body rendered as a 350,092-byte item. The in-memory store only held outbox rows to the budget, so it accepted a write the table would refuse, and DKB-04 was not closed | Ported #56's approach. Each body is a content-addressed object keyed `tenant/<t>/newsletter/body/sha256/<hex>`, adapter-generated and tenant-leading as ADR-0005 clause 2(a) requires. Bodies are not table items, so the inventory no longer lists them; `BodyObjectPrefix` is what an erasure or export lane enumerates. Registering that prefix as a `TenantDataHolding` stays with WP-2.1's object adapter. New fixtures: a maximum-size body round-trips and adds no item; a mismatched hash is refused; Tenant A, Tenant B and platform-scope isolation |
+| SP-4 | The same comparison found that DKP-04 parsed a membership subject, a system service and a command family as key identifiers. A value holding '#', white space, a control character or more than 256 bytes could not be stored. A subject is whatever the identity provider issues, and the other two are free text | Ported #59's approach. Each value is keyed by a length-prefixed SHA-256 digest, 64 lower-case hex characters, so no value can contain a separator or spell a namespace segment; records keep the values. Porting it found a paging bug: the membership index is now in digest order, but `List` still turned the caller's subject cursor into a raw-subject sort key, and paging two at a time returned 2 of 8 memberships. The cursor is now digested the same way. New fixtures: adversarial subjects and families are stored, read back and invisible to Tenant B; no stored key spells a value or reaches another namespace; paging covers every subject exactly once |
+
+### Verification performed
+
+The regression tests fail on the old classifier and pass on the new one.
+`TestDoTimesOut` passed 300 consecutive runs. After `main` (#58) was merged
+up the stack, `make verify` passes on every branch, and each branch's
+manifest was regenerated **last**.
+
+## 2026-09-29 — DKP-20: Tenant Management's store on memtable
+
+The memtable follow-up to DKP-04, split out on
+COPUR/daily-ev-news-serverless-go#59 and stacked on
+COPUR/daily-ev-news-serverless-go#62. It is Proposed code under the
+ADR-0021 exception, has no authority, and changes no key: the DATA-11 and
+DATA-16 key goldens are byte-unchanged. It is not merged, so no backlog row
+is updated here (plan section 5 item 5).
+
+| # | Change | Evidence |
+| --- | --- | --- |
+| DKP20-1 | Tenant Management's outbound store replaces its hand-rolled item maps with three `memtable` tables: ORCH, AUTH (with the MEMBERSHIP listing and clause 9 inventory indexes) and the DATA-16 ledger. Each namespace keeps its own key type and table, so the orchestration path holds no reference from which an AUTH or ledger item can be reached | `TestTenantIsolationOrchPathHoldsNoAuthPath` and `TestTenantIsolationLedgerIsUnreachableFromOrchAuthAndErasurePaths` walk the types and parse the files, as before; the second now also proves the only item removal in the package is the compensating undo |
+| DKP20-2 | Every item is a persistence record with a schema version and its tenant, mapped to the domain only through new `Rehydrate*` constructors that refuse state no transition could produce (`domain.ErrInvalidStoredRecord`) | `TestGoldenRecords` pins every record, including the in-flight placement, authority transfer and tombstone forms; `TestTenantIsolationRecordsReadBackOnlyUnderTheirOwnTenant` reads each Tenant A and Tenant B record back, and refuses it under the other tenant, the platform scope, another schema or an unknown state |
+| DKP20-3 | ADR-0003 clause 7's item budget (NFR-CAP-001) now applies to this context. A subject, service or command family is kept verbatim, so free text could grow an item past 256 KiB; the old maps accepted it | `TestTenantIsolationAnItemOverTheBudgetIsRefusedAndWritesNothing`, for Tenant A and Tenant B |
+| DKP20-4 | The mixed-scope bootstrap and the terminal transaction are staged in full, then written in order under the store lock by `commit`, which undoes every earlier write if a later one is refused. `memtable` still refuses a transaction that spans two scopes; WP-2.1's DynamoDB adapter writes each as one `TransactWriteItems` | `TestTenantIsolationARefusedCommitUndoesEveryEarlierWrite`, shown to fail when the undo is removed; the existing bootstrap and tombstone tests pass unchanged |
+| DKP20-5 | `memtable` returns each item's key in the index an index read used, and a test-only `memtabletest` package reads a whole table. `archcheck` keeps `memtabletest` out of shipped code, since a shipped caller would hold a Scan (clause 4) | `TestTheTableAuditIsTestOnly`; the inventory, ORCH and ledger audits read whole tables through it |
+
+### What this does not change
+
+No key, index name, projection or IAM prefix changes. An oversized subject
+is refused by the store as it is written; bounding the subject's length in
+the domain or at the inbound contract is a separate decision and is not made
+here. The harness still emulates one cross-table transaction with several
+single-scope ones under one lock, which a concurrent reader cannot observe
+because every read takes the same lock.
+
+### Verification performed
+
+`go test -race ./internal/tenantmanagement/... ./internal/platform/memtable/...
+./test/...`, then `make verify`; `python3 scripts/verify_artifacts.py
+--write-manifest` was run **last**.
+
+## 2026-09-29 — SR-2 follow-up: typed errors from outbound adapters (N-67 opened)
+
+SR-2 (#46–#55, on `main` at `cc45d03`) renders every logged cause through
+`httpjson.Cause`, which keeps the codes and details of typed errors and
+reduces anything untyped to its Go type. That closed the leak, and three
+entries above record what it costs: a port failure from an outbound adapter
+now reads as `*errors.errorString` or `*fmt.wrapError` (HJ-20, HJ-26, and
+CPO Intelligence's "What this costs"). An operator diagnosing a `read_failed`
+has the application's code and detail but not what failed underneath. The
+entries all name the remedy, typed errors from the outbound adapters, and
+none of them owns it. This entry opens the work item so it is owned.
+
+Inventory at `cc45d03`: `errors.New` and `fmt.Errorf` constructions in
+non-test files under each context's `adapters/outbound`. A construction is
+not yet a finding: one wrapped by a typed error before it crosses the port is
+already rendered by code. Tracing each to the port boundary is the item's
+first step.
+
+| Context | Untyped constructions | What is already known |
+| --- | --- | --- |
+| Acquisition | 19 | The feed connector wraps its failures in `application.FetchError`, whose `Reason` is a closed set and whose `Retryable` is the adapter's judgement. That is the reference shape. The raw item store (`rawitems.go`) returns `fmt.Errorf` over filesystem errors, which render as `*fmt.wrapError` |
+| Content | 11 | The admission client (`admission.go`) returns untyped errors for a transport failure, a non-200 answer and a response outside the v1 contract. These are the likeliest to be met in operation |
+| CPO Intelligence | 9 | All in `dto.go` parse helpers, which `mappingErr` wraps with the field name before they leave the adapter. Probably already typed at the port; to be confirmed rather than assumed |
+| Tenant Management | 3 | `ErrUnscoped` is `errors.New`; the other five contexts declare the same sentinel as a `KeyError` |
+| Catalog, Dedup, Newsletter, Workflow Operations | 0 | Their only declared outbound error is `KeyError` |
+
+`KeyError` is declared in six contexts' outbound adapters, and no inbound
+adapter's `typedCause` hook names it. It therefore renders as
+`*outbound.KeyError`: a type name, not a code. It is in scope below.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | **Typed errors from outbound adapters, so a port failure is logged by stable code** | Opened here and not started. **Goal:** every error an outbound adapter returns through a port is, or is wrapped by, a port error its context's application declares, with a reason from a closed set, so `causeFor` renders `code: fixed detail` where it now renders a Go type. **Constraints:** the rendered detail is a constant, never a key, tenant id, URL, path or upstream response text (P-25, NFR-OBS-001); the wrapped cause stays reachable through `errors.Is` and is not rendered; whether a failure is retryable is the adapter's judgement, as in `FetchError`; response bodies stay byte-identical; no new module. **Scope:** Content's admission client, Acquisition's raw item store, Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and a decision on `KeyError`: named in each context's `typedCause` hook, or replaced by the port error. **Shape:** each context declares its own port error in `application`, following `FetchError`. `sharedkernel.Error`, which `httpjson.Cause` already renders, is the alternative; it is not the default, because a shared-kernel change serializes every context behind it. The first pull request records the choice. **Acceptance, per context:** a test drives a real adapter failure through the inbound adapter and asserts that the log carries the stable code and not the adapter's text. The Tenant A, Tenant B and platform-scope fixtures each assert their own scope on the line and never the other tenant's. HJ-20's assertion on `*errors.errorString` (CPO Intelligence's `TestTheCauseGoesToTheLogAndNotTheBody`) is replaced by the code, which also removes a test coupled to a Go runtime type name. HJ-26's test asserts only that the text is absent and gains the code assertion. **Delivery:** one pull request per bounded context, WP-1.6, Proposed code under the ADR-0021 exception. **Guardrail:** under the repeated-failure rule, an `archcheck` check that refuses an untyped error returned across a port from `adapters/outbound` is added only if the defect recurs after N-67 closes, and that decision is recorded when N-67 closes |
+
+### Verification performed
+
+The inventory counts are `grep` over `internal/*/adapters/outbound` at
+`cc45d03`, excluding `_test.go`. The `KeyError` and `typedCause` findings come
+from reading each context's `keys.go` or `memory.go` and `problem.go`. No
+code changed. `python3 scripts/verify_artifacts.py --write-manifest` was run
+**last**.
+
+## 2026-10-07 — The whole pipeline on a laptop, and an audio reader (ADR-0034)
+
+Two changes on `feature/local-dev`, both asked for by the owner: that the
+consolidated branch run the business story end to end on one machine, and
+that a Turkish article can be read aloud by a locally hosted speech model, with
+an operator surface to edit what is read and to decide on the result.
+
+**The Relay stage.** The console composed every context's adapter, but no fact
+crossed between them: a collected item never became a draft, and a dedup pass
+compared nothing. `test/localconsole/stage_relay.go` is the harness-only
+stand-in for FN-EVT-01/FN-EVT-02. It walks Acquisition's and Content's
+pending outbox indexes for the operator's tenant, delivers EVT-ACQ-001 to
+Content's normalizer and EVT-CNT-001 to Duplicate resolution's projector, and
+marks each row dispatched — the contract `cmd/pipeline-worker` runs inline.
+The hand-fed item form now stores the `{headline, body, locale}` document the
+normalizer verifies by hash. `make run-local` and `docs/LOCAL_DEVELOPMENT.md`
+make it one command. Known gap, not fixed: connector-collected feed entries are
+not that document, so their delivery is refused and they stay pending; the
+shape decision belongs to the Acquisition and Content owners.
+
+**ADR-0034, article audio readings.** A reading is a second Content aggregate
+(`internal/content/domain/reading.go`), bound to an approved revision and
+never re-pointed, with the table `SCRIPT → PROPOSED → ACCEPTED | REJECTED`.
+The model's rendering is a proposal; only a named person with
+`editorial:review` accepts or rejects it, and a service principal is refused.
+One port, `SpeechSynthesizer`, has one development-only adapter, a loopback
+HTTP client bounded in deadline, bytes and redirects, which pauses after
+repeated failures. Bytes are hashed on receipt, stored under the tenant's
+scope and never decoded. New identifiers: NEWS-022, AI-007, UX-003,
+NFR-SEC-015, NFR-CAP-010, NFR-CMP-008, and the `ard_` prefix. The numbers in
+ADR-0034 decision 11 were written before anything was measured (P-04). The
+console's Reader page offers exactly the verbs the reading's table allows and
+says a rendering is model-generated and unreviewed until a person accepts it.
+
+The owner suggested LM Studio or ComfyUI for the compute. Neither can serve
+the named model (EMA Lightning): LM Studio serves text models only, and no
+ComfyUI node loads it. The runbook ships a loopback wrapper over the model's
+own package instead, and says so.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-68 | **Register `article.reading.synthesize.v1` in the model task registry, with its DLP, budget and quality fixtures** | Opened here. ADR-0007 decision 2 requires a registered task before any provider call, and the registry has no package yet; WP-5.4 owns it. Until it exists the only adapter is development-only and default-off, and ADR-0034 is Proposed: `AGENTS.md` asks for an approved ADR before a model integration, so the owner's acceptance of ADR-0034 is what this slice waits on |
+
+### Verification performed
+
+Domain, use-case, adapter and console tests for readings, including
+`TestTenantIsolation*` at the use case, the repository and the audio store
+(Tenant A and Tenant B hold the same article and reading ids; the platform
+scope is refused). The loopback adapter is tested against real `httptest`
+servers: non-loopback endpoints, redirects, oversized and mistyped answers,
+deadlines and the failure pause. The console's reader story runs against a
+loopback stand-in model, and the relay story against every stage it crosses.
+`python3 scripts/api_catalogue/generate.py` regenerated the catalogue with
+eight `article-readings.*` rows (no other change), and
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-07 — ADR-0034 accepted by the owner
+
+The owner accepted ADR-0034 (article audio readings) in the session that
+built it. It is the first record in `docs/adr/` with `Status: Accepted`.
+The index's status rule said every record stays `Proposed` until the named
+gate ratifies it, which would have made the acceptance impossible to record
+before G0; the rule now also admits an explicit owner acceptance, provided
+the record's "Ratified at" section says when and what it covers. ADR-0034's
+says: the decisions are accepted; the code stays Proposed under the
+implementation exception; the adapter stays development-only and default-off;
+a production provider stays WP-5.4's at G5; G0 still reviews the record.
+
+This closes the part of N-68 that waited on the owner. The rest of N-68 —
+registering `article.reading.synthesize.v1` in the model task registry with
+its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
+changed: no code, no route, no identifier.
+

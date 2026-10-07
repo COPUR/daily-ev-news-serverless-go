@@ -2,7 +2,7 @@
 
 Status: Proposed target architecture; no production cutover is authorized
 
-Last reviewed: 2026-09-07
+Last reviewed: 2026-10-07
 
 This package defines the decision-ready blueprint for a separate Go-native AWS
 serverless repository. It is not implementation-ready until Gate G0 resolves the
@@ -33,6 +33,7 @@ project plan.
 | [Tenant access implementation plan](TENANT_ACCESS_IMPLEMENTATION_PLAN.md) | Route-to-operation matrix for every current capability by target access class (tenant-member, platform reference, platform administration, bootstrap, system, public), grant register and slice sequence |
 | [Invariants and boundaries](INVARIANTS_AND_BOUNDARIES.md) | Where each business and tenancy invariant is enforced and which test proves it, and which boundaries are checked at build time versus runtime |
 | [Operator surfaces](operator-surfaces/README.md) | Per-context operator surfaces derived from code under ADR-0033 decision 3: transition tables, routes, refusal sets, actors and screens, indexed in pipeline order |
+| [Local development](../LOCAL_DEVELOPMENT.md) | Running the whole pipeline on one machine through the local operator console: `make run-local`, the business story through the pages, the harness-only Relay stage, what runs in memory and what cannot run before G0 |
 | [Target API catalogue](../api/API_CATALOGUE.md) | Proposed `/v1` operation inventory with signatures, security profiles, boundaries, current-route dispositions (WP-0.1 seed), delivery alignment and the generated OpenAPI skeleton; lives under `docs/api/` until WP-1.3 creates `contracts/` |
 | [Diagram catalogue](diagrams/README.md) | Frozen pre-Pool PlantUML/SVG provenance baseline and explicit historical-view limitations; current narrative architecture controls |
 

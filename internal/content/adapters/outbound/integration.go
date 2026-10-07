@@ -31,8 +31,10 @@ type Publication struct {
 }
 
 // Origin is the provenance a fact needs and an aggregate does not hold: which
-// cell produced it and at which context authority epoch. It comes from the
-// composition root and from the admitted context, not from a caller.
+// cell produced it and at which context authority epoch. The outbox renders it
+// at commit from the store's cell, which the composition root names, and from
+// the fences the command was admitted under (ToOutboxRecords), never from a
+// caller and never from the relay that later sends the fact.
 //
 // Placement is the cell, named as the shared kernel names it. It is routing
 // metadata and never business authority.

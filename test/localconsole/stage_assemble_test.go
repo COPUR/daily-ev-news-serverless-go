@@ -36,7 +36,7 @@ func assembleHarness(t *testing.T) (*stageHarness, *assembleStage) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage, err = newAssembleStage(source, clock, log)
+		stage, err = newAssembleStage(source, clock, log, "cell-local")
 		if err != nil {
 			t.Fatal(err)
 		}

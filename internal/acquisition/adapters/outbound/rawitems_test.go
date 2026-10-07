@@ -105,11 +105,8 @@ func TestRawItemStoreRefusesATamperedBody(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 
-	partition, err := outbound.PolicyPartitionKey(pair.A.Context.Scope())
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(root, partition, id.String()+".json")
+	// The tenant directory is the tenant identifier itself.
+	path := filepath.Join(root, tenanttest.TenantARaw, id.String()+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

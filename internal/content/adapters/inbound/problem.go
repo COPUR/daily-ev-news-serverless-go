@@ -66,6 +66,43 @@ func statusFor(err error) (int, problem) {
 	case errors.Is(err, application.ErrMediaUnavailable):
 		return http.StatusServiceUnavailable, problem{"media_unavailable", "the media gateway could not be reached"}
 
+	// Article readings (ADR-0034).
+	case errors.Is(err, application.ErrReadingNotFound):
+		return http.StatusNotFound, problem{"reading_not_found", "no such reading of this article"}
+
+	case errors.Is(err, application.ErrNoRendering):
+		return http.StatusNotFound, problem{"reading_has_no_rendering", "the reading holds no rendering yet"}
+
+	case errors.Is(err, application.ErrReadingLimit):
+		return http.StatusConflict, problem{"reading_limit_reached", "the article holds as many readings as it may"}
+
+	case errors.Is(err, domain.ErrReadingRequiresApproval):
+		return http.StatusConflict, problem{"reading_requires_approval", "an article is read aloud once a person has approved it"}
+
+	case errors.Is(err, domain.ErrRenderingNotCurrent):
+		return http.StatusConflict, problem{"rendering_not_current", "the rendering named is not the reading's current one"}
+
+	case errors.Is(err, domain.ErrReadingIllegalTransition):
+		return http.StatusConflict, problem{"reading_illegal_transition", "the reading's state does not allow this operation"}
+
+	case errors.Is(err, application.ErrUnsupportedVoice):
+		return http.StatusUnprocessableEntity, problem{"unsupported_voice", "the voice is not one the synthesizer answers for"}
+
+	case errors.Is(err, application.ErrSpeechUnavailable):
+		return http.StatusServiceUnavailable, problem{"speech_unavailable", "the speech synthesizer could not render the script; nothing was recorded"}
+
+	case errors.Is(err, application.ErrAudioUnavailable):
+		return http.StatusServiceUnavailable, problem{"audio_unavailable", "the rendering's bytes could not be stored or read"}
+
+	case errors.Is(err, domain.ErrInvalidScript):
+		return http.StatusBadRequest, problem{"invalid_script", "the script is empty, too long or not valid text"}
+
+	case errors.Is(err, domain.ErrInvalidSynthesisSettings):
+		return http.StatusBadRequest, problem{"invalid_synthesis_settings", "the voice or speed is outside what a reading accepts"}
+
+	case errors.Is(err, domain.ErrInvalidReadingDecision):
+		return http.StatusBadRequest, problem{"invalid_reading_decision", "a rejection records a bounded reason"}
+
 	case errors.Is(err, application.ErrInvalidCommand):
 		return http.StatusBadRequest, problem{"invalid_request", "the request is not a valid editorial command"}
 

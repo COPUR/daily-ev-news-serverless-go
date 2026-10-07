@@ -32,6 +32,16 @@ func requestOf(t *testing.T) TenantProvisioningRequest {
 	return request
 }
 
+// unseen is the ledger's answer for an identifier it has never reserved.
+func unseen(t *testing.T, tenant sk.TenantId) TenantIdStanding {
+	t.Helper()
+	standing, err := NewTenantIdStanding(sk.TenantScope(tenant), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return standing
+}
+
 func TestParseRequestHash(t *testing.T) {
 	t.Parallel()
 	hash := mustRequestHash(t, "  SHA256:"+strings.Repeat("AB", 32)+"  ")
@@ -83,7 +93,7 @@ func TestProvisioningYieldsNoScopeBeforeItCompletes(t *testing.T) {
 	t.Parallel()
 	request := requestOf(t)
 
-	reserved, err := request.ReserveTenantId()
+	reserved, err := request.ReserveTenantId(unseen(t, tt.TenantA()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +136,7 @@ func TestProvisioningYieldsNoScopeBeforeItCompletes(t *testing.T) {
 // tenant and no other.
 func TestProvisioningCompletionRequiresItsOwnReceipt(t *testing.T) {
 	t.Parallel()
-	reserved, err := requestOf(t).ReserveTenantId()
+	reserved, err := requestOf(t).ReserveTenantId(unseen(t, tt.TenantA()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +172,7 @@ func TestProvisioningCompletionRequiresItsOwnReceipt(t *testing.T) {
 func TestProvisioningTransitionTable(t *testing.T) {
 	t.Parallel()
 	requested := requestOf(t)
-	reserved, err := requested.ReserveTenantId()
+	reserved, err := requested.ReserveTenantId(unseen(t, tt.TenantA()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +205,9 @@ func TestProvisioningTransitionTable(t *testing.T) {
 		"zero":      {},
 	}
 	transitions := map[string]func(TenantProvisioningRequest) (TenantProvisioningRequest, error){
-		"reserve":  func(r TenantProvisioningRequest) (TenantProvisioningRequest, error) { return r.ReserveTenantId() },
+		"reserve": func(r TenantProvisioningRequest) (TenantProvisioningRequest, error) {
+			return r.ReserveTenantId(unseen(t, tt.TenantA()))
+		},
 		"complete": func(r TenantProvisioningRequest) (TenantProvisioningRequest, error) { return r.Complete(second) },
 		"reject":   func(r TenantProvisioningRequest) (TenantProvisioningRequest, error) { return r.Reject() },
 	}
@@ -250,5 +262,83 @@ func TestProvisioningStateString(t *testing.T) {
 		if got := state.String(); got != want {
 			t.Errorf("state %d: want %q, got %q", state, want, got)
 		}
+	}
+}
+
+// The ledger's standing decides whether an identifier may be reserved. Only
+// an identifier the ledger has never seen may; a reserved one (Tenant A is
+// live) and a tombstoned one are both refused with the same typed error, and
+// neither refusal moves the request. Tenant B's standing cannot be offered
+// for Tenant A's request, and neither can a standing nobody read.
+func TestTenantIsolationReserveTenantIdFollowsTheLedger(t *testing.T) {
+	t.Parallel()
+	scopeA := sk.TenantScope(tt.TenantA())
+	reserved, err := NewTenantIdStanding(scopeA, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tombstoned, err := NewTenantIdStanding(scopeA, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := requestOf(t)
+	for name, standing := range map[string]TenantIdStanding{"reserved": reserved, "tombstoned": tombstoned} {
+		if _, err := request.ReserveTenantId(standing); !errors.Is(err, ErrTenantIdNotReusable) {
+			t.Errorf("%s: want ErrTenantIdNotReusable, got %v", name, err)
+		}
+	}
+	if request.State() != ProvisioningRequested {
+		t.Fatalf("a refused check moved the request to %v", request.State())
+	}
+	for name, standing := range map[string]TenantIdStanding{
+		"tenant B's standing": unseen(t, tt.TenantB()),
+		"a zero standing":     {},
+	} {
+		if _, err := request.ReserveTenantId(standing); !errors.Is(err, ErrInvalidTenantIdStanding) {
+			t.Errorf("%s: want ErrInvalidTenantIdStanding, got %v", name, err)
+		}
+	}
+	if _, err := request.ReserveTenantId(unseen(t, tt.TenantA())); err != nil {
+		t.Fatalf("an unseen identifier: %v", err)
+	}
+}
+
+func TestTenantIdStanding(t *testing.T) {
+	t.Parallel()
+	scopeA := sk.TenantScope(tt.TenantA())
+	cases := []struct {
+		name                   string
+		reserved, tombstoned   bool
+		provisioning, admitted bool
+	}{
+		{"unseen", false, false, true, false},
+		{"reserved", true, false, false, true},
+		{"tombstoned", true, true, false, false},
+	}
+	for _, c := range cases {
+		standing, err := NewTenantIdStanding(scopeA, c.reserved, c.tombstoned)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if standing.IsZero() || !standing.Scope().Equal(scopeA) || standing.IsReserved() != c.reserved || standing.IsTombstoned() != c.tombstoned {
+			t.Errorf("%s: the standing does not say what it was built from", c.name)
+		}
+		if standing.PermitsProvisioning() != c.provisioning || standing.PermitsAdmission() != c.admitted {
+			t.Errorf("%s: provisioning %v admission %v, want %v %v", c.name,
+				standing.PermitsProvisioning(), standing.PermitsAdmission(), c.provisioning, c.admitted)
+		}
+	}
+	if _, err := NewTenantIdStanding(scopeA, false, true); !errors.Is(err, ErrInvalidTenantIdStanding) {
+		t.Errorf("a tombstone without a reservation: want ErrInvalidTenantIdStanding, got %v", err)
+	}
+	if _, err := NewTenantIdStanding(sk.PlatformScope(), false, false); !errors.Is(err, ErrInvalidTenantIdStanding) {
+		t.Errorf("the platform scope: want ErrInvalidTenantIdStanding, got %v", err)
+	}
+	if _, err := NewTenantIdStanding(sk.DataScope{}, false, false); !errors.Is(err, sk.ErrScopeMissing) {
+		t.Errorf("an unset scope: want ErrScopeMissing, got %v", err)
+	}
+	var zero TenantIdStanding
+	if !zero.IsZero() || zero.PermitsProvisioning() || zero.PermitsAdmission() {
+		t.Error("the zero standing permits something")
 	}
 }

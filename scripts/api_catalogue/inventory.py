@@ -213,6 +213,45 @@ op("dedup-runs.request", CNT, "POST", "/v1/dedup-runs", "Request a deterministic
    profile="SP-TC", grant="editorial:admin", idem=IDEMP, fn="FN-API-03 `content-api` → Q-04", ms="M5 / G5", contracts=["CMD-DED-001", "EVT-DED-001"],
    notes="Duplicate resolution has no HTTP surface of its own; Content owns the command")
 
+# Article readings (ADR-0034): a spoken rendering of an approved revision, made
+# by a speech model and accepted or rejected by a named person. The harness
+# mounts these under /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3).
+READING = ("readingId", "path", "string", True, "Opaque reading ID (ard_)")
+ARTICLE = ("articleId", "path", "string", True, "Opaque article ID")
+READINGS_NOTE = "Harness route shape is /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3)"
+op("article-readings.create", CNT, "POST", "/v1/articles/{articleId}/readings", "Start an audio reading of the article's approved revision",
+   params=[ARTICLE], body="ReadingCreate",
+   responses={"201": ("Reading", "SCRIPT; bound to the approved revision, its content hash and locale"), "409": ("Problem", "Article not approved, or the reading limit reached")},
+   profile="SP-TC", grant="editorial:review", idem="Server-minted reading ID", fn="FN-API-16 `content-editorial-api`", ms="M5 / G5", notes=READINGS_NOTE)
+op("article-readings.list", CNT, "GET", "/v1/articles/{articleId}/readings", "An article's readings, oldest first; at most 20, so no cursor",
+   params=[ARTICLE], responses={"200": ("ReadingList", "Each with its stale flag derived at read time")},
+   profile="SP-TR", grant="news:read", fn="FN-API-16 `content-editorial-api`", ms="M5 / G5", notes=READINGS_NOTE)
+op("article-readings.get", CNT, "GET", "/v1/articles/{articleId}/readings/{readingId}", "One reading: script, settings, the model's rendering and the person's decision",
+   params=[ARTICLE, READING], responses={"200": ("Reading", "Hashes and claims, never bytes")},
+   profile="SP-TR", grant="news:read", fn="FN-API-16 `content-editorial-api`", ms="M5 / G5", notes=READINGS_NOTE)
+op("article-readings.script", CNT, "POST", "/v1/articles/{articleId}/readings/{readingId}/script", "Replace the script and the synthesis settings; never changes the article",
+   params=[ARTICLE, READING], body="ReadingScript",
+   responses={"200": ("Reading", "SCRIPT; a rejected reading returns to SCRIPT"), "409": ("Problem", "Stale version, or a proposal awaiting a decision")},
+   profile="SP-TC", grant="editorial:review", idem=VER, fn="FN-API-16 `content-editorial-api`", ms="M5 / G5", notes=READINGS_NOTE)
+op("article-readings.synthesize", CNT, "POST", "/v1/articles/{articleId}/readings/{readingId}/synthesis", "Ask the speech model for a rendering of the current script and settings",
+   params=[ARTICLE, READING], body="ReadingVersion",
+   responses={"200": ("Reading", "PROPOSED with the model's rendering; the harness answers synchronously"), "503": ("Problem", "speech_unavailable; nothing recorded, the script kept")},
+   profile="SP-TC", grant="editorial:review", idem=VER, fn="FN-API-16 `content-editorial-api`", ms="M5 / G5",
+   notes="Target shape is 202 CommandAccepted (UX-001); one call, one deadline, no retry, development-only adapter (ADR-0034 decisions 5 and 8)")
+op("article-readings.accept", CNT, "POST", "/v1/articles/{articleId}/readings/{readingId}/acceptance", "A named person accepts the rendering they heard, named by its audio hash",
+   params=[ARTICLE, READING], body="ReadingAcceptance",
+   responses={"200": ("Reading", "ACCEPTED, final"), "409": ("Problem", "Stale version, or the hash is not the current rendering's")},
+   profile="SP-TCX", grant="editorial:review", idem=VER, fn="FN-API-16 `content-editorial-api`", ms="M5 / G5",
+   notes="A service principal is refused; no body names its actor")
+op("article-readings.reject", CNT, "POST", "/v1/articles/{articleId}/readings/{readingId}/rejection", "A named person rejects the rendering, with the reason",
+   params=[ARTICLE, READING], body="ReadingRejection",
+   responses={"200": ("Reading", "REJECTED; editing the script starts over")},
+   profile="SP-TC", grant="editorial:review", idem=VER, fn="FN-API-16 `content-editorial-api`", ms="M5 / G5", notes=READINGS_NOTE)
+op("article-readings.audio", CNT, "GET", "/v1/articles/{articleId}/readings/{readingId}/audio", "The rendering's exact bytes, for the tenant's own client",
+   params=[ARTICLE, READING], responses={"200": ("AudioBytes", "audio/wav, nosniff, no-store; re-hashed before it is served")},
+   profile="SP-TR", grant="news:read", fn="harness only", ms="M5 / G5",
+   notes="FN-API-16 serves no bytes; the target reads a rendering through FN-API-14 `object-read-api-<context>` (ADR-0017)")
+
 # -------------------------------------------------------------------- workflow
 WFL = "Workflow operations (operations-api)"
 op("runs.preflight.get", WFL, "GET", "/v1/runs/preflight", "Required and warning cross-checks before starting a run",

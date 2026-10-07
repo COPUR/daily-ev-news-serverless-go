@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
@@ -307,5 +308,49 @@ func TestErrorRendersWithAndWithoutDetail(t *testing.T) {
 func TestHumanProvenanceRequiresAnActor(t *testing.T) {
 	if _, err := domain.HumanProvenance(domain.ActorId{}); !errors.Is(err, domain.ErrInvalidActor) {
 		t.Errorf("err = %v, want ErrInvalidActor", err)
+	}
+}
+
+// DKP-10 fixed MaxProposalBytes at 32,768 before the outbox size fixture that
+// relies on it (P-04). The bound is inclusive; one byte more, an empty
+// proposal and invalid UTF-8 are refused, and a refusal changes nothing.
+func TestEnrichmentProposalsAreBoundedInBytes(t *testing.T) {
+	if domain.MaxProposalBytes != 32_768 {
+		t.Fatalf("MaxProposalBytes is %d; changing it is a clause 7 budget question", domain.MaxProposalBytes)
+	}
+	model, err := domain.ModelProvenance("bedrock", "claude-x", "summarise")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, proposal := range map[string]string{
+		"empty":                     "",
+		"white space":               " \n\t ",
+		"one too many":              strings.Repeat("p", domain.MaxProposalBytes+1),
+		"invalid":                   "a\xffb",
+		"multi-byte over the bound": strings.Repeat("é", domain.MaxProposalBytes/2) + "x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			before := h.article.Version()
+			_, err := h.article.ProposeEnrichment(model, proposal, before, h.tick())
+			if !errors.Is(err, domain.ErrInvalidProposal) {
+				t.Fatalf("err = %v, want ErrInvalidProposal", err)
+			}
+			if h.article.Version() != before {
+				t.Fatal("a refused proposal moved the version")
+			}
+			if strings.Contains(err.Error(), proposal) && proposal != "" {
+				t.Fatal("the refusal repeats the model output")
+			}
+		})
+	}
+	h := newHarness(t)
+	events, err := h.article.ProposeEnrichment(model, strings.Repeat("p", domain.MaxProposalBytes), h.article.Version(), h.tick())
+	if err != nil {
+		t.Fatalf("a proposal at the bound was refused: %v", err)
+	}
+	proposed, ok := events[0].(domain.EnrichmentProposed)
+	if !ok || len(proposed.Proposal) != domain.MaxProposalBytes {
+		t.Fatalf("the proposal at the bound was not recorded whole: %T", events[0])
 	}
 }

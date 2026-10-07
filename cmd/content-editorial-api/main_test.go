@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
+	"errors"
 	"testing"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 )
 
 // The composition root's fence. The local development principal source is off
@@ -11,9 +15,36 @@ import (
 
 const validKeyHex = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 
+// cursorKeySpec is a fixed test cursor key, built at run time so no key
+// material is written in this file.
+func cursorKeySpec(id string, fill byte, n int) string {
+	return id + ":" + hex.EncodeToString(bytes.Repeat([]byte{fill}, n))
+}
+
 func withAdmission(t *testing.T) {
 	t.Helper()
 	t.Setenv("TENANT_ADMISSION_ENDPOINT", "https://tenant-admission.invalid/admission")
+	t.Setenv("CONTENT_API_CELL_ID", "cell-01")
+	t.Setenv(cursorKeyVariable, cursorKeySpec("k1", 0x5a, 32))
+}
+
+func TestLoadConfigRequiresTheCellThatCommitsAFact(t *testing.T) {
+	t.Setenv("TENANT_ADMISSION_ENDPOINT", "https://tenant-admission.invalid/admission")
+	t.Setenv(cursorKeyVariable, cursorKeySpec("k1", 0x5a, 32))
+	for _, bad := range []string{"", "cell#01", "cell 01"} {
+		t.Setenv("CONTENT_API_CELL_ID", bad)
+		if _, err := loadConfig(); err == nil {
+			t.Errorf("CONTENT_API_CELL_ID %q was accepted", bad)
+		}
+	}
+	t.Setenv("CONTENT_API_CELL_ID", "cell-01")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if cfg.cell.String() != "cell-01" {
+		t.Fatalf("the configured cell is %q", cfg.cell)
+	}
 }
 
 func TestLoadConfigLeavesTheLocalPrincipalSourceOffByDefault(t *testing.T) {
@@ -173,6 +204,63 @@ func TestLoadConfigRefusesTheCoverAssetAllowlistInADeployedRuntime(t *testing.T)
 
 			if _, err := loadConfig(); err == nil {
 				t.Fatalf("the cover-asset allowlist was accepted with %s set", marker)
+			}
+		})
+	}
+}
+
+// The page-cursor keys (NFR-CAP-009, DKP-17). There is no default key: a
+// process without one does not start, and one with a short or malformed key
+// does not either.
+
+func TestLoadConfigReadsTheCursorKeysAndTheirRotation(t *testing.T) {
+	withAdmission(t)
+	t.Setenv(cursorKeyVariable, cursorKeySpec("k2", 0x5b, 32))
+	t.Setenv(cursorPreviousKeyVariable, cursorKeySpec("k1", 0x5a, 32))
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if ids := cfg.cursorKeys.KeyIds(); len(ids) != 2 || ids[0] != "k2" || ids[1] != "k1" {
+		t.Fatalf("cursor key ids = %v, want the signing key k2 then the previous key k1", ids)
+	}
+}
+
+func TestLoadConfigFailsClosedWithoutAUsableCursorKey(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  error
+	}{
+		{"unset", "", cursor.ErrKeyMissing},
+		{"blank", "   ", cursor.ErrKeyMissing},
+		{"one byte short", cursorKeySpec("k1", 0x5a, 31), cursor.ErrKeyInvalid},
+		{"no key id", hex.EncodeToString(bytes.Repeat([]byte{0x5a}, 32)), cursor.ErrKeyInvalid},
+		{"not hex", "k1:" + string(bytes.Repeat([]byte{'q'}, 64)), cursor.ErrKeyInvalid},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			withAdmission(t)
+			t.Setenv(cursorKeyVariable, tc.value)
+			if _, err := loadConfig(); !errors.Is(err, tc.want) {
+				t.Fatalf("loadConfig = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// In a deployed runtime the environment is not a key source. The only key
+// source this repository has is the development one, so the deployable
+// refuses to start there until a secret-store key ring exists, even with a
+// well-formed key and no other development mechanism enabled.
+func TestLoadConfigRefusesTheEnvironmentCursorKeyInADeployedRuntime(t *testing.T) {
+	for _, marker := range deployedRuntimeMarkers {
+		t.Run(marker, func(t *testing.T) {
+			withAdmission(t)
+			t.Setenv(marker, "content-editorial-api")
+			if _, err := loadConfig(); !errors.Is(err, cursor.ErrDeployedRuntime) {
+				t.Fatalf("loadConfig with %s set = %v, want the deployed-runtime refusal", marker, err)
 			}
 		})
 	}

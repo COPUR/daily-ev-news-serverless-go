@@ -131,30 +131,18 @@ func TestARedeliveredFailedPassIsTheSameFact(t *testing.T) {
 }
 
 // AC-2.1 through the slice: the service's abandon path leaves a RunFailed in
-// the outbox, and exactly one of the pass's facts crosses the boundary.
+// the outbox, and exactly one of the pass's facts crosses the boundary: the
+// message the commit rendered, as a relay reads it through the pending index.
 func TestAPassThatCannotReadItsCandidatesIsAnnouncedAsFailed(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{err: errors.New("the projection is unavailable")})
 
 	result, err := svc.RunDedup(context.Background(), p.A.Context, application.RunDedupCommand{})
 	if !errors.Is(err, application.ErrRefused) || result.RunId == "" {
 		t.Fatalf("a broken pass answered %+v, %v", result, err)
 	}
-	pending, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var crossed []outbound.Publication
-	for _, record := range pending {
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope, failedOrigin(), "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("ToIntegrationEvent(%s): %v", record.EventName, err)
-		}
-		if ok {
-			crossed = append(crossed, publication)
-		}
-	}
+	crossed := relayFor(t, store, p.A.Tenant, at)
 	if len(crossed) != 1 {
 		t.Fatalf("%d facts crossed the boundary, want 1", len(crossed))
 	}
@@ -162,19 +150,29 @@ func TestAPassThatCannotReadItsCandidatesIsAnnouncedAsFailed(t *testing.T) {
 		RunId: result.RunId, ThresholdBits: domain.DefaultThresholdBits, CandidateCount: 0,
 		Outcome: "FAILED", TerminalReason: "the candidate source was unreadable",
 	}
-	if got, ok := crossed[0].Payload.(events.DedupRunCompletedV1); !ok || got != want {
-		t.Errorf("the payload is %+v, want %+v", crossed[0].Payload, want)
+	if got := sentPayload(t, crossed[0]); got != want {
+		t.Errorf("the payload is %+v, want %+v", got, want)
 	}
 	if crossed[0].Envelope.IdempotencyKey != result.RunId || crossed[0].Envelope.Scope.TenantId != p.A.Tenant.String() {
 		t.Errorf("the envelope is %+v", crossed[0].Envelope)
 	}
 }
 
+// sentPayload decodes the EVT-DED-001 payload of one relayed message.
+func sentPayload(t *testing.T, msg outbound.OutboxMessage) events.DedupRunCompletedV1 {
+	t.Helper()
+	payload, err := events.DecodePayload[events.DedupRunCompletedV1](msg.Envelope)
+	if err != nil {
+		t.Fatalf("the relayed message does not decode: %v", err)
+	}
+	return payload
+}
+
 // AC-2.5: a completed pass is announced exactly as before: outcome COMPLETED
 // and no terminal reason.
 func TestACompletedPassIsStillAnnouncedAsCompleted(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{items: map[string][]domain.Candidate{
 		p.A.Scope.String(): {
 			candidate(t, 1, "https://news.example/corridor", "Corridor opens", "The corridor opens in March.", at),
@@ -185,20 +183,7 @@ func TestACompletedPassIsStillAnnouncedAsCompleted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunDedup: %v", err)
 	}
-	pending, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var crossed []outbound.Publication
-	for _, record := range pending {
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope, failedOrigin(), "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("ToIntegrationEvent(%s): %v", record.EventName, err)
-		}
-		if ok {
-			crossed = append(crossed, publication)
-		}
-	}
+	crossed := relayFor(t, store, p.A.Tenant, at)
 	want := events.DedupRunCompletedV1{
 		RunId: result.RunId, ThresholdBits: domain.DefaultThresholdBits, CandidateCount: 2,
 		ClusterCount: 1, DuplicateCount: 1, Outcome: "COMPLETED",
@@ -206,8 +191,8 @@ func TestACompletedPassIsStillAnnouncedAsCompleted(t *testing.T) {
 	if len(crossed) != 1 {
 		t.Fatalf("%d facts crossed the boundary, want 1", len(crossed))
 	}
-	if got, ok := crossed[0].Payload.(events.DedupRunCompletedV1); !ok || got != want {
-		t.Errorf("the payload is %+v, want %+v", crossed[0].Payload, want)
+	if got := sentPayload(t, crossed[0]); got != want {
+		t.Errorf("the payload is %+v, want %+v", got, want)
 	}
 }
 

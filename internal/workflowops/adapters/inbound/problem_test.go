@@ -46,6 +46,10 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		{"retry exhausted", domain.ErrRetryExhausted, http.StatusConflict, codeRetryExhausted},
 		{"retry exhausted wrapped as refused", wrapped(application.ErrRefused, domain.ErrRetryExhausted), http.StatusConflict, codeRetryExhausted},
 
+		{"idempotency mismatch", application.ErrIdempotencyMismatch, http.StatusConflict, codeIdempotencyConflict},
+		{"idempotency mismatch from the domain", domain.ErrIdempotencyMismatch, http.StatusConflict, codeIdempotencyConflict},
+		{"idempotency mismatch wrapping the domain's", wrapped(application.ErrIdempotencyMismatch, domain.ErrIdempotencyMismatch), http.StatusConflict, codeIdempotencyConflict},
+
 		{"reason required", domain.ErrInvalidReason, http.StatusUnprocessableEntity, codeReasonRequired},
 		{"reason required wrapped as refused", wrapped(application.ErrRefused, domain.ErrInvalidReason), http.StatusUnprocessableEntity, codeReasonRequired},
 

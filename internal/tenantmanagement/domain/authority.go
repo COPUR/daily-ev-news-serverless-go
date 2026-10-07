@@ -173,6 +173,15 @@ func (b TenantAuthorityBinding) Phase() AuthorityPhase { return b.phase }
 // writer.
 func (b TenantAuthorityBinding) AuthorityEpoch() uint64 { return b.epoch }
 
+// Incoming returns the successor a transfer in flight will hand authority
+// to, if any. It holds no authority until the transfer completes.
+func (b TenantAuthorityBinding) Incoming() (WriterId, bool) {
+	if b.phase != AuthorityTransferring {
+		return WriterId{}, false
+	}
+	return b.incoming, true
+}
+
 // IsWrittenBy reports whether this writer holds authority. The zero binding
 // answers no to everyone, so an unbound context has no writer rather than any
 // writer.
