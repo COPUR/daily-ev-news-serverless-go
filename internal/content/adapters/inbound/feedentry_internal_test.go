@@ -125,8 +125,8 @@ func TestTheLanguageIsItsPrimarySubtag(t *testing.T) {
 }
 
 // The translation reads untrusted bytes. Whatever they are, it answers with
-// an item or an error, and an item's text is valid UTF-8 with no tag left in
-// its headline.
+// an item or an error without panicking, and an item has a headline and a
+// body, both valid UTF-8. It runs in make verify (test-fuzz).
 func FuzzTranslateFeedEntry(f *testing.F) {
 	for _, seed := range []string{
 		`<title>t</title><description><![CDATA[<p>b</p>]]></description>`,
