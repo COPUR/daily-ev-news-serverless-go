@@ -3258,3 +3258,65 @@ registering `article.reading.synthesize.v1` in the model task registry with
 its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
+
+## 2026-10-07 — N-67, step 1: Content's admission client reports by code
+
+The first of N-67's per-context pull requests. Content's admission client
+(`internal/content/adapters/outbound/admission.go`) returned untyped errors
+for every way Tenant Management can fail to admit, and the editorial refusal
+line logged them as `not_admitted <- *fmt.wrapError <- …`: the code of the
+refusal, and only the Go type of what went wrong behind it.
+
+**The shape, recorded as N-67 asks of its first pull request.** Each context
+declares its own port error in `application`; `sharedkernel.Error` is not
+extended. Content already has one, `application.Error`, which its inbound
+`typedCause` renders by code and detail, so no new type is introduced: four
+codes join its closed set, and `application.PortError(code, cause)` is the
+only constructor an outbound adapter uses. The detail is looked up from the
+code, so an adapter cannot write one, and the cause is kept for `errors.Is`
+and `errors.As` without its text entering the message.
+
+| Code | Detail (fixed) | Was |
+| --- | --- | --- |
+| `editorial_admission_principal_unverified` | admission was asked for an unverified principal | `errors.New` |
+| `editorial_admission_unavailable` | tenant management did not answer | `fmt.Errorf` over the transport error, whose text quotes the URL with the subject and tenant in its query; a refused redirect is this code too |
+| `editorial_admission_refused` | tenant management answered other than 200 | `fmt.Errorf` with the status |
+| `editorial_admission_malformed` | the admission answer is outside the v1 contract | `fmt.Errorf` over the decoder's refusal, the bare `sk.ParseTenantId` error, and two `errors.New` |
+
+**What did not change.** The caller's answer: every admission failure is still
+the one 403 `not_admitted` from `httpauth.TenantContextFor`, and the new test
+compares it byte for byte with a stubbed denial. The admission port is still
+`httpauth.AdmissionSource`; only what the Content adapter returns through it
+changed. `NewHTTPAdmission`'s own errors are configuration refusals at
+composition time, not failures through the port, and are out of scope.
+
+**Retryable is not carried.** N-67 says retryability is the adapter's
+judgement, as in `FetchError`. No caller retries admission: anything but a
+clear yes is a no within the request. A `Retryable` field would have no
+reader, so it is added when one exists, not before.
+
+**The fixtures, and one deviation from N-67's wording.** N-67 asks each of
+Tenant A, Tenant B and platform scope to assert its own scope on the line.
+An admission refusal happens before any scope is admitted, so the line has
+none to assert, and logging the asserted tenant would log the caller's
+input. `TestTenantIsolationAnAdmissionFailureIsLoggedByCodeAlone`
+(`test/editorial/admission_log_test.go`) instead drives the real client
+against a real far side for each fixture — Tenant A against a 503, Tenant B
+against an answer naming Tenant A, the platform path against an answer naming
+the magic tenant `global` — and asserts the stable code and detail are on the
+line while neither tenant's id, `global`, the subject, the far side's URL or
+its text is. `TestAnUnreachableAdmissionIsLoggedByCodeAlone` does the same
+for a far side that is not there. Both fail on the code at `5de2786` and
+pass on this change.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Acquisition's raw item store, Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, the `KeyError` decision, and HJ-20's and HJ-26's assertions | Still open. N-67 delivers one pull request per bounded context, and this one is Content's admission client only. Content's other outbound constructions (`integration.go`, `outbox.go`, `readings.go`) were not traced to the port boundary here |
+
+### Verification performed
+
+`go test ./internal/content/... ./test/editorial/...`, with the new tests also
+run against the unchanged adapter to confirm they fail there. `make verify`,
+and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
