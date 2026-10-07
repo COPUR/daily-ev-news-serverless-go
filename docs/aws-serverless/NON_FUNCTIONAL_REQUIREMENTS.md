@@ -4,7 +4,7 @@ Status: Proposed quality-attribute register for the solutionized target; every
 numeric target is a hypothesis until it is recorded before benchmarking (WP-0.2,
 WP-0.4) and measured by the named gate
 
-Last reviewed: 2026-09-07
+Last reviewed: 2026-10-07
 
 This register consolidates the quality attributes that the package already
 states across the solution, security/reliability, Pool, CI/CD and Media
@@ -69,6 +69,7 @@ exist; the [Development plan](DEVELOPMENT_PLAN.md) explains how they are tested.
 | NFR-CAP-006 | Tenant cardinality per cell | Design one cell for up to 500 active tenants and 2,000 total (trial, suspended, offboarding included) before a cell-sizing review; `PER_TENANT` environment forecast keeps ≥30% headroom under 2,500 environments per 1,000 configured concurrency | WP-0.2 tenant population; G0 cell-sizing record; FN-WRK-21 preflight | G0, G9 | Tenant platform owner | Proposed | Pool §1; Security §15 (limits stated, cell target not) |
 | NFR-CAP-007 | Data growth and skew | 24-month per-tenant, per-context item and byte projection from WP-0.2; hot-key and partition tests at 10× the top-tenant share | Key/load plan; skew test | G2, G9 | Data owner | Proposed | DATA-004 (test stated, horizon not) |
 | NFR-CAP-008 | Workflow bounds | Step Functions Standard workflows ≤2,000 transitions with explicit task/execution timeouts and heartbeats; no indefinite approval wait | Workflow tests; IaC assertions | G2 | Workflow owner | Stated | Security §15 |
+| NFR-CAP-010 | Article reading bounds | A reading's script is at most 12,000 bytes, a rendering at most 96 MiB of one declared media type, an article holds at most 20 readings, one synthesis call has a 180 s deadline, speed is 500–2,000 per mille, and the local adapter pauses for 30 s after 3 consecutive failures; each exceeded bound is a refusal, never a truncation | Domain bound tests; adapter deadline, size and pause tests; listing bounded without a cursor | G1 | Domain architecture owner | Proposed | ADR-0034 decision 11, recorded before any measurement (P-04) |
 | NFR-CAP-009 | Page and result-set bounds | Every list operation bounds `limit` to 1–100 and returns an opaque signed cursor; an unbounded list, an unsigned or caller-forgeable cursor, and a caller-chosen page size above the maximum are each a violation | Contract test per list operation; route-catalogue rule in `repocheck` once one operation inventory exists on `main` | G1, G2 | Domain architecture owner | Proposed | WP-0.3 intake; the API conventions specify the limit but nothing makes exceeding it a violation, and NFR-CAP-001 bounds bytes, never records |
 
 ## 4. Tenant isolation and fairness (TEN)
@@ -102,6 +103,7 @@ exist; the [Development plan](DEVELOPMENT_PLAN.md) explains how they are tested.
 | NFR-SEC-012 | Auditability | Every authority-changing command, credential use, operator action on a tenant and break-glass event produces an immutable audit record with actor, target scope, reason and outcome; retention per policy | Audit-record schema tests | G2, G7A | Security owner | Stated | Security §4; Media §5.2 |
 | NFR-SEC-013 | Irreversible external effects | Receipt before effect; idempotent, ordered per connection; timeout yields `uncertain` and reconciliation, never a blind retry; zero duplicate publications | SLO-PUB-01; injected duplicate/crash/timeout | G6 | Publishing owner | Stated | SEC-PUB-001 |
 | NFR-SEC-014 | Break-glass | Separate client and grant, MFA, short TTL, reason and change reference, notification, immutable audit; access to a tenant credential additionally notifies the tenant administrator | Break-glass drill | G2, G7A | Security owner | Stated | Pool §5; Media §5.2 |
+| NFR-SEC-015 | Local model adapters are development-only | A model adapter that calls a developer-hosted endpoint is off unless its endpoint is named exactly, refuses any host that is not loopback, follows no redirect, bounds its deadline and response, sends no tenant or subject identifier, and is read by no deployable's configuration | Adapter construction tests (non-loopback refused, redirect refused, oversized response refused); deployed-configuration denial test G5 | G1, G5 | Security owner | Proposed | ADR-0029; ADR-0034 decision 5; AI-002, AI-05 |
 
 ## 6. Data integrity and consistency (DAT)
 
@@ -193,6 +195,7 @@ snapshot schedules and export windows are not application guarantees.
 | NFR-CMP-004 | Tenant export | A tenant can obtain an export of its data per participant, including the Media manifest (asset IDs, versions, hashes, keys, correlations) | Export drill | G7, G7A | Tenant platform owner | Stated | Pool §10; Media §10 |
 | NFR-CMP-005 | Licensing and provenance | Public upstream data is shared across tenants only where licensing, provenance, retention and deletion policy permit; Media license values are tenant-declared, never platform-determined | Classification review | G5, G7A | Product owner | Stated | Pool §4; Media §8 |
 | NFR-CMP-006 | Clean pipelines | No production data, credential or publishing capability is required in CI or fixtures; fixture manifests are sanitized and signed | Secret gate; WP-0.2 manifest | G1 | SRE owner | Stated | Project plan §8; CI/CD §11 |
+| NFR-CMP-008 | Model-rendered media handling | Audio a model renders from tenant text is Tenant-confidential: hashed on receipt, stored under the tenant's own scope, never decoded, rendered or executed by the server, served only through the tenant's authenticated route with a fixed media type, `nosniff` and `no-store`, and never given a public URL; the script text and the audio never appear in logs, traces, events or metrics | Store scope and hash tests; route header tests; log redaction tests | G1, G5 | Security owner; Domain owner (Content) | Proposed | ADR-0034 decisions 6 and 7; ADR-0017; ADR-0019; NFR-CMP-001; UX-002 |
 | NFR-CMP-007 | Compliance-first acquisition | Every source connector honours `robots.txt`, sends an honest identifiable `User-Agent`, never bypasses paywalls or authentication, treats an unavailable provider API as an unconfigured connector, and handles blocked sources through governed, approved channels without circumvention | Source-policy fixtures; connector contract tests; blocked-source continuity drill | G4 | Domain owner (Acquisition) | Stated (current platform principle 2; ADR-9) | Current platform principles; SEC-EPDK-001; Solution §8 |
 
 ## 13. Media and Documents (MED)
@@ -228,6 +231,7 @@ package before the benchmark or drill that measures them:
 | RPO/RTO confirmation per tier at representative volume | WP-2.7 drill, WP-9.3 | NFR-REC-001..005 |
 | Media rotation age, probe cadence, read-capability TTL | ADR-16, ADR-17 | NFR-MED-006/007, NFR-SEC-009 |
 | Vulnerability response service levels | Security owner at WP-1.1 | NFR-SEC-011 |
+| Article reading bounds: script bytes, audio bytes, readings per article, synthesis deadline, speed range, failure pause | ADR-0034 decision 11 (recorded 2026-10-07, before any measurement) | NFR-CAP-010, NFR-SEC-015 |
 
 ## 15. NFR-to-gate matrix
 

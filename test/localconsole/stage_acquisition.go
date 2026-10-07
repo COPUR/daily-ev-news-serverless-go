@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -15,8 +17,10 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
+	cntin "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpclient"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -71,6 +75,14 @@ type acquireStage struct {
 	// to that tenant on this request. It is gone when the process ends.
 	mu   sync.Mutex
 	runs map[string]map[string]acquisitionRunWire
+
+	// store and rawItems are the context's in-memory store and the raw item
+	// store behind the handler. The relay stage reads the outbox the commits
+	// here wrote, and Content's normalizer reads the bodies back; the item
+	// form writes a body there once the route has accepted its receipt. No
+	// page reads either.
+	store    *outbound.Store
+	rawItems *outbound.FileRawItemStore
 }
 
 // newAcquireStage builds Acquisition's real adapter over its in-memory store,
@@ -80,8 +92,22 @@ type acquireStage struct {
 // client's own and exist so a test can let an httptest server stand in for a
 // real host; the console passes none, so it reads the real internet or
 // nothing.
-func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, connectorOptions ...httpclient.Option) (*acquireStage, error) {
-	store := outbound.NewStore()
+//
+// The console's placement is the cell both acquisition stores commit in, as it
+// is the article store's: every fact they render at commit names it (DKP-13).
+func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, connectorOptions ...httpclient.Option) (*acquireStage, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, err
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := outbound.NewReferenceStore(cell)
+	if err != nil {
+		return nil, err
+	}
 	// The platform catalogue is seeded from the enablement record the way
 	// platform administration would file it (platform_sources.go): DATA-13
 	// in the target, written only by platform-source-api.
@@ -89,7 +115,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err != nil {
 		return nil, err
 	}
-	if err := seedPlatformSources(store, record, clock); err != nil {
+	if err := seedPlatformSources(refs, record, clock); err != nil {
 		return nil, err
 	}
 	// The connector seam. This is the one stage that reads the outside world
@@ -103,7 +129,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 		return nil, err
 	}
 	svc, err := application.NewService(
-		store.Policies(), store.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{},
+		store.Policies(), refs.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{},
 		application.WithConnector(outbound.NewFeedFetcher(connectorOptions...), rawItems),
 	)
 	if err != nil {
@@ -130,6 +156,7 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	return &acquireStage{
 		handler: handler, platform: platform, record: record, log: log, clock: clock,
 		ids: sk.RandomIdGenerator{}, runs: map[string]map[string]acquisitionRunWire{},
+		store: store, rawItems: rawItems,
 	}, nil
 }
 
@@ -747,13 +774,25 @@ func (s *acquireStage) actOnRun(w http.ResponseWriter, r *http.Request, c *Conso
 	expected, _ := strconv.ParseUint(values.Get("expectedVersion"), 10, 64)
 	body := map[string]any{"expectedVersion": expected}
 	var suffix string
+	var item *collectedItem
 	switch action {
 	case "item":
 		suffix = "/items"
-		body["rawItemId"] = "raw_" + s.ids.NewId()
+		// The item is rendered the way Content's normalizer expects a
+		// collected item to be (cntin.RawItem), and hashed here, at the moment
+		// of "reading". The receipt carries the hash and never the bytes, as
+		// the wire contract says; the bytes are kept in the console's raw
+		// item store below, once the route has accepted the receipt.
+		rendered, err := json.Marshal(cntin.RawItem{Headline: values.Get("headline"), Body: values.Get("body"), Locale: values.Get("locale")})
+		if err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		item = &collectedItem{id: "raw_" + s.ids.NewId(), body: rendered, hash: sk.ContentHashOf(rendered)}
+		body["rawItemId"] = item.id
 		body["sourceItemId"] = values.Get("sourceItemId")
 		body["objectClass"] = values.Get("objectClass")
-		body["contentHash"] = sk.ContentHashOf([]byte(values.Get("body"))).String()
+		body["contentHash"] = item.hash.String()
 		body["fetchedAt"] = s.clock.Now().UTC().Format(time.RFC3339)
 	case "complete":
 		suffix = "/completion"
@@ -770,7 +809,45 @@ func (s *acquireStage) actOnRun(w http.ResponseWriter, r *http.Request, c *Conso
 		return
 	}
 	s.rememberRun(tenant, rep)
+	if item != nil {
+		// Only after the route accepted the receipt for a path naming this
+		// tenant — its own proof that the operator was admitted to it — are
+		// the bytes filed under that tenant. A body that cannot be kept
+		// leaves the receipt standing as evidence pointing at nothing, which
+		// the relay will report as unreadable; the operator is told here.
+		if err := s.keepBody(r.Context(), tenant, *item); err != nil {
+			s.log.Error("localconsole: acquire: keeping a collected body", slog.String("error", err.Error()))
+			c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "internal_error", Message: "the receipt was recorded, but the collected bytes could not be kept"}, back)
+			return
+		}
+	}
 	http.Redirect(w, r, back+"?ok="+action, http.StatusSeeOther)
+}
+
+// collectedItem is what the item form produced: the identity the page minted,
+// the bytes it rendered and their hash.
+type collectedItem struct {
+	id   string
+	body []byte
+	hash sk.ContentHash
+}
+
+// keepBody files the bytes a receipt refers to under the tenant the route
+// admitted the operator to, so Content's normalizer can read them back by the
+// raw item id and check them against the receipt's hash. The store recomputes
+// the hash itself and refuses a body that does not match.
+func (s *acquireStage) keepBody(ctx context.Context, tenant string, item collectedItem) error {
+	tenantId, err := sk.ParseTenantId(tenant)
+	if err != nil {
+		return err
+	}
+	rawId, err := domain.ParseRawItemId(item.id)
+	if err != nil {
+		return err
+	}
+	return s.rawItems.Put(ctx, sk.TenantScope(tenantId), rawId, application.RawItem{
+		ContentHash: item.hash, MediaType: "application/json", Body: item.body,
+	})
 }
 
 // --- the console's memory of run replies ---------------------------------------
@@ -985,10 +1062,12 @@ const acquireTemplates = `
 <form method="post" action="/acquire/runs/{{$r.RunId}}/item" class="panel">
 <input type="hidden" name="expectedVersion" value="{{$r.Version}}">
 <strong>Record item</strong> <span class="muted">while FETCHING; not a transition, the aggregate's own guard</span>
-<p class="muted">The page mints the raw item id and posts the hash of the bytes below; the bytes are never stored. In the target the fetch worker records a receipt after reading; a receipt typed by a person is a fixture, not evidence.</p>
+<p class="muted">The page mints the raw item id, renders the item the way Content's normalizer expects a collected item (headline, body and locale as JSON), and posts the hash of those bytes; the bytes themselves go to the console's raw item store under this tenant once the route has accepted the receipt, where the <a href="/relay">Relay</a> reads them back. In the target the fetch worker records a receipt after reading; a receipt typed by a person is a fixture, not evidence.</p>
 <label>Source item id <input name="sourceItemId" required></label>
 <label>Object class <input name="objectClass" value="raw" required></label>
-<label>The bytes read <span class="muted">(hashed here, never sent)</span> <textarea name="body" required></textarea></label>
+<label>Headline <input name="headline" required></label>
+<label>Locale <select name="locale"><option value="tr">tr</option><option value="en">en</option></select></label>
+<label>Body <span class="muted">(the text the normalizer turns into a draft; hashed here, never sent to the route)</span> <textarea name="body" required></textarea></label>
 <button class="primary">Record item</button>
 </form>
 {{end}}

@@ -41,6 +41,7 @@ when it is added.
 | Application error register | `internal/workflowops/application/errors.go` |
 | Ports and result shapes | `internal/workflowops/application/ports.go` |
 | In-memory repository, cursor semantics, optimistic lock | `internal/workflowops/adapters/outbound/memory.go` |
+| Sealed page cursors: the key ring port, seal and open (DKP-17) | `internal/platform/cursor/{keyring.go,token.go}`; fixtures in `internal/workflowops/adapters/inbound/cursor_test.go` |
 | Routes, request bodies and the bounded decoder | `internal/workflowops/adapters/inbound/handler.go` |
 | The closed refusal set and `statusFor` | `internal/workflowops/adapters/inbound/problem.go` |
 | Wire types | `internal/workflowops/adapters/inbound/response.go` |
@@ -150,8 +151,8 @@ Base: `/v1/tenants/{tenantId}/runs`
 
 | Operation | Method and path | Use case | Grant | Success | Request | BOM row |
 | --- | --- | --- | --- | --- | --- | --- |
-| `runs.start` | `POST /runs` | `StartRun` | `pipeline:run` | `202`; `reused: true` on a key replay, same 202 | `idempotencyKey` (required), `runId` (optional, never offered on screen) | FN-API-08 `operations-api` (DIA §6; catalogue) |
-| `runs.list` (gap G-41) | `GET /runs?limit&cursor` | `ListRuns` | `pipeline:read` | `200` | `limit` clamped 25/100; `cursor` opaque | FN-API-01 `query-api` (catalogue, NEW); absent from DIA §6 |
+| `runs.start` | `POST /runs` | `StartRun` | `pipeline:run` | `202`; `reused: true` on a key replay (no `runId`, or the run's own), same 202; `409 idempotency_conflict` when the key already names a different run | `idempotencyKey` (required), `runId` (optional, never offered on screen) | FN-API-08 `operations-api` (DIA §6; catalogue) |
+| `runs.list` (gap G-41) | `GET /runs?limit&cursor` | `ListRuns` | `pipeline:read` | `200` | `limit` clamped 25/100; `cursor` opaque, sealed and bound to the tenant (DKP-17) | FN-API-01 `query-api` (catalogue, NEW); absent from DIA §6 |
 | `runs.get` | `GET /runs/{runId}` | `GetRun` | `pipeline:read` | `200` | — | FN-API-08 (DIA; catalogue) |
 | `runs.retry-stage` | `POST /runs/{runId}/stage-retries` | `RetryStage` | `pipeline:recover` | `202` | `expectedVersion` | FN-API-08 (DIA; catalogue; CMD-WFL-002) |
 | `runs.resume` (proposed; no operation ID) | `POST /runs/{runId}/resumption` | `ResumeRun` | `pipeline:recover`, person only | `202` | `expectedVersion`; no `actorId` — the actor is the admitted subject (ADR-0027 decision 8) | FN-API-08 by ADR-0027 decision 7; ID allocation owed |
@@ -189,8 +190,21 @@ Divergences reported, not resolved here:
   field, as Content's console posts bodies.
 - **`runs.list` filter and owner.** No state filter exists (`PageRequest` is
   `{Limit, Cursor}`); the catalogue lists `state?` and puts the operation on
-  `query-api`. The memory cursor is `RUN#<runId>`, plain text; pass it back
-  verbatim, never render it, drop it on tenant switch.
+  `query-api`. The store's own cursor is the runs index sort key,
+  `STARTED#<KeyTime>#RUN#<runId>` (DKP-07), and the store accepts only one it
+  would render. It never leaves the inbound adapter (NFR-CAP-009; DKP-17):
+  `listRuns` seals it with `internal/platform/cursor` into unpadded base64url
+  of a version byte, the signing key's id, the inner cursor and an
+  HMAC-SHA256 over the version, the key id, the admitted scope, the listing
+  name `workflowops.runs.list` and the inner cursor, and opens an incoming
+  one under the admitted scope before the use case runs. A forged,
+  truncated, non-canonical or garbage cursor, one issued to another tenant or
+  for another listing, and one signed by a key the ring has retired are all
+  `invalid_request` and never reach the store. The adapter requires a key
+  ring (`Options.CursorKeys`); no deployable serves this route today, and the
+  console's ring is `CONSOLE_CURSOR_KEY` / `CONSOLE_CURSOR_PREVIOUS_KEYS` or a
+  per-process key. Pass the cursor back verbatim, never render or parse it,
+  drop it on tenant switch.
 - **`expectedVersion` 0.** The application treats 0 as unchecked
   (`service.go`), unlike Content, where 0 is a deterministic conflict.
   Whether the adapter should refuse 0 on run mutations is the context owner's.
@@ -214,9 +228,10 @@ in the log with the tenant as an attribute. Presentation is keyed on the code.
 | `run_not_found` | 404 | no such run | `application.ErrNotFound` from Load, from Save when the row is gone, from `StartRun`'s race re-read. A run another tenant owns is the same answer |
 | `version_conflict` | 409 | the run has changed since the version this request names | `application.ErrVersionConflict` from `Service.load` (`ExpectedVersion != 0` and differs, `service.go`) and from the adapter's Save (`memory.go`); `domain.ErrVersionConflict` (storage) |
 | `illegal_transition` | 409 | the run's state does not allow this operation | `domain.ErrIllegalTransition` (`CheckTransition`; the `CompleteStage`/`StageFailed`/`Retry`/`Resume` guards); `domain.ErrStageNotMonotonic` (defensive). **Ordering rule:** `translate` wraps both as `workflow_version_conflict` (`service.go`) and `Error.Unwrap` exposes the cause, so the adapter matches the domain sentinel *before* `application.ErrVersionConflict`, or every illegal transition reads as a version conflict |
+| `idempotency_conflict` | 409 | this idempotency key was already used for a different run; a new run needs a new key | `application.ErrIdempotencyMismatch` (`workflow_idempotency_mismatch`) from `runs.start`: `StartRun`'s `replayOf` (`service.go`), on the key lookup and on the race re-read, when the command names a `runId` other than the run the key already holds in the admitted tenant; `domain.ErrIdempotencyMismatch` via `translate`. The catalogue's code (`API_CATALOGUE.md`, Idempotency row), in this adapter's `{code, message}` shape; the runs path family is still unreconciled (§9). The body and the log name neither run nor the key. Keys are per tenant, so another tenant's use of the same key is never a conflict. The claim also stores the first request's fingerprint (`RequestFingerprint`, DKP-07, DKB-13) as a record of it; the fingerprint does not decide a replay |
 | `retry_exhausted` | 409 | the stage has used its attempt budget; end the run | `domain.ErrRetryExhausted` from `Begin` (`run.go`) via begin, retry, resume; wrapped as `workflow_refused` |
 | `reason_required` | 422 | failing a stage or a run records why | `domain.ErrInvalidReason` from `StageFailed` and `Fail`; wrapped as `workflow_refused` |
-| `invalid_request` | 400 | the request is not a valid pipeline command | `application.ErrInvalidCommand` (idempotency key, supplied run id, path run id); `domain.ErrInvalidId` |
+| `invalid_request` | 400 | the request is not a valid pipeline command | `application.ErrInvalidCommand` (idempotency key; supplied run id — read before the key lookup, so a malformed one is refused on a replay too; path run id; a `runs.list` cursor that does not open under the admitted scope and listing: forged, truncated, another tenant's, another listing's, or signed by a retired key, DKP-17); `domain.ErrInvalidId` |
 | `invalid_request_body` | 400 / 413 | the request body could not be read as this operation's contract | the bounded strict decoder: an absent body, a truncated one, malformed JSON, a wrong-typed field, an unknown field, a second document; 413 over `DefaultMaxBodyBytes`. Each is logged under a fixed cause (`decodeCause`) |
 | `internal_error` | 500 | the request could not be completed | `application.ErrRefused` wrapping a port failure; `application.ErrMisconfigured`; `domain.ErrInvalidActor` (unreachable by a caller — `NewTenantContext` refuses an empty subject, `tenantcontext.go`); `domain.ErrInvalidStage`, `domain.ErrUnknownState` (storage); anything unmatched |
 
@@ -225,13 +240,13 @@ Two-step conflict, as in Content: a stale screen's second click is
 appears only once the client has re-read and sent the current version with a
 verb the state forbids. Both are screen states; neither is auto-retried.
 
-Declared and deliberately absent from the wire: `workflow_idempotency_mismatch`
-(both registers; no producing code path — the "same key, different parameters
-is refused" claim in `run.go` is not implemented; a second start with the
-same key and a different `runId` returns the existing run as reused) and
-`workflow_already_exists` (consumed by `StartRun`'s race branch, never
-returned). `retry_exhausted` cannot be produced on a run built only through the
-aggregate; it is kept because the domain declares it and three routes can
+Declared and deliberately absent from the wire: `workflow_already_exists`
+(consumed by `StartRun`'s race branch, never returned).
+`workflow_idempotency_mismatch` is produced by `runs.start` and reaches the
+wire as `idempotency_conflict` (above); the only parameter a start carries
+besides its key is `runId`, so comparing it is the whole of `run.go`'s "same
+key, different parameters is refused" rule. `retry_exhausted` cannot be
+produced on a run built only through the aggregate; it is kept because the domain declares it and three routes can
 return it from a stored record.
 
 ## 7. Screens
@@ -257,8 +272,8 @@ not disabled. A terminal run gets no verbs at all.
 - Columns: run id (opaque, a link), **State**, **Stage**, attempts *n* of 5 at
   the stage, "needs a person" from `needsAPerson`, version. Two axes, two
   columns; never one "Status".
-- No state filter exists, so the page shows the tenant's runs in sort-key
-  order with a "more" link carrying `nextCursor` verbatim. A "waiting for a
+- No state filter exists, so the page shows the tenant's runs in start-time
+  order (the runs index, oldest first) with a "more" link carrying the sealed `nextCursor` verbatim. A "waiting for a
   person" view is a filter over fetched pages and the page says so.
 - Command: **Start run** (`POST /runs` → 202). The form carries a hidden
   idempotency key minted when the page rendered, so a double submit returns the
@@ -363,9 +378,15 @@ the harness a developer is that something.
   slice) and its missing state filter (gap G-41).
 - `events.replay`: no grant, use case or contract type in this context; it
   needs its owner and an ADR before a route exists.
-- The `workflow_idempotency_mismatch` gap: declared in both registers, produced
-  nowhere; the catalogue's `409 idempotency_conflict` is the intended
-  behaviour and is not implemented.
+- The idempotency window (the catalogue's 24 h) and the catalogue's
+  `(tenantId, subject, operation)` key scope; the Proposed in-memory adapter
+  (`memory.go`) keys per tenant with no expiry. `409 idempotency_conflict` for a key naming a different run
+  is produced (§6) and is not reopened here.
+- How long an idempotency claim is kept. The DATA-08 row records no
+  retention for it and ADR-0003 clause 8's TTL list does not name idempotency
+  claims; the catalogue's 24-hour window is a client contract. The adapter
+  names an `expiresAt` attribute and leaves it unset until the table row
+  records the retention and its mechanism (P-04).
 - The membership projection a capability-shaped UI needs; the selection route
   returns the grants, but until a page holds them between requests, verbs are
   by state and the 403 stays flat.

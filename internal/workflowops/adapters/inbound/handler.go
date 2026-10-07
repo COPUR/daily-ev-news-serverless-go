@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpjson"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -41,6 +42,7 @@ type Handler struct {
 	principals   httpauth.PrincipalSource
 	admission    httpauth.AdmissionSource
 	clock        sk.Clock
+	cursors      *cursor.Sealer
 	log          *slog.Logger
 	maxStaleness time.Duration
 	maxBodyBytes int64
@@ -48,10 +50,15 @@ type Handler struct {
 
 // Options configure a Handler. MaxStaleness bounds how long an admission
 // decision may be reused; it is minutes, not a session.
+//
+// CursorKeys is required: runs.list hands out no cursor it cannot sign
+// (NFR-CAP-009, DKP-17), so a composition without a key ring does not start
+// rather than serving raw sort keys.
 type Options struct {
 	MaxStaleness time.Duration
 	MaxBodyBytes int64
 	Logger       *slog.Logger
+	CursorKeys   cursor.KeyRing
 }
 
 // NewHandler wires the transport. Nothing request-, user-, tenant- or
@@ -68,6 +75,12 @@ func NewHandler(svc *application.Service, principals httpauth.PrincipalSource, a
 		return nil, errors.New("workflowops inbound: no clock")
 	case opts.MaxStaleness <= 0:
 		return nil, errors.New("workflowops inbound: admission staleness bound must be positive")
+	case opts.CursorKeys == nil:
+		return nil, errors.New("workflowops inbound: no cursor key ring")
+	}
+	cursors, err := cursor.NewSealer(opts.CursorKeys)
+	if err != nil {
+		return nil, errors.New("workflowops inbound: the cursor key ring has no usable signing key")
 	}
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = DefaultMaxBodyBytes
@@ -76,7 +89,7 @@ func NewHandler(svc *application.Service, principals httpauth.PrincipalSource, a
 		opts.Logger = slog.Default()
 	}
 	return &Handler{
-		svc: svc, principals: principals, admission: admission, clock: clock,
+		svc: svc, principals: principals, admission: admission, clock: clock, cursors: cursors,
 		log: opts.Logger, maxStaleness: opts.MaxStaleness, maxBodyBytes: opts.MaxBodyBytes,
 	}, nil
 }
@@ -206,21 +219,52 @@ func (h *Handler) getRun(w http.ResponseWriter, r *http.Request) {
 	h.respondRun(w, r, tctx, http.StatusOK, res, err)
 }
 
+// runsListing names the runs.list query in every cursor it issues, so a
+// cursor from another listing never opens here. The listing has no filter, so
+// the binding is the listing and the admitted scope alone.
+var runsListing = cursor.Binding{Listing: "workflowops.runs.list"}
+
 // listRuns pages a tenant's runs in sort-key order. There is no state filter:
 // the port's page request is a limit and a cursor, so a "needs a person" inbox
 // is a client-side filter over pages, not a query. A tenant with no runs gets an
 // empty page, never a not-found.
+//
+// The cursor a caller sees is sealed (NFR-CAP-009, DKP-17): the store's own
+// cursor, the runs index sort key, never leaves this adapter as it is. An
+// incoming cursor is opened under the admitted scope before the use case is
+// called, so one issued to another tenant or listing, signed by a retired key,
+// forged or truncated is refused as invalid_request and never reaches the
+// store.
 func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
 	tctx, asserted, ok := h.contextFor(w, r)
 	if !ok {
 		return
 	}
-	page, err := h.svc.ListRuns(r.Context(), tctx, asserted, pageRequest(r))
+	page := pageRequest(r)
+	if page.Cursor != "" {
+		opened, err := h.cursors.Open(tctx.Scope(), runsListing, page.Cursor)
+		if err != nil {
+			// The cursor's own error names its code and never the token, so it
+			// is safe to carry into the log.
+			h.refuseFor(w, r, tctx, &application.Error{Code: application.CodeInvalidCommand, Detail: "the page cursor does not open for this tenant and listing: " + err.Error()})
+			return
+		}
+		page.Cursor = string(opened)
+	}
+	runs, err := h.svc.ListRuns(r.Context(), tctx, asserted, page)
 	if err != nil {
 		h.refuseFor(w, r, tctx, err)
 		return
 	}
-	h.write(w, r, http.StatusOK, toRunListResponse(page))
+	next := ""
+	if runs.NextCursor != "" {
+		next, err = h.cursors.Seal(tctx.Scope(), runsListing, []byte(runs.NextCursor))
+		if err != nil {
+			h.refuseFor(w, r, tctx, err)
+			return
+		}
+	}
+	h.write(w, r, http.StatusOK, toRunListResponse(runs, next))
 }
 
 // runUseCase is the shared shape of every state-changing use case on a named
@@ -313,8 +357,8 @@ func (h *Handler) failStage(w http.ResponseWriter, r *http.Request) {
 }
 
 // pageRequest reads the listing bounds. The limit is clamped by the use case,
-// not trusted from here; the cursor passes through verbatim and is never
-// interpreted by the transport.
+// not trusted from here; the cursor is the sealed token, which listRuns opens
+// before the use case sees it.
 func pageRequest(r *http.Request) application.PageRequest {
 	q := r.URL.Query()
 	return application.PageRequest{Limit: httpjson.PageLimit(q.Get("limit")), Cursor: q.Get("cursor")}

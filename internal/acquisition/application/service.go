@@ -166,7 +166,7 @@ func (s *Service) RegisterPrivateSource(ctx context.Context, tctx sk.TenantConte
 	if err != nil {
 		return PolicyResult{}, wrapError(CodeRefused, err, "the source policy was refused")
 	}
-	if err := s.policies.Create(ctx, scope, policy, events); err != nil {
+	if err := s.policies.Create(ctx, scope, tctx.Epochs(), policy, events); err != nil {
 		return PolicyResult{}, storeError(err, "storing the source policy")
 	}
 	return policyResult(policy), nil
@@ -200,7 +200,7 @@ func (s *Service) Subscribe(ctx context.Context, tctx sk.TenantContext, cmd Subs
 	if err != nil {
 		return PolicyResult{}, wrapError(CodeRefused, err, "the subscription was refused")
 	}
-	if err := s.policies.Create(ctx, scope, policy, events); err != nil {
+	if err := s.policies.Create(ctx, scope, tctx.Epochs(), policy, events); err != nil {
 		return PolicyResult{}, storeError(err, "storing the subscription")
 	}
 	return policyResult(policy), nil
@@ -257,7 +257,7 @@ func (s *Service) mutatePolicy(
 	if err != nil {
 		return PolicyResult{}, refusal(err)
 	}
-	if err := s.policies.Save(ctx, scope, policy, cmd.ExpectedVersion, events); err != nil {
+	if err := s.policies.Save(ctx, scope, tctx.Epochs(), policy, cmd.ExpectedVersion, events); err != nil {
 		return PolicyResult{}, storeError(err, "storing the source policy")
 	}
 	return policyResult(policy), nil
@@ -308,7 +308,7 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 	if err != nil {
 		return RunResult{}, refusal(err)
 	}
-	if err := s.runs.Create(ctx, scope, run, append(accepted, started...)); err != nil {
+	if err := s.runs.Create(ctx, scope, tctx.Epochs(), run, append(accepted, started...)); err != nil {
 		return RunResult{}, storeError(err, "storing the run")
 	}
 	return runResult(run), nil
@@ -369,7 +369,7 @@ func (s *Service) mutateRun(
 	if err != nil {
 		return RunResult{}, refusal(err)
 	}
-	if err := s.runs.Save(ctx, scope, run, expected, events); err != nil {
+	if err := s.runs.Save(ctx, scope, tctx.Epochs(), run, expected, events); err != nil {
 		return RunResult{}, storeError(err, "storing the run")
 	}
 	return runResult(run), nil

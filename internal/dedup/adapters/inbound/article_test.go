@@ -17,17 +17,22 @@ import (
 
 var at = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 
-const someArticle = "art_2m9q4x7k3b8vn5htgpr61z"
+const (
+	someArticle = "art_2m9q4x7k3b8vn5htgpr61z"
+	someEvent   = "evt_2m9q4x7k3b8vn5htgpr61z"
+)
 
 type pool struct {
-	got []domain.Candidate
-	err error
+	got    []domain.Candidate
+	claims []application.InboxClaim
+	err    error
 }
 
-func (p *pool) Offer(ctx context.Context, scope sk.DataScope, candidate domain.Candidate) error {
+func (p *pool) Offer(ctx context.Context, scope sk.DataScope, claim application.InboxClaim, candidate domain.Candidate) error {
 	if p.err != nil {
 		return p.err
 	}
+	p.claims = append(p.claims, claim)
 	p.got = append(p.got, candidate)
 	return nil
 }
@@ -43,6 +48,7 @@ func (t texts) Text(context.Context, sk.DataScope, string, uint64) (string, stri
 
 func envelopeFor(tenant string, occurred time.Time) events.Envelope {
 	return events.Envelope{
+		EventId:    someEvent,
 		EventType:  events.ArticleNormalized,
 		Scope:      events.Scope{Kind: "tenant", TenantId: tenant},
 		OccurredAt: occurred,
@@ -83,6 +89,45 @@ func TestANormalizedArticleBecomesAComparableCandidate(t *testing.T) {
 	}
 	if !candidate.PublishedAt().Equal(at) {
 		t.Errorf("the candidate is dated %s, want the moment the fact occurred", candidate.PublishedAt())
+	}
+	// The offer is claimed under the fact's own event id, by this consumer.
+	if len(sink.claims) != 1 || sink.claims[0].MessageId() != someEvent ||
+		sink.claims[0].Consumer() != application.ConsumerArticleProjector {
+		t.Errorf("the offer was claimed as %+v", sink.claims)
+	}
+}
+
+// A fact with no event id cannot be claimed, so it is refused before anything
+// is read or offered: an unclaimed effect is one a redelivery would repeat.
+func TestAFactWithNoEventIdIsRefused(t *testing.T) {
+	p := tenanttest.Paired(t)
+	sink := &pool{}
+	projector, err := inbound.NewArticleProjector(sink,
+		texts{headline: "Corridor opens", body: "The corridor opens in March."}, sk.NewFixedClock(at))
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymous := envelopeFor(p.A.Tenant.String(), at)
+	anonymous.EventId = ""
+	if err := projector.Handle(context.Background(), p.A.Context, anonymous, payload()); !errors.Is(err, events.ErrInvalidEnvelope) {
+		t.Fatalf("a fact with no event id = %v, want ErrInvalidEnvelope", err)
+	}
+	if len(sink.got) != 0 {
+		t.Error("an unclaimable fact was offered")
+	}
+}
+
+// A redelivery the pool reports as already consumed reaches the caller as
+// that, so a relay can acknowledge it rather than retry it.
+func TestARedeliveryIsReportedAsAlreadyConsumed(t *testing.T) {
+	p := tenanttest.Paired(t)
+	projector, err := inbound.NewArticleProjector(&pool{err: application.ErrAlreadyConsumed},
+		texts{headline: "Corridor opens", body: "The corridor opens in March."}, sk.NewFixedClock(at))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projector.Handle(context.Background(), p.A.Context, envelopeFor(p.A.Tenant.String(), at), payload()); !errors.Is(err, application.ErrAlreadyConsumed) {
+		t.Fatalf("a redelivery = %v, want ErrAlreadyConsumed", err)
 	}
 }
 

@@ -3,7 +3,6 @@ package outbound_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
@@ -25,15 +24,19 @@ const (
 	policyVersion  = 4
 )
 
-// records is one tenant's complete set of admissible records.
+// records is one tenant's complete set of admissible records. The account
+// is active; provisioned and reservation are what its bootstrap transaction
+// filed before the activation was saved.
 type records struct {
-	scope      sk.DataScope
-	subject    string
-	account    domain.TenantAccount
-	membership domain.TenantMembership
-	placement  domain.TenantPlacement
-	profile    domain.EntitlementProfile
-	binding    domain.TenantAuthorityBinding
+	scope       sk.DataScope
+	subject     string
+	provisioned domain.TenantAccount
+	reservation domain.TenantErasureRecord
+	account     domain.TenantAccount
+	membership  domain.TenantMembership
+	placement   domain.TenantPlacement
+	profile     domain.EntitlementProfile
+	binding     domain.TenantAuthorityBinding
 }
 
 func scopeOf(t *testing.T, tenant sk.TenantId) sk.DataScope {
@@ -120,17 +123,46 @@ func fixtures(t *testing.T, tenant sk.TenantId, subject string) records {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bootstrap, err := domain.NewSecurityReceipt(scope, domain.ReceiptTenantBootstrap, 1, "sjr-bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := domain.ReserveErasureRecord(scope, bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return records{
-		scope: scope, subject: subject, account: account, membership: membershipWith(t, scope, subject),
-		placement: placement, profile: profile, binding: binding,
+		scope: scope, subject: subject, provisioned: provisioned, reservation: reservation, account: account,
+		membership: membershipWith(t, scope, subject), placement: placement, profile: profile, binding: binding,
 	}
 }
 
-// put files every record under the tenant's own partition.
+// bootstrap files the tenant's account through TENANT_BOOTSTRAP_TRANSITION,
+// with its never-reuse reservation, and saves its activation.
+func bootstrap(t *testing.T, store *outbound.MemoryStore, f records) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Bootstrapper().Bootstrap(ctx, f.scope, f.provisioned, f.reservation); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if err := store.Administration().Save(ctx, f.scope, f.account, f.provisioned.TenantEpoch()); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+}
+
+// put bootstraps the tenant and files every other record under its own
+// protected partitions.
 func put(t *testing.T, store *outbound.MemoryStore, f records) {
 	t.Helper()
+	bootstrap(t, store, f)
+	putRecords(t, store, f)
+}
+
+// putRecords files every record but the account. It may be repeated; the
+// bootstrap may not.
+func putRecords(t *testing.T, store *outbound.MemoryStore, f records) {
+	t.Helper()
 	steps := map[string]error{
-		"account":     store.PutAccount(f.scope, f.account),
 		"membership":  store.PutMembership(f.scope, f.membership),
 		"placement":   store.PutPlacement(f.scope, f.placement),
 		"entitlement": store.PutEntitlements(f.scope, f.profile),
@@ -147,7 +179,8 @@ func put(t *testing.T, store *outbound.MemoryStore, f records) {
 func newAdmission(t *testing.T, store *outbound.MemoryStore, clock sk.Clock) *application.AdmissionService {
 	t.Helper()
 	svc, err := application.NewAdmissionService(
-		store.Accounts(), store.Memberships(), store.Placements(), store.Entitlements(), store.Authorities(), store.Allowlist(), clock,
+		store.Accounts(), store.Memberships(), store.Placements(), store.Entitlements(), store.Authorities(), store.Allowlist(),
+		store.Ledger(), clock,
 	)
 	if err != nil {
 		t.Fatalf("NewAdmissionService: %v", err)
@@ -247,8 +280,10 @@ func TestMemoryStoreRefusesUnusableRecordsAndScopes(t *testing.T) {
 	f := fixtures(t, p.A.Tenant, p.A.Principal.Subject)
 
 	t.Run("a zero record", func(t *testing.T) {
+		ctx := context.Background()
 		puts := map[string]error{
-			"account":     store.PutAccount(f.scope, domain.TenantAccount{}),
+			"account":     store.Bootstrapper().Bootstrap(ctx, f.scope, domain.TenantAccount{}, f.reservation),
+			"reservation": store.Bootstrapper().Bootstrap(ctx, f.scope, f.provisioned, domain.TenantErasureRecord{}),
 			"membership":  store.PutMembership(f.scope, domain.TenantMembership{}),
 			"placement":   store.PutPlacement(f.scope, domain.TenantPlacement{}),
 			"entitlement": store.PutEntitlements(f.scope, domain.EntitlementProfile{}),
@@ -265,7 +300,9 @@ func TestMemoryStoreRefusesUnusableRecordsAndScopes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			ops := map[string]func() error{
-				"put account":      func() error { return store.PutAccount(scope, f.account) },
+				"bootstrap":        func() error { return store.Bootstrapper().Bootstrap(ctx, scope, f.provisioned, f.reservation) },
+				"load standing":    func() error { _, err := store.Ledger().Standing(ctx, scope); return err },
+				"load reservation": func() error { _, err := store.Termination().Reservation(ctx, scope); return err },
 				"put membership":   func() error { return store.PutMembership(scope, f.membership) },
 				"put placement":    func() error { return store.PutPlacement(scope, f.placement) },
 				"put entitlements": func() error { return store.PutEntitlements(scope, f.profile) },
@@ -297,20 +334,6 @@ func TestMemoryStoreRefusesUnusableRecordsAndScopes(t *testing.T) {
 	}
 	if err := store.Allow(f.scope, sk.ServiceScheduler, " "); err == nil {
 		t.Error("a blank command family was allowlisted")
-	}
-}
-
-func TestTenantPartitionKeyRefusesUnusableScopes(t *testing.T) {
-	p := tenanttest.Paired(t)
-	if _, err := outbound.TenantPartitionKey(sk.DataScope{}); !errors.Is(err, outbound.ErrUnscoped) {
-		t.Errorf("unset scope: want ErrUnscoped, got %v", err)
-	}
-	if _, err := outbound.TenantPartitionKey(sk.PlatformScope()); err == nil {
-		t.Error("the platform scope has no tenant partition")
-	}
-	key, err := outbound.TenantPartitionKey(p.A.Scope)
-	if err != nil || !strings.HasPrefix(key, "TENANT#") || !strings.HasSuffix(key, tenanttest.TenantARaw) {
-		t.Errorf("key = %q (%v), want a tenant-leading partition", key, err)
 	}
 }
 
@@ -354,13 +377,14 @@ func TestMemoryStoreIsSafeForConcurrentUse(t *testing.T) {
 	a := fixtures(t, p.A.Tenant, p.A.Principal.Subject)
 	b := fixtures(t, p.B.Tenant, p.B.Principal.Subject)
 	put(t, store, a)
+	bootstrap(t, store, b)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			put(t, store, b)
+			putRecords(t, store, b)
 		}()
 		go func() {
 			defer wg.Done()
@@ -371,6 +395,7 @@ func TestMemoryStoreIsSafeForConcurrentUse(t *testing.T) {
 			_, _ = store.Entitlements().Load(ctx, b.scope)
 			_, _ = store.Authorities().Load(ctx, a.scope, boundedContext(t))
 			_, _ = store.Allowlist().Allows(ctx, b.scope, sk.ServiceScheduler, fixtureFamily)
+			_, _ = store.Ledger().Standing(ctx, a.scope)
 		}()
 	}
 	wg.Wait()

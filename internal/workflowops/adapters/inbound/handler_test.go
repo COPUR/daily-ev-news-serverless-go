@@ -3,6 +3,7 @@ package inbound_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/inbound"
@@ -125,9 +127,16 @@ func (b *lockedBuffer) String() string {
 type memStore struct {
 	mu       sync.Mutex
 	runs     map[string]*domain.PipelineRun
-	keys     map[string]string
+	keys     map[string]keyClaim
 	seenPage application.PageRequest
 	failures storeFailures
+}
+
+// keyClaim is what the in-test store remembers about an idempotency key: the
+// run it started and the fingerprint of the request that started it.
+type keyClaim struct {
+	runId       string
+	fingerprint domain.RequestFingerprint
 }
 
 // storeFailures are the port failures a test can inject, one per method.
@@ -136,7 +145,7 @@ type storeFailures struct {
 }
 
 func newMemStore() *memStore {
-	return &memStore{runs: map[string]*domain.PipelineRun{}, keys: map[string]string{}}
+	return &memStore{runs: map[string]*domain.PipelineRun{}, keys: map[string]keyClaim{}}
 }
 
 func scopedKey(scope sk.DataScope, id string) string { return scope.String() + "|" + id }
@@ -173,24 +182,28 @@ func (s *memStore) Load(_ context.Context, scope sk.DataScope, id domain.RunId) 
 	return clone(run)
 }
 
-func (s *memStore) LoadByKey(_ context.Context, scope sk.DataScope, key domain.IdempotencyKey) (*domain.PipelineRun, error) {
+func (s *memStore) LoadByKey(_ context.Context, scope sk.DataScope, key domain.IdempotencyKey) (application.KeyClaim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.loadByKey != nil {
-		return nil, s.failures.loadByKey
+		return application.KeyClaim{}, s.failures.loadByKey
 	}
-	id, ok := s.keys[scopedKey(scope, key.String())]
+	claim, ok := s.keys[scopedKey(scope, key.String())]
 	if !ok {
-		return nil, notFound()
+		return application.KeyClaim{}, notFound()
 	}
-	run, ok := s.runs[scopedKey(scope, id)]
+	run, ok := s.runs[scopedKey(scope, claim.runId)]
 	if !ok {
-		return nil, notFound()
+		return application.KeyClaim{}, notFound()
 	}
-	return clone(run)
+	cp, err := clone(run)
+	if err != nil {
+		return application.KeyClaim{}, err
+	}
+	return application.KeyClaim{Run: cp, Fingerprint: claim.fingerprint}, nil
 }
 
-func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.PipelineRun, _ []domain.Event) error {
+func (s *memStore) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.PipelineRun, fingerprint domain.RequestFingerprint, _ []domain.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.create != nil {
@@ -208,11 +221,11 @@ func (s *memStore) Create(_ context.Context, scope sk.DataScope, run *domain.Pip
 		return err
 	}
 	s.runs[runKey] = cp
-	s.keys[keyKey] = run.Id().String()
+	s.keys[keyKey] = keyClaim{runId: run.Id().String(), fingerprint: fingerprint}
 	return nil
 }
 
-func (s *memStore) Save(_ context.Context, scope sk.DataScope, run *domain.PipelineRun, expected uint64, _ []domain.Event) error {
+func (s *memStore) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.PipelineRun, expected uint64, _ []domain.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failures.save != nil {
@@ -303,7 +316,7 @@ func (s *memStore) seed(t *testing.T, run *domain.PipelineRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runs[scopedKey(run.Scope(), run.Id().String())] = cp
-	s.keys[scopedKey(run.Scope(), run.Key().String())] = run.Id().String()
+	s.keys[scopedKey(run.Scope(), run.Key().String())] = keyClaim{runId: run.Id().String(), fingerprint: domain.StartRunFingerprint(domain.RunId{})}
 }
 
 // storedRun builds a run in a given state through the domain's rehydration
@@ -343,6 +356,28 @@ type rig struct {
 	logs       *lockedBuffer
 }
 
+// cursorKey is a fixed page-cursor key. Its material is derived from a label
+// at run time, so no key material is written in a source file.
+func cursorKey(t testing.TB, id, label string) cursor.Key {
+	t.Helper()
+	sum := sha256.Sum256([]byte("workflowops cursor fixture " + label))
+	key, err := cursor.NewKey(id, sum[:])
+	if err != nil {
+		t.Fatalf("cursor key: %v", err)
+	}
+	return key
+}
+
+// cursorKeys is a ring of fixed keys: the first signs, the rest still verify.
+func cursorKeys(t testing.TB, signing cursor.Key, previous ...cursor.Key) cursor.KeyRing {
+	t.Helper()
+	ring, err := cursor.NewStaticKeyRing(signing, previous...)
+	if err != nil {
+		t.Fatalf("cursor key ring: %v", err)
+	}
+	return ring
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	p := tenanttest.Paired(t)
@@ -364,6 +399,7 @@ func newRig(t *testing.T) *rig {
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -544,7 +580,8 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	principals, admission, clock := &stubPrincipals{}, &stubAdmission{}, sk.NewFixedClock(p.Now)
-	good := inbound.Options{MaxStaleness: time.Minute}
+	keys := cursorKeys(t, cursorKey(t, "k1", "one"))
+	good := inbound.Options{MaxStaleness: time.Minute, CursorKeys: keys}
 
 	cases := map[string]func() (*inbound.Handler, error){
 		"no service":    func() (*inbound.Handler, error) { return inbound.NewHandler(nil, principals, admission, clock, good) },
@@ -552,7 +589,14 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		"no admission":  func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, nil, clock, good) },
 		"no clock":      func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, admission, nil, good) },
 		"unbounded staleness": func() (*inbound.Handler, error) {
-			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{})
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{CursorKeys: keys})
+		},
+		"no cursor key ring": func() (*inbound.Handler, error) {
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute})
+		},
+		"a cursor key ring with no signing key": func() (*inbound.Handler, error) {
+			var empty *cursor.StaticKeyRing
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute, CursorKeys: empty})
 		},
 	}
 	for name, build := range cases {
@@ -630,6 +674,41 @@ func TestStartRunHonoursANamedRunIdAndTrimsTheKey(t *testing.T) {
 	}
 }
 
+// The same key naming a different run is a different intent, and it is refused
+// with the catalogue's 409 idempotency_conflict (API_CATALOGUE.md, Idempotency).
+// Neither the body nor the log names the run the key holds, the run asked for,
+// or the key; the stored run is untouched and no second one is recorded.
+func TestStartRunWithTheSameKeyAndAnotherRunIdIs409AndNamesNothing(t *testing.T) {
+	r := newRig(t)
+	a := tenanttest.TenantARaw
+	started := r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
+
+	resp, raw := r.do(http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": unknownRun})
+	expectRefusal(t, resp, raw, http.StatusConflict, "idempotency_conflict")
+
+	body, logs := string(raw), r.logs.String()
+	for _, leak := range []string{namedRun, unknownRun, nightlyKey, "workflow_"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("the refusal names %q: %s", leak, body)
+		}
+	}
+	for _, leak := range []string{namedRun, unknownRun, nightlyKey} {
+		if strings.Contains(logs, leak) {
+			t.Errorf("the log names %q: %s", leak, logs)
+		}
+	}
+	if !strings.Contains(logs, `"errorCode":"idempotency_conflict"`) || !strings.Contains(logs, `"status":409`) {
+		t.Errorf("the log lacks the refusal: %s", logs)
+	}
+	if r.store.runsIn(r.pair.A.Scope) != 1 {
+		t.Errorf("tenant A holds %d runs after the refusal, want 1", r.store.runsIn(r.pair.A.Scope))
+	}
+	// The genuine replay still answers 202 with the run, as it did before.
+	if again := r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun}); !again.Reused || again.RunId != started.RunId || again.Version != started.Version {
+		t.Errorf("the genuine replay answered %+v, want %+v reused", again, started)
+	}
+}
+
 // --- runs.get and runs.list -----------------------------------------------------
 
 func TestGetRunAnswers200WithTheRunState(t *testing.T) {
@@ -670,17 +749,22 @@ func TestListRunsPagesInRunIdOrderAndClampsTheLimit(t *testing.T) {
 	if got := first.Items[0]; got.IdempotencyKey == "" || got.State != "ACCEPTED" || got.Stage != "ACQUIRE" || got.Version != 1 {
 		t.Errorf("summary = %+v", got)
 	}
-	// The cursor passes back verbatim; the transport never interprets it.
 	if lastSeen := r.store.lastPage(); lastSeen.Cursor != "" || lastSeen.Limit != 2 {
 		t.Errorf("the port saw %+v for the first page", lastSeen)
 	}
-	// The cursor is opaque bytes; a client query-escapes it like any value.
+	// The caller holds a sealed token, never the port's key (DKP-17).
+	storeCursor := "RUN#" + ids[1]
+	if *first.NextCursor == storeCursor || strings.Contains(*first.NextCursor, "#") || strings.Contains(*first.NextCursor, ids[1]) {
+		t.Fatalf("the caller was handed the port's key: %q", *first.NextCursor)
+	}
+	// The token is opaque bytes; a client query-escapes it like any value, and
+	// the transport opens it back into the port's own cursor.
 	second := r.page(runsPath(a) + "?limit=2&cursor=" + url.QueryEscape(*first.NextCursor))
 	if len(second.Items) != 1 || second.Items[0].RunId != ids[2] || second.NextCursor != nil {
 		t.Fatalf("second page = %+v", second)
 	}
-	if lastSeen := r.store.lastPage(); lastSeen.Cursor != *first.NextCursor {
-		t.Errorf("the cursor reached the port as %q, want %q", lastSeen.Cursor, *first.NextCursor)
+	if lastSeen := r.store.lastPage(); lastSeen.Cursor != storeCursor {
+		t.Errorf("the cursor reached the port as %q, want %q", lastSeen.Cursor, storeCursor)
 	}
 
 	// The summary shape is closed: seven fields.
@@ -907,6 +991,10 @@ func TestEveryRefusalCodeIsReachable(t *testing.T) {
 		{"invalid_request_body: over the bound", http.StatusRequestEntityTooLarge, "invalid_request_body", func(t *testing.T, r *rig) request {
 			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": strings.Repeat("k", 8<<10)}}
 		}},
+		{"idempotency_conflict: the key already names a run a different request started", http.StatusConflict, "idempotency_conflict", func(t *testing.T, r *rig) request {
+			r.startRun(a, startBody(nightlyKey))
+			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun}}
+		}},
 		{"run_not_found: a read", http.StatusNotFound, "run_not_found", func(t *testing.T, r *rig) request {
 			return request{http.MethodGet, runPath(a, unknownRun), nil}
 		}},
@@ -956,6 +1044,10 @@ func TestEveryRefusalCodeIsReachable(t *testing.T) {
 		{"retry_exhausted: a review stage with its budget spent", http.StatusConflict, "retry_exhausted", func(t *testing.T, r *rig) request {
 			r.store.seed(t, storedRun(t, r.pair.A.Scope, namedRun, domain.StateAwaitingReview, domain.StageReview, domain.MaxAttemptsPerStage, "", r.pair.Now))
 			return request{http.MethodPost, runPath(a, namedRun) + "/resumption", version(3)}
+		}},
+		{"idempotency_conflict: the key already names a different run", http.StatusConflict, "idempotency_conflict", func(t *testing.T, r *rig) request {
+			r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
+			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": unknownRun}}
 		}},
 		{"reason_required: failing a stage without saying why", http.StatusUnprocessableEntity, "reason_required", func(t *testing.T, r *rig) request {
 			started := r.startRun(a, startBody(nightlyKey))

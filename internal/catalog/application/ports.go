@@ -12,11 +12,19 @@ import (
 // LoadBySource is what makes an import idempotent. The same vendor file offered
 // twice is the same import, and only storage can answer that atomically with
 // the write that would otherwise create a duplicate.
+//
+// Create and Save take the aggregate together with the events it produced and
+// commit them in one atomic write: the transactional outbox. Delivery is at
+// least once, and consumers are idempotent; this port never promises exactly
+// once. Every write also takes the fences the command was admitted under, so
+// a fact the outbox renders at commit names the authority and tenant epochs
+// of the transaction that made it true, not those of whichever process relays
+// it later (ADR-0026 decision 8).
 type ImportRepository interface {
 	Load(ctx context.Context, scope sk.DataScope, id domain.ImportId) (*domain.CatalogImport, error)
 	LoadBySource(ctx context.Context, scope sk.DataScope, hash sk.ContentHash) (*domain.CatalogImport, error)
-	Create(ctx context.Context, scope sk.DataScope, imp *domain.CatalogImport, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, imp *domain.CatalogImport, expected uint64, events []domain.Event) error
+	Create(ctx context.Context, scope sk.DataScope, fences sk.Epochs, imp *domain.CatalogImport, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, imp *domain.CatalogImport, expected uint64, events []domain.Event) error
 	List(ctx context.Context, scope sk.DataScope, page PageRequest) (ImportPage, error)
 }
 
@@ -25,12 +33,13 @@ type ImportRepository interface {
 // SaveWithImport commits the catalogue and the import it activated in one
 // write. They are two aggregates and one decision: a catalogue pointing at an
 // import that storage does not record as activated is a state no reader can
-// make sense of.
+// make sense of. Both writes take the admitted fences, as ImportRepository
+// does, and commit the events with the catalogue.
 type CatalogRepository interface {
 	Load(ctx context.Context, scope sk.DataScope) (*domain.Catalog, error)
-	SaveWithImport(ctx context.Context, scope sk.DataScope, catalog *domain.Catalog, expectedCatalog uint64,
+	SaveWithImport(ctx context.Context, scope sk.DataScope, fences sk.Epochs, catalog *domain.Catalog, expectedCatalog uint64,
 		imp *domain.CatalogImport, expectedImport uint64, events []domain.Event) error
-	Save(ctx context.Context, scope sk.DataScope, catalog *domain.Catalog, expected uint64, events []domain.Event) error
+	Save(ctx context.Context, scope sk.DataScope, fences sk.Epochs, catalog *domain.Catalog, expected uint64, events []domain.Event) error
 }
 
 // ProductReader answers what the catalogue currently says.

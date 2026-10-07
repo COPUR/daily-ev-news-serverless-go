@@ -37,6 +37,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
 
@@ -49,9 +50,12 @@ import (
 
 	dedin "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/inbound"
 	dedout "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
+	dedapp "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 
 	nwsout "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/adapters/outbound"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
+
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 
@@ -113,9 +117,11 @@ var deployedRuntimeMarkers = []string{"AWS_LAMBDA_FUNCTION_NAME", "AWS_EXECUTION
 
 // ErrNoAdmittedPrincipalSource is why this worker composes but does not drive.
 //
-// Every stage acts under an admitted tenant context, and two of them — the
-// resume of a run that waited for a person, and the approval of what readers
-// receive — refuse a service principal outright. Nothing here may build that
+// Every stage acts under an admitted tenant context. The worker itself never
+// resumes a run or approves anything: a run rests at REVIEW until a person
+// resumes it through Workflow Operations and approves the article through
+// Content, and assembly drafts an issue a person then approves through
+// Newsletter, which refuses a service principal. Nothing here may build that
 // context: it comes from Tenant Management's admission decision over a
 // verified principal, and the authorizer that produces one is ADR-0006 and
 // does not exist. A composition root that assembled one itself would be the
@@ -235,10 +241,6 @@ type platform struct {
 	clock     sk.Clock
 	ids       sk.IdGenerator
 	placement string
-	// coverAsset is the cover an approval binds. The gateway validates the
-	// whole allowlist; an approval names exactly one, and the first named is
-	// the one this worker uses until an editorial profile chooses per issue.
-	coverAsset string
 }
 
 // newPlatform composes the five contexts this pipeline crosses.
@@ -254,13 +256,34 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, errors.New("pipeline-worker: no cover asset is validated, so no article can be approved")
 	}
 
-	acqStore := acqout.NewStore()
-	acquisition, err := acqapp.NewService(acqStore.Policies(), acqStore.Definitions(), acqStore.Runs(), clock, ids)
+	// The cell this process runs in is the cell every store here commits in:
+	// Acquisition's, Content's, Workflow Operations', Duplicate resolution's
+	// and the newsletter's. Every fact they render at commit names it, and it
+	// keys the pending outbox indexes the relays read.
+	cell, err := keygrammar.ParseCellId(cfg.placement)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline-worker: the placement is not a cell id: %w", err)
+	}
+
+	acqStore, err := acqout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the acquisition store: %w", err)
+	}
+	// Platform source definitions live in their own store, the model of the
+	// separately permissioned acquisition-reference table (DATA-13).
+	acqRefs, err := acqout.NewReferenceStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the acquisition reference store: %w", err)
+	}
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqRefs.Definitions(), acqStore.Runs(), clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("composing acquisition: %w", err)
 	}
 
-	contentRepo := cntout.NewMemoryArticleRepository()
+	contentRepo, err := cntout.NewMemoryArticleRepository(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the article store: %w", err)
+	}
 	media, err := cntout.NewDevelopmentMediaGateway(cfg.coverAssets...)
 	if err != nil {
 		return nil, fmt.Errorf("composing the cover-asset gateway: %w", err)
@@ -275,19 +298,33 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		return nil, fmt.Errorf("composing the raw item normalizer: %w", err)
 	}
 
-	dedStore := dedout.NewStore()
+	// Duplicate resolution commits in the same cell: the fact it renders at
+	// commit names it, and it keys that store's own pending outbox index.
+	dedStore, err := dedout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the dedup store: %w", err)
+	}
 	projector, err := dedin.NewArticleProjector(dedStore.Candidates(), &articleTexts{content: content}, clock)
 	if err != nil {
 		return nil, fmt.Errorf("composing the article projector: %w", err)
 	}
 
-	nwsStore := nwsout.NewStore()
+	// The newsletter store commits in the same cell: EVT-NWS-001 names it and
+	// the pending outbox index is keyed by it. Nothing in this process relays
+	// that fact yet, because nothing consumes it (ADR-0025 decision 9).
+	nwsStore, err := nwsout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the newsletter store: %w", err)
+	}
 	newsletter, err := nwsapp.NewService(nwsStore.Documents(), nwsStore.Bodies(), clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("composing the newsletter: %w", err)
 	}
 
-	wflStore := wflout.NewStore()
+	wflStore, err := wflout.NewStore(cell)
+	if err != nil {
+		return nil, fmt.Errorf("composing the workflow store: %w", err)
+	}
 	workflow, err := wflapp.NewService(wflStore, clock, ids)
 	if err != nil {
 		return nil, fmt.Errorf("composing workflow operations: %w", err)
@@ -301,7 +338,7 @@ func newPlatform(cfg config, clock sk.Clock, ids sk.IdGenerator) (*platform, err
 		workflow:   workflow, wflStore: wflStore,
 		bodies: bodies,
 		clock:  clock, ids: ids,
-		placement: cfg.placement, coverAsset: cfg.coverAssets[0],
+		placement: cfg.placement,
 	}, nil
 }
 
@@ -334,6 +371,9 @@ func (p *platform) acquire(ctx context.Context, tctx sk.TenantContext, state *pi
 // normalize turns the collected item into an article, through Content's own
 // handler. Normalization stays Content's: this only delivers the fact.
 func (p *platform) normalize(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
+	if state.normalizedAt.IsZero() {
+		state.normalizedAt = p.clock.Now()
+	}
 	article, err := p.normalizer.Handle(ctx, tctx, state.envelope, state.payload)
 	if err != nil {
 		return err
@@ -349,7 +389,7 @@ func (p *platform) normalize(ctx context.Context, tctx sk.TenantContext, state *
 // tenant's pool holds every article it has been told about, so a count would
 // pass for the wrong reason on the second run of the day.
 func (p *platform) deduplicate(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
-	if err := p.relayContent(ctx, tctx); err != nil {
+	if err := p.relayContent(ctx, tctx, state.normalizedAt); err != nil {
 		return err
 	}
 	candidates, err := p.dedStore.Candidates().Candidates(ctx, tctx.Scope(), 0)
@@ -364,22 +404,32 @@ func (p *platform) deduplicate(ctx context.Context, tctx sk.TenantContext, state
 	return errors.New("the article did not reach duplicate resolution")
 }
 
-// review records the decision a person came back to make.
+// review checks the decision a person came back to make.
 //
-// The run rested at this stage for a person. By the time this runs, that
-// person has already resumed it, which is what the state machine enforced, and
-// the actor recorded is the admitted subject rather than a name this wiring
-// chose.
+// The run rested at this stage for a person, and by the time this runs that
+// person has resumed it. Resuming a run is not approving an article (P-21):
+// the approval is the person's own command to Content, which records the
+// admitted subject and refuses a service principal. This stage only reads
+// that the article was approved, and carries the approved revision forward.
+// An article nobody approved fails the stage rather than being approved here.
 func (p *platform) review(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
-	approved, err := p.approve(ctx, tctx, state.articleId)
+	article, err := p.content.GetArticle(ctx, tctx, "", state.articleId)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading the article: %w", err)
 	}
-	state.revision = approved.CurrentRevision
+	if !article.Approved {
+		return fmt.Errorf("the run was resumed, but the article is %s: a person approves it through Content before the issue is assembled", article.State)
+	}
+	state.revision = article.CurrentRevision
 	return nil
 }
 
-// assemble puts the approved article into an issue a person approves.
+// assemble drafts an issue around the approved article.
+//
+// It does not approve the issue. Approving what readers receive is a separate
+// decision (ADR-0025 decisions 5 and 6), made by a person through Newsletter
+// against the exact version this creates; an approval taken here would let
+// the resumption of a run stand in for it.
 func (p *platform) assemble(ctx context.Context, tctx sk.TenantContext, state *pipelineState) error {
 	items := []nwsapp.ItemInput{{ArticleId: state.articleId, Revision: state.revision}}
 	issue, err := p.newsletter.CreateNewsletter(ctx, tctx, nwsapp.CreateNewsletterCommand{
@@ -388,17 +438,7 @@ func (p *platform) assemble(ctx context.Context, tctx sk.TenantContext, state *p
 	if err != nil {
 		return fmt.Errorf("creating the issue: %w", err)
 	}
-	// The approval names exactly the version that was created, by number and
-	// by hash, so it cannot land on whatever is there by the time it arrives.
-	approved, err := p.newsletter.Approve(ctx, tctx, nwsapp.ApproveCommand{
-		NewsletterId: issue.Id, ExpectedVersion: issue.Version,
-		VersionNumber: issue.LatestVersion, ContentHash: issue.LatestHash,
-		Items: items,
-	})
-	if err != nil {
-		return fmt.Errorf("approving the issue: %w", err)
-	}
-	state.issueId = approved.Id
+	state.issueId = issue.Id
 	return nil
 }
 
@@ -418,6 +458,9 @@ func (p *platform) collectOne(
 	if !ok {
 		return noEnvelope, noPayload, errors.New("a pipeline run is tenant-owned; this context names no tenant")
 	}
+	// The relay's horizon starts here: every fact this collection commits is
+	// first due at or after this instant.
+	since := p.clock.Now()
 	policy, err := p.acquisition.RegisterPrivateSource(ctx, tctx, acqapp.RegisterPrivateSourceCommand{
 		AssertedTenant: tenant.String(),
 		Key:            seededSourceKey,
@@ -469,133 +512,228 @@ func (p *platform) collectOne(
 	}); err != nil {
 		return noEnvelope, noPayload, fmt.Errorf("completing the collection run: %w", err)
 	}
-	return p.collectionFact(tctx)
+	return p.relayCollection(ctx, tctx, collection.RunId, since)
 }
 
-// collectionFact reads the collection fact out of Acquisition's outbox.
+// relayCollection is Acquisition's outbox relay for one collection run, done
+// inline because the relay deployable (FN-EVT-01/FN-EVT-02) does not exist
+// yet, and it follows the relay contract the store defines (DKP-13), as
+// relayContent does for Content:
 //
-// It is the outbox relay's job, done inline because the relay deployable does
-// not exist yet (ADR-0026). The scope the row was stored under is the scope it
-// is mapped under, and the mapper refuses a fact belonging to another.
-func (p *platform) collectionFact(tctx sk.TenantContext) (events.Envelope, events.RawItemAcceptedV1, error) {
+//  1. discover pending facts through the worker-only pending outbox index,
+//     one day bucket and one fixed shard at a time, a bounded page at a time;
+//  2. take only the admitted tenant's entries, and of those only this run's:
+//     another tenant's facts are that tenant's relay's to send, and an earlier
+//     run's undelivered facts are the reconciler's;
+//  3. reload each row under the tenant its entry names, checked against the
+//     admitted context, and deliver the message the commit rendered, with the
+//     event id the commit derived, never one minted here;
+//  4. mark the row dispatched, conditional on it still being pending.
+//
+// The raw item fact, EVT-ACQ-001, is delivered to the run's state, where the
+// normalize stage hands it to Content's normalizer; the run-completed fact has
+// no subscriber here and is dispatched to nobody, as a bus with no matching
+// rule would drop it. Delivery is at least once: a delivery whose mark fails
+// is found and sent again, with the same event id, and Content's inbox claim
+// by that id makes the second one a recorded no-op.
+//
+// The stage carries one collected item. A second raw item fact of the same
+// run is left pending rather than marked, because marking a fact nothing
+// received would lose it.
+func (p *platform) relayCollection(ctx context.Context, tctx sk.TenantContext, runId string, since time.Time) (events.Envelope, events.RawItemAcceptedV1, error) {
 	var noEnvelope events.Envelope
 	var noPayload events.RawItemAcceptedV1
-
-	scope := tctx.Scope()
-	pending, err := p.acqStore.PendingOutbox(scope)
+	tenant, ok := tctx.TenantId()
+	if !ok {
+		return noEnvelope, noPayload, errors.New("a pipeline run is tenant-owned; this context names no tenant")
+	}
+	now := p.clock.Now()
+	if since.IsZero() || since.After(now) {
+		since = now
+	}
+	bucket, err := acqout.PendingOutboxBucket(since)
 	if err != nil {
-		return noEnvelope, noPayload, fmt.Errorf("reading the acquisition outbox: %w", err)
+		return noEnvelope, noPayload, err
 	}
-	for _, record := range pending {
-		publication, ok, err := acqout.ToIntegrationEvent(scope, acqout.Origin{
-			Placement:      p.placement,
-			AuthorityEpoch: authorityEpochOf(tctx),
-			TenantEpoch:    tenantEpochOf(tctx),
-		}, p.eventId(), record.Event)
-		if err != nil {
-			return noEnvelope, noPayload, fmt.Errorf("mapping %s: %w", record.EventName, err)
-		}
-		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
-			continue
-		}
-		payload, isCollection := publication.Payload.(events.RawItemAcceptedV1)
-		if !isCollection {
-			return noEnvelope, noPayload, errors.New("a collection fact carried a payload of another shape")
-		}
-		return publication.Envelope, payload, nil
+	last, err := acqout.PendingOutboxBucket(now)
+	if err != nil {
+		return noEnvelope, noPayload, err
 	}
-	return noEnvelope, noPayload, errors.New("acquisition published no collection fact")
+	shards, err := acqout.PendingOutboxShards()
+	if err != nil {
+		return noEnvelope, noPayload, err
+	}
+	var envelope events.Envelope
+	var collected events.RawItemAcceptedV1
+	delivered := false
+	for {
+		for _, shard := range shards {
+			after := ""
+			for {
+				page, err := p.acqStore.PendingOutbox(ctx, acqout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+				if err != nil {
+					return noEnvelope, noPayload, fmt.Errorf("reading the pending acquisition outbox: %w", err)
+				}
+				for _, fact := range page.Facts {
+					if !fact.Tenant.Equal(tenant) || fact.Key.AggregateId() != runId {
+						continue
+					}
+					if err := tctx.AssertTenant(fact.Tenant.String()); err != nil {
+						return noEnvelope, noPayload, fmt.Errorf("a pending fact names a tenant the relay is not admitted to: %w", err)
+					}
+					msg, err := p.acqStore.LoadPending(ctx, tctx.Scope(), fact.Key)
+					if errors.Is(err, acqout.ErrNotPending) {
+						// Another relay sent it between the page and the reload.
+						continue
+					}
+					if err != nil {
+						return noEnvelope, noPayload, fmt.Errorf("reloading %s: %w", fact.EventId, err)
+					}
+					if msg.Envelope.EventType == events.RawItemAccepted {
+						if delivered {
+							continue
+						}
+						payload, err := events.DecodePayload[events.RawItemAcceptedV1](msg.Envelope)
+						if err != nil {
+							return noEnvelope, noPayload, fmt.Errorf("a collection fact carried a payload of another shape: %w", err)
+						}
+						envelope, collected, delivered = msg.Envelope, payload, true
+					}
+					err = p.acqStore.MarkDispatched(ctx, tctx.Scope(), fact.Key)
+					if err != nil && !errors.Is(err, acqout.ErrNotPending) {
+						return noEnvelope, noPayload, fmt.Errorf("marking %s dispatched: %w", fact.EventId, err)
+					}
+				}
+				if page.NextCursor == "" {
+					break
+				}
+				after = page.NextCursor
+			}
+		}
+		if bucket == last {
+			break
+		}
+		if bucket, err = bucket.Next(); err != nil {
+			return noEnvelope, noPayload, err
+		}
+	}
+	if !delivered {
+		return noEnvelope, noPayload, errors.New("acquisition published no collection fact")
+	}
+	return envelope, collected, nil
 }
 
-// relayContent delivers Content's normalization facts to Duplicate resolution.
+// relayContent is Content's outbox relay, done inline because the relay
+// deployable (FN-EVT-01/FN-EVT-02) does not exist yet, and it follows the
+// relay contract the store defines:
 //
-// This too is the outbox relay's job. Delivery is at least once and the
-// projection is idempotent, so a stage that retried and delivered the same
-// fact again is not a defect.
-func (p *platform) relayContent(ctx context.Context, tctx sk.TenantContext) error {
-	scope := tctx.Scope()
-	pending, err := p.contentRepo.PendingOutbox(scope)
-	if err != nil {
-		return fmt.Errorf("reading the content outbox: %w", err)
+//  1. discover pending facts through the worker-only pending outbox index,
+//     one day bucket and one fixed shard at a time, a bounded page at a time;
+//  2. take only the admitted tenant's entries: this relay acts for one run,
+//     and another tenant's facts are that tenant's relay's to send;
+//  3. reload each row under the tenant its entry names, which is checked
+//     against the admitted context, and deliver the message the commit
+//     rendered, never one re-mapped here;
+//  4. mark the row dispatched, conditional on it still being pending.
+//
+// Normalization facts go to Duplicate resolution. A fact nothing here
+// subscribes to is dispatched to nobody, as a bus with no matching rule
+// would drop it. Delivery is at least once: a delivery whose mark fails is
+// found and sent again, and the projection claims each fact by its eventId in
+// the same transaction as its effect, so the second delivery is reported as
+// already consumed, applies nothing, and is marked dispatched like the first.
+//
+// The horizon is the run's own: the day buckets from the first normalization
+// attempt to now. Facts older than that belong to the reconciler that sweeps
+// the index, which does not exist yet either.
+func (p *platform) relayContent(ctx context.Context, tctx sk.TenantContext, since time.Time) error {
+	tenant, ok := tctx.TenantId()
+	if !ok {
+		return errors.New("a pipeline run is tenant-owned; this context names no tenant")
 	}
-	for _, record := range pending {
-		publication, ok, err := cntout.ToIntegrationEvent(scope, cntout.Origin{
-			Placement:      p.placement,
-			AuthorityEpoch: authorityEpochOf(tctx),
-			TenantEpoch:    tenantEpochOf(tctx),
-		}, p.eventId(), record.Event)
+	now := p.clock.Now()
+	if since.IsZero() || since.After(now) {
+		since = now
+	}
+	bucket, err := cntout.PendingOutboxBucket(since)
+	if err != nil {
+		return err
+	}
+	last, err := cntout.PendingOutboxBucket(now)
+	if err != nil {
+		return err
+	}
+	shards, err := cntout.PendingOutboxShards()
+	if err != nil {
+		return err
+	}
+	for {
+		for _, shard := range shards {
+			if err := p.relayContentPartition(ctx, tctx, tenant, bucket, shard); err != nil {
+				return err
+			}
+		}
+		if bucket == last {
+			return nil
+		}
+		if bucket, err = bucket.Next(); err != nil {
+			return err
+		}
+	}
+}
+
+// relayContentPartition relays one tenant's entries of one index partition.
+func (p *platform) relayContentPartition(ctx context.Context, tctx sk.TenantContext, tenant sk.TenantId, bucket keygrammar.TimeBucket, shard keygrammar.FixedBucket) error {
+	after := ""
+	for {
+		page, err := p.contentRepo.PendingOutbox(ctx, cntout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
 		if err != nil {
-			return fmt.Errorf("mapping %s: %w", record.EventName, err)
+			return fmt.Errorf("reading the pending content outbox: %w", err)
 		}
-		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
-			continue
+		for _, fact := range page.Facts {
+			if !fact.Tenant.Equal(tenant) {
+				continue
+			}
+			if err := tctx.AssertTenant(fact.Tenant.String()); err != nil {
+				return fmt.Errorf("a pending fact names a tenant the relay is not admitted to: %w", err)
+			}
+			if err := p.relayContentFact(ctx, tctx, fact); err != nil {
+				return err
+			}
 		}
-		payload, isNormalization := publication.Payload.(events.ArticleNormalizedV1)
-		if !isNormalization {
-			return errors.New("a normalization fact carried a payload of another shape")
+		if page.NextCursor == "" {
+			return nil
 		}
-		if err := p.projector.Handle(ctx, tctx, publication.Envelope, payload); err != nil {
+		after = page.NextCursor
+	}
+}
+
+// relayContentFact reloads, delivers and marks one row.
+func (p *platform) relayContentFact(ctx context.Context, tctx sk.TenantContext, fact cntout.PendingFact) error {
+	msg, err := p.contentRepo.LoadPending(ctx, tctx.Scope(), fact.Key)
+	if errors.Is(err, cntout.ErrNotPending) {
+		// Another relay sent it between the page and the reload.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reloading %s: %w", fact.EventId, err)
+	}
+	if msg.Envelope.EventType == events.ArticleNormalized {
+		payload, err := events.DecodePayload[events.ArticleNormalizedV1](msg.Envelope)
+		if err != nil {
+			return fmt.Errorf("a normalization fact carried a payload of another shape: %w", err)
+		}
+		err = p.projector.Handle(ctx, tctx, msg.Envelope, payload)
+		if err != nil && !errors.Is(err, dedapp.ErrAlreadyConsumed) {
 			return fmt.Errorf("projecting %s: %w", payload.ArticleId, err)
 		}
 	}
+	err = p.contentRepo.MarkDispatched(ctx, tctx.Scope(), fact.Key)
+	if err != nil && !errors.Is(err, cntout.ErrNotPending) {
+		return fmt.Errorf("marking %s dispatched: %w", fact.EventId, err)
+	}
 	return nil
 }
-
-// approve moves one article from DRAFT to APPROVED through the real use cases.
-//
-// The actor is the admitted subject. Content lets a command name its own
-// actor, so passing anything else here would let this wiring record a decision
-// as somebody who did not make it.
-func (p *platform) approve(
-	ctx context.Context, tctx sk.TenantContext, articleId string,
-) (cntapp.ArticleResult, error) {
-	actor := tctx.Subject()
-	if actor == "" {
-		return cntapp.ArticleResult{}, errors.New("approving an article names the person who decided; this context names nobody")
-	}
-	article, err := p.content.GetArticle(ctx, tctx, "", articleId)
-	if err != nil {
-		return cntapp.ArticleResult{}, fmt.Errorf("reading the article: %w", err)
-	}
-	submitted, err := p.content.SubmitForReview(ctx, tctx, cntapp.SubmitForReviewCommand{
-		ArticleId: articleId, ExpectedVersion: article.Version, ActorId: actor,
-	})
-	if err != nil {
-		return cntapp.ArticleResult{}, fmt.Errorf("submitting the article for review: %w", err)
-	}
-	// An approval names a cover asset the Media context has validated. Here
-	// that is the development allowlist; in the target it is a call to Media.
-	approved, err := p.content.Approve(ctx, tctx, cntapp.ApproveCommand{
-		ArticleId: articleId, ExpectedVersion: submitted.Version,
-		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
-		CoverAsset: p.coverAsset, ActorId: actor,
-	})
-	if err != nil {
-		return cntapp.ArticleResult{}, fmt.Errorf("approving the article: %w", err)
-	}
-	return approved, nil
-}
-
-// eventId mints the identity one published fact carries. It is not the
-// idempotency key: the mappers derive that from the aggregate and its version,
-// so a redelivery is the same fact rather than a second one.
-func (p *platform) eventId() string { return "evt_" + p.ids.NewId() }
-
-// authorityEpochOf and tenantEpochOf are the fences a published fact carries.
-//
-// They come from the admitted context rather than from configuration, because
-// a fact produced under a superseded fence must say so: a consumer that cannot
-// tell which fence a fact was made under cannot tell a stale one from a
-// current one.
-//
-// The authority epoch is unambiguous. The envelope's scope epoch is not: the
-// shared kernel fences lifecycle, authority, placement and recovery
-// separately, and the contract names one "tenantEpoch" without saying which of
-// them it is. The tenant's lifecycle fence is the reading taken here, and it
-// is the one thing in this file the contract's owner should confirm.
-func authorityEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Authority }
-
-func tenantEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Lifecycle }
 
 // --- ports with no adapter yet ---------------------------------------------------
 
@@ -612,14 +750,16 @@ func tenantEpochOf(tctx sk.TenantContext) uint64 { return tctx.Epochs().Lifecycl
 // bytes are not reachable under another's even though one map holds both.
 type rawItemBodies struct {
 	mu     sync.Mutex
-	bodies map[string][]byte
+	bodies map[rawItemBodyKey][]byte
 }
 
-func newRawItemBodies() *rawItemBodies { return &rawItemBodies{bodies: map[string][]byte{}} }
+func newRawItemBodies() *rawItemBodies {
+	return &rawItemBodies{bodies: map[rawItemBodyKey][]byte{}}
+}
 
 // Put records the bytes a collection receipt refers to.
 func (s *rawItemBodies) Put(scope sk.DataScope, rawItemId string, body []byte) error {
-	key, err := bodyKey(scope, rawItemId)
+	key, err := bodyKeyFor(scope, rawItemId)
 	if err != nil {
 		return err
 	}
@@ -633,7 +773,7 @@ func (s *rawItemBodies) Put(scope sk.DataScope, rawItemId string, body []byte) e
 
 // Fetch satisfies the RawItemBodies port.
 func (s *rawItemBodies) Fetch(ctx context.Context, scope sk.DataScope, rawItemId string) ([]byte, error) {
-	key, err := bodyKey(scope, rawItemId)
+	key, err := bodyKeyFor(scope, rawItemId)
 	if err != nil {
 		return nil, err
 	}
@@ -648,16 +788,25 @@ func (s *rawItemBodies) Fetch(ctx context.Context, scope sk.DataScope, rawItemId
 	return out, nil
 }
 
-// bodyKey is tenant-leading, so a read that forgot whose bytes it wanted
-// cannot be written.
-func bodyKey(scope sk.DataScope, rawItemId string) (string, error) {
+// rawItemBodyKey addresses one collected body by scope and raw item id. The
+// scope is part of the map key itself, so a read that forgot whose bytes it
+// wanted cannot be written, and no storage-shaped string is spelled here: a
+// table or object key is rendered by the adapter that owns the store
+// (internal/platform/keygrammar, ADR-0003 clause 2), not by a composition
+// root.
+type rawItemBodyKey struct {
+	scope     sk.DataScope
+	rawItemId string
+}
+
+func bodyKeyFor(scope sk.DataScope, rawItemId string) (rawItemBodyKey, error) {
 	if err := scope.Validate(); err != nil {
-		return "", errors.New("pipeline-worker: a collected body is addressed within a scope")
+		return rawItemBodyKey{}, errors.New("pipeline-worker: a collected body is addressed within a scope")
 	}
 	if rawItemId == "" {
-		return "", errors.New("pipeline-worker: a collected body is addressed by its raw item id")
+		return rawItemBodyKey{}, errors.New("pipeline-worker: a collected body is addressed by its raw item id")
 	}
-	return scope.String() + "#RAWITEM#" + rawItemId, nil
+	return rawItemBodyKey{scope: scope, rawItemId: rawItemId}, nil
 }
 
 // articleTexts reads an article's text back out of Content for comparison.

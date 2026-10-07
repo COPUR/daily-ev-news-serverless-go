@@ -61,18 +61,26 @@ type proposalRecord struct {
 	DecidedAt     time.Time
 }
 
-// OutboxRecord is one fact awaiting relay, committed with the decision that
-// made it true.
-type OutboxRecord struct {
+// reservationRecord is the uniqueness item that reserves one article for one
+// cluster. It holds the owning cluster so that a commit re-presenting the
+// same cluster is recognised as that cluster's own claim.
+type reservationRecord struct {
 	SchemaVersion int
 	TenantId      string
-	Sequence      uint64
-	EventName     string
-	AggregateType string
-	AggregateId   string
-	Version       uint64
-	OccurredAt    time.Time
-	Event         domain.Event
+	ArticleId     string
+	ClusterId     string
+}
+
+// pointerRecord is an article's candidate pointer (backlog DKB-10): the
+// revision whose candidate is current, and the sort key of that candidate's
+// child item, so a newer revision can replace it by exact key.
+type pointerRecord struct {
+	SchemaVersion    int
+	TenantId         string
+	ArticleId        string
+	Revision         uint64
+	CandidateSortKey string
+	LearnedAt        time.Time
 }
 
 func tenantOf(scope sk.DataScope) (string, error) {

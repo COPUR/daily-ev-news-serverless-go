@@ -98,7 +98,7 @@ func load(t *testing.T, svc *application.Service, tctx sk.TenantContext, n int, 
 // A vendor file becomes the live catalogue, and only after every chunk is read.
 func TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -181,38 +181,42 @@ func TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked(t *testing.T) {
 		t.Fatalf("GetProduct: %+v %v", single, err)
 	}
 
-	// EVT-CAT-001 is the only fact that crosses the boundary.
-	pending, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// EVT-CAT-001 is the only fact that crosses the boundary. Every event has
+	// a row, in the partition of the aggregate that produced it; only the
+	// activation row carries a message.
+	rows := outboxRows(t, store, p.A.Scope, validatedImport.ImportId)
 	var crossings int
-	for _, record := range pending {
-		if record.TenantId != p.A.Tenant.String() {
-			t.Errorf("a fact in tenant A's outbox names %s", record.TenantId)
+	for _, row := range rows {
+		if row.Outbox.TenantId != p.A.Tenant.String() {
+			t.Errorf("a fact in the outbox of tenant A names %s", row.Outbox.TenantId)
 		}
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("ToIntegrationEvent: %v", err)
-		}
-		if !ok {
+		if row.Outbox.Message == "" {
 			continue
 		}
 		crossings++
-		if publication.Envelope.EventType != events.CatalogImportActivated {
-			t.Errorf("the published fact is %s", publication.Envelope.EventType)
+		env, err := events.Decode([]byte(row.Outbox.Message))
+		if err != nil {
+			t.Fatalf("the stored message does not decode: %v", err)
 		}
-		payload := publication.Payload.(events.CatalogImportActivatedV1)
-		if payload.ImportId != validatedImport.ImportId || payload.ProductCount != 3 || payload.Rollback {
-			t.Errorf("the published payload is %+v", payload)
+		if env.EventType != events.CatalogImportActivated {
+			t.Errorf("the published fact is %s", env.EventType)
+		}
+		payload, err := events.DecodePayload[events.CatalogImportActivatedV1](env)
+		if err != nil || payload.ImportId != validatedImport.ImportId || payload.ProductCount != 3 || payload.Rollback {
+			t.Errorf("the published payload is %+v, %v", payload, err)
+		}
+		// The message names the fences the command was admitted under.
+		if env.Authority.Epoch != p.A.Context.Epochs().Authority || env.Scope.TenantEpoch != p.A.Context.Epochs().Lifecycle {
+			t.Errorf("the message names fences %d/%d, want the admitted %+v", env.Authority.Epoch, env.Scope.TenantEpoch, p.A.Context.Epochs())
 		}
 	}
 	if crossings != 1 {
 		t.Errorf("%d facts crossed the context boundary, want 1", crossings)
 	}
-	if len(pending) < 4 {
-		t.Errorf("the local facts were not recorded: %d rows", len(pending))
+	// Requested, two chunks read and validated on the import; one activation
+	// on the catalogue.
+	if len(rows) != 5 {
+		t.Errorf("the local facts were not recorded: %d rows, want 5", len(rows))
 	}
 }
 
@@ -220,7 +224,7 @@ func TestAFileBecomesTheCatalogueOnlyAfterItIsWholeAndChecked(t *testing.T) {
 // retries.
 func TestTheSameFileOfferedTwiceIsOneImport(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	cmd := application.RequestImportCommand{
@@ -269,7 +273,7 @@ func TestTheSameFileOfferedTwiceIsOneImport(t *testing.T) {
 // restores what it said.
 func TestAnEarlierVersionIsUnchangedAndRollingBackRestoresIt(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -330,24 +334,32 @@ func TestAnEarlierVersionIsUnchangedAndRollingBackRestoresIt(t *testing.T) {
 		}
 	}
 
-	// The rollback is published as an activation that says it was one.
-	pending, err := store.PendingFacts(p.A.Scope)
+	// The rollback is published as an activation that says it was one, from
+	// the catalogue partition, next to the local rollback fact.
+	rows, err := store.CatalogOutbox(ctx, p.A.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var rollbacks int
-	for _, record := range pending {
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a"}, "evt_1", record.Event)
+	for _, row := range rows {
+		if row.Outbox.Message == "" {
+			continue
+		}
+		env, err := events.Decode([]byte(row.Outbox.Message))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !ok {
-			continue
+		payload, err := events.DecodePayload[events.CatalogImportActivatedV1](env)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if publication.Payload.(events.CatalogImportActivatedV1).Rollback {
+		if payload.Rollback {
 			rollbacks++
 		}
+	}
+	// Two activations and a rollback: three commits, four rows.
+	if len(rows) != 4 {
+		t.Errorf("the catalogue holds %d outbox rows, want 4", len(rows))
 	}
 	if rollbacks != 1 {
 		t.Errorf("%d activations reported themselves as rollbacks, want 1", rollbacks)
@@ -358,7 +370,7 @@ func TestAnEarlierVersionIsUnchangedAndRollingBackRestoresIt(t *testing.T) {
 // old one exactly as it was, so it is still somewhere to go back to.
 func TestAReclassificationSupersedesAndLeavesTheOldVersionIntact(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	original := load(t, svc, p.A.Context, 0, "Chargers", "EV-1", "EV-2")
@@ -439,7 +451,7 @@ func TestAReclassificationSupersedesAndLeavesTheOldVersionIntact(t *testing.T) {
 // tenants the same vendor file and checks neither reaches the other's.
 func TestTenantIsolationACatalogueIsReadableOnlyInsideItsOwnTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -493,7 +505,7 @@ func TestTenantIsolationACatalogueIsReadableOnlyInsideItsOwnTenant(t *testing.T)
 // cannot change what every reader sees.
 func TestChangingTheCatalogueIsAnOperatorsDecision(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	imp := load(t, svc, p.A.Context, 0, "Chargers", "EV-1")
@@ -561,7 +573,7 @@ func TestADeclaredFileMustBeTheFileActuallyLoaded(t *testing.T) {
 
 	validate := func(t *testing.T, declared, chunkHash string) error {
 		t.Helper()
-		svc := service(t, outbound.NewStore())
+		svc := service(t, newStore(t))
 		imp, err := svc.RequestImport(ctx, p.A.Context, application.RequestImportCommand{
 			SourceHash: declared, Vendor: "Acme Charging", ChunkCount: 1,
 		})

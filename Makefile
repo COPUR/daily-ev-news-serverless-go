@@ -31,6 +31,10 @@ test-unit: ## Run the unit tests under the race detector
 test-fuzz: ## Run the seeded fuzz targets briefly
 	$(GO) test -run '^$$' -fuzz 'FuzzParseTenantId' -fuzztime 10s ./internal/sharedkernel/
 	$(GO) test -run '^$$' -fuzz 'FuzzTenantIdRoundTrip' -fuzztime 10s ./internal/sharedkernel/
+	$(GO) test -run '^$$' -fuzz 'FuzzDistinctInputsRenderDistinctKeys' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzKeyTimeSortsAsTime' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzPendingOutboxKeysAreInjectiveAndRoundTrip' -fuzztime 10s ./internal/platform/keygrammar/
+	$(GO) test -run '^$$' -fuzz 'FuzzOpenNeverPanicsNorAcceptsAMutation' -fuzztime 10s ./internal/platform/cursor/
 	$(GO) test -run '^$$' -fuzz 'FuzzPageLimit' -fuzztime 10s ./internal/platform/httpjson/
 	$(GO) test -run '^$$' -fuzz 'FuzzCauseOfAnUnknownFieldIsFixed' -fuzztime 10s ./internal/platform/httpjson/
 
@@ -76,7 +80,9 @@ tidy-check: ## Fail if go.mod or go.sum would change
 .PHONY: cover
 cover: ## Enforce the per-layer coverage floors
 	@mkdir -p $(BUILD_DIR)
-	$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > /dev/null
+	@$(GO) test -coverpkg=./internal/... -coverprofile=$(BUILD_DIR)/coverage.out $(PKGS) > $(BUILD_DIR)/cover-test.log 2>&1 || \
+		{ echo "cover: tests failed under coverage; failing output from $(BUILD_DIR)/cover-test.log:"; \
+		  grep -E '^(--- FAIL|FAIL|panic:)|_test\.go:[0-9]+:' $(BUILD_DIR)/cover-test.log | head -200; exit 1; }
 	$(GO) run ./tools/covercheck $(BUILD_DIR)/coverage.out
 
 .PHONY: build-arm64
@@ -95,11 +101,32 @@ build-arm64: ## Build every deployable for Lambda
 # build-arm64, and refuses to start where a deployed-runtime marker is set.
 # CONSOLE_TENANTS names the tenant ids the in-memory Tenant Management store
 # is seeded with; the signing key is generated per process unless
-# CONSOLE_LOCAL_KEY is set (ADR-0029). Nothing here reaches a cloud service.
+# CONSOLE_LOCAL_KEY is set (ADR-0029), and so is the page-cursor key unless
+# CONSOLE_CURSOR_KEY is set (DKP-17). Nothing here reaches a cloud service.
 CONSOLE_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H
 .PHONY: run-console
 run-console: ## Serve the local operator console on 127.0.0.1:8090 (developer harness, ADR-0033)
 	CONSOLE_TENANTS=$(CONSOLE_TENANTS) $(GO) run ./test/localconsole
+
+# run-local is run-console with everything the whole business story needs on
+# one laptop: two seeded tenants, so the isolation of every page can be seen
+# rather than assumed; one validated cover asset, without which approval is
+# unreachable (as in cmd/content-editorial-api); and a data directory under
+# build/ for the collected bodies and anything else the harness keeps on disk,
+# so a restart does not lose them and git never sees them. The walk-through is
+# docs/LOCAL_DEVELOPMENT.md. Still a developer harness: in-memory stores, a
+# per-process signing key, no cloud service.
+LOCAL_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H,tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H
+LOCAL_COVER_ASSETS ?= mca_2m9q4x7k3b8vn5htgpr61z
+LOCAL_DATA_DIR ?= $(BUILD_DIR)/localconsole
+# LOCAL_TTS_ENDPOINT connects the audio reader (ADR-0034) to a speech model the
+# developer runs on loopback, for example http://127.0.0.1:8765/tts. Empty, the
+# reader works and every synthesis request answers speech_unavailable.
+LOCAL_TTS_ENDPOINT ?=
+.PHONY: run-local
+run-local: ## Serve the console with two tenants, a cover asset and a data directory under build/ (developer harness, ADR-0033)
+	mkdir -p $(LOCAL_DATA_DIR)
+	CONSOLE_TENANTS=$(LOCAL_TENANTS) CONSOLE_COVER_ASSETS=$(LOCAL_COVER_ASSETS) CONSOLE_DATA_DIR=$(LOCAL_DATA_DIR) CONSOLE_TTS_ENDPOINT=$(LOCAL_TTS_ENDPOINT) $(GO) run ./test/localconsole
 
 .PHONY: docs-verify
 docs-verify: ## Verify the documentation artifacts and the manifest

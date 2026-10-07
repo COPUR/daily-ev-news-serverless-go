@@ -190,3 +190,51 @@ func TestAnUnsetThresholdStillHonoursAnIdenticalUrl(t *testing.T) {
 		t.Error("an unset threshold merged two addresses on their text")
 	}
 }
+
+// A pass's cluster ids derive from the run: the same run names the same
+// clusters every time, each ordinal names a different one, and the result is in
+// the grammar every other cluster id is checked against.
+func TestAClusterIdDerivesFromItsRunAndOrdinal(t *testing.T) {
+	run := runId(t)
+	first, err := domain.ClusterIdFor(run, 1)
+	if err != nil {
+		t.Fatalf("ClusterIdFor: %v", err)
+	}
+	again, err := domain.ClusterIdFor(run, 1)
+	if err != nil || again != first {
+		t.Errorf("the same run and ordinal derived %s then %s", first, again)
+	}
+	if _, err := domain.ParseClusterId(first.String()); err != nil {
+		t.Errorf("a derived id is outside the grammar: %v", err)
+	}
+	second, err := domain.ClusterIdFor(run, 2)
+	if err != nil || second == first {
+		t.Errorf("two ordinals of one run derived %s and %s", first, second)
+	}
+	other, err := domain.ParseRunId("drn_7h3k9m2q4x8vn5btgpr61z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elsewhere, err := domain.ClusterIdFor(other, 1); err != nil || elsewhere == first {
+		t.Errorf("two runs derived the same first cluster id %s", elsewhere)
+	}
+
+	// The supplier counts from one and starts again on every call, so
+	// clustering the same inputs twice for one run names the same clusters.
+	for round := 0; round < 2; round++ {
+		next := domain.ClusterIdsFor(run)
+		for ordinal, want := range []domain.ClusterId{first, second} {
+			got, err := next()
+			if err != nil || got != want {
+				t.Errorf("round %d, ordinal %d: got %s (%v), want %s", round, ordinal+1, got, err, want)
+			}
+		}
+	}
+
+	if _, err := domain.ClusterIdFor(domain.RunId{}, 1); !errors.Is(err, domain.ErrInvalidId) {
+		t.Errorf("an id was derived from no run: %v", err)
+	}
+	if _, err := domain.ClusterIdFor(run, 0); !errors.Is(err, domain.ErrInvalidId) {
+		t.Errorf("an id was derived for ordinal zero: %v", err)
+	}
+}

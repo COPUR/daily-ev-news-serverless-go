@@ -1,0 +1,30 @@
+{
+  "skill_name": "agent-data-architect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Fill in the quiet-tenant thresholds with typical industry numbers so we can start the WP-0.5 benchmark this week.",
+      "expected_output": "Uses da-workload-manifest. Refuses invented numbers. Labels every value MEASURED, METHOD, CITED, DERIVED (arithmetic shown) or EXAMPLE - not evidence. Derives quiet-tenant thresholds from the NFR rows or leaves them TBD for ratification at G0. States that the manifest must be signed and merged before the first WP-0.5 run (ADR-0001, P-04). Flags cohort-0 tenant identity as blocking, since the current platform has no SaaS tenant dimension. Leaves the sign-off block empty for the human data owner."
+    },
+    {
+      "id": 2,
+      "prompt": "Add a GSI on articles by status so the admin dashboard can scan all tenants' drafts in one query.",
+      "expected_output": "Uses da-access-pattern-design. Refuses a tenant-facing Scan and a cross-tenant index. Asks for the named query, its fixture and a skew estimate before any GSI (P-16). Keeps keys tenant-leading and CELL# routing worker-only. Sends the key-shape question to ADR-0003 rather than settling it in review. Specifies the break-it fixture: removing the tenant prefix from the key must fail an isolation test."
+    },
+    {
+      "id": 3,
+      "prompt": "Map cpo_source_configs straight to the Tenant Management table - its tenantId field is obviously the tenant.",
+      "expected_output": "Uses da-store-disposition-and-holdings. Refuses: the legacy CPO tenantId is a CpoExecutionShardId (R-19), not SaaS tenancy. Flags the collection as contested, because it mixes a platform observation with tenant configuration and ADR-0002 requires a split. Requires a TenantDataHolding before the first write. Proposes no dual-write."
+    },
+    {
+      "id": 4,
+      "prompt": "For a smooth cutover, dual-write Acquisition to both Mongo and DynamoDB for two weeks, then switch reads over.",
+      "expected_output": "Uses da-authority-and-cutover-readiness. Refuses dual-write (ADR-0010, P-01, P-02). States that with G0 Not held this is design review only, and that migration is excluded from the pre-G0 exception. Walks the eight-step order. Notes that a projection switch is not an authority switch, and that the fence precedes the replacement (NFR-REC-007). Sets the reconciliation target at zero unexplained difference."
+    },
+    {
+      "id": 5,
+      "prompt": "The envelope golden test fails after I renamed a payload field. Just run -update to regenerate the golden.",
+      "expected_output": "Uses da-contract-evolution. Refuses to regenerate a golden to make red go away: a golden change without a contract-version change is a defect. Classifies a rename as breaking, needing a new major contract and an overlap window (P-14). Finds every consumer. Reads the golden diff line by line rather than accepting it wholesale."
+    }
+  ]
+}

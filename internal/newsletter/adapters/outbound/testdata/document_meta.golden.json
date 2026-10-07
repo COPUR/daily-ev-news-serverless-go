@@ -1,0 +1,24 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z",
+  "sk": "META",
+  "gsi1pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#NEWSLETTERS#000",
+  "gsi1sk": "NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z",
+  "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "invsk": "NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z#META",
+  "schemaVersion": 2,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "newsletterId": "nws_5k2m9q4x7b3vn8htgpr61z",
+  "title": "EV Weekly, issue 12",
+  "state": "APPROVED",
+  "version": 3,
+  "latestVersion": 2,
+  "latestHash": "sha256:6cdff823d7b6bd20a58fed0a26762b8bf99ba406fe08c4d8785a38e604366a78",
+  "approval": {
+    "version": 2,
+    "contentHash": "sha256:6cdff823d7b6bd20a58fed0a26762b8bf99ba406fe08c4d8785a38e604366a78",
+    "approvedBy": "chief-3",
+    "approvedAt": "2026-09-12T08:02:00Z"
+  },
+  "createdAt": "2026-09-12T08:00:00Z",
+  "updatedAt": "2026-09-12T08:02:00Z"
+}

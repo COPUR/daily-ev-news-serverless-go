@@ -53,6 +53,10 @@ type Console struct {
 	mux       *http.ServeMux
 	routes    http.Handler
 	operators *operators
+	// authenticate is the verifier chain the /v1 routes sit behind, kept so a
+	// page that must act under a verified principal without a route to call
+	// — the relay, which stands in for a worker — sits behind the same one.
+	authenticate func(http.Handler) http.Handler
 	// copy is each stage's own refusal copy, by slug; the shared set is the
 	// fallback. Per stage, because a generic code such as "refused" means
 	// one thing at one route and another at the next, and the operator's
@@ -82,6 +86,10 @@ func New(stages []Stage, ops *operators, authenticate func(http.Handler) http.Ha
 	}
 	tmpl, err := template.New("console").Funcs(template.FuncMap{
 		"join": strings.Join,
+		// perMille renders a speed as a multiple of the natural pace.
+		"perMille": func(v uint32) string { return fmt.Sprintf("%.2f×", float64(v)/1000) },
+		// millis renders a duration claim in seconds.
+		"millis": func(v uint64) string { return fmt.Sprintf("%.1f s", float64(v)/1000) },
 	}).Parse(templates)
 	if err != nil {
 		return nil, fmt.Errorf("localconsole: templates: %w", err)
@@ -95,7 +103,7 @@ func New(stages []Stage, ops *operators, authenticate func(http.Handler) http.Ha
 		}
 	}
 
-	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, log: log, clock: clock, copy: map[string]map[string]string{}}
+	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, authenticate: authenticate, log: log, clock: clock, copy: map[string]map[string]string{}}
 	for _, s := range stages {
 		if copier, ok := s.(refusalCopier); ok {
 			c.copy[s.Slug()] = copier.RefusalCopy()
@@ -133,6 +141,9 @@ type reply struct {
 	Body    []byte
 	Code    string
 	Message string
+	// Header is what the route set, for a page that relays bytes rather than
+	// rendering JSON (the reader's audio).
+	Header http.Header
 }
 
 // OK reports a 2xx.
@@ -170,7 +181,7 @@ func (c *Console) call(r *http.Request, method, path string, body any) reply {
 	rec := httptest.NewRecorder()
 	c.routes.ServeHTTP(rec, req)
 
-	out := reply{Status: rec.Code, Body: rec.Body.Bytes()}
+	out := reply{Status: rec.Code, Body: rec.Body.Bytes(), Header: rec.Header()}
 	if !out.OK() {
 		var problem struct {
 			Code    string `json:"code"`
@@ -253,7 +264,10 @@ func (c *Console) render(w http.ResponseWriter, r *http.Request, status int, nam
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+	// media-src 'self' admits the reader's <audio> element, whose bytes come
+	// from the console's own relay of the tenant's authenticated route; every
+	// other kind of resource stays refused.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; form-action 'self'; base-uri 'none'")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }

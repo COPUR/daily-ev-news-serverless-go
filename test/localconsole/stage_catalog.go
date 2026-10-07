@@ -12,6 +12,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/catalog/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -40,9 +41,18 @@ type catalogStage struct {
 }
 
 // newCatalogStage builds the stage over the context's in-memory store, the
-// way the adapter's own tests do: one Store answers all three ports.
-func newCatalogStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger) (*catalogStage, error) {
-	store := outbound.NewStore()
+// way the adapter's own tests do: one Store answers all three ports. The
+// console's placement is the cell the store commits in, which every fact it
+// renders names as its producer (DKP-12).
+func newCatalogStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*catalogStage, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, err
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		return nil, err
+	}
 	svc, err := application.NewService(store.Imports(), store.Catalogs(), store.Products(), clock, sk.RandomIdGenerator{})
 	if err != nil {
 		return nil, err

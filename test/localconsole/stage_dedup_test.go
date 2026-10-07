@@ -31,7 +31,7 @@ func dedupOnly(t *testing.T) *stageHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage, err := newDedupStage(source, clock, log)
+		stage, err := newDedupStage(source, clock, log, tenanttest.CellPrimary)
 		if err != nil {
 			t.Fatal(err)
 		}

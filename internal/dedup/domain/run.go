@@ -250,7 +250,12 @@ func (r *DedupRun) Fail(reason string, now time.Time) ([]Event, error) {
 	r.clusters = nil
 	r.duplicates = 0
 	r.advance(StateFailed, now)
-	return []Event{RunFailed{eventBase: r.base(EventRunFailed, r.updatedAt), Reason: reason}}, nil
+	return []Event{RunFailed{
+		eventBase:      r.base(EventRunFailed, r.updatedAt),
+		Reason:         reason,
+		ThresholdBits:  r.threshold.Bits(),
+		CandidateCount: r.candidateCount,
+	}}, nil
 }
 
 func (r *DedupRun) advance(to RunState, now time.Time) {

@@ -114,6 +114,7 @@ func TestStatusForMapsEveryKnownErrorToItsCode(t *testing.T) {
 		{"invalid export run", domain.ErrInvalidExportRun, http.StatusBadRequest, "invalid_request"},
 		{"invalid offboarding run", domain.ErrInvalidOffboardingRun, http.StatusBadRequest, "invalid_request"},
 
+		{"tenant tombstoned", application.ErrTenantTombstoned, http.StatusConflict, "illegal_transition"},
 		{"invalid lifecycle transition", domain.ErrInvalidLifecycleTransition, http.StatusConflict, "illegal_transition"},
 		{"invalid placement transition", domain.ErrInvalidPlacementTransition, http.StatusConflict, "illegal_transition"},
 		{"offboarding run not open", domain.ErrOffboardingRunNotOpen, http.StatusConflict, "illegal_transition"},
@@ -161,6 +162,7 @@ func TestRefusalCodeProducers(t *testing.T) {
 		application.ErrServiceNotAllowlisted,
 		application.ErrNotPlatformScoped, application.ErrTenantNotFound, application.ErrMembershipNotFound,
 		application.ErrMembershipExists, application.ErrVersionConflict, application.ErrIllegalTransition,
+		application.ErrTenantTombstoned, application.ErrTenantIdNotReusable,
 		domain.ErrInvalidLifecycleTransition, domain.ErrReceiptKindMismatch, domain.ErrReceiptOutOfSequence,
 		domain.ErrReceiptScopeMismatch, domain.ErrInvalidBoundedContext, domain.ErrInvalidWriterId,
 		domain.ErrInvalidAuthorityTransition, domain.ErrInvalidEntitlement, domain.ErrFeatureNotEntitled,

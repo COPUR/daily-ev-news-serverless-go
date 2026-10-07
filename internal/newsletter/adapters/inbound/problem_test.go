@@ -127,12 +127,17 @@ func (p untouchedPorts) Load(context.Context, sk.DataScope, domain.NewsletterId)
 	return nil, application.ErrNotFound
 }
 
-func (p untouchedPorts) Create(context.Context, sk.DataScope, *domain.NewsletterDocument, []domain.Event) error {
+func (p untouchedPorts) LoadVersion(context.Context, sk.DataScope, domain.NewsletterId, uint64) (domain.Version, error) {
+	p.reached("LoadVersion")
+	return domain.Version{}, application.ErrNotFound
+}
+
+func (p untouchedPorts) Create(context.Context, sk.DataScope, sk.Epochs, *domain.NewsletterDocument, []domain.Event) error {
 	p.reached("Create")
 	return application.ErrRefused
 }
 
-func (p untouchedPorts) Save(context.Context, sk.DataScope, *domain.NewsletterDocument, uint64, []domain.Event) error {
+func (p untouchedPorts) Save(context.Context, sk.DataScope, sk.Epochs, *domain.NewsletterDocument, uint64, []domain.Event) error {
 	p.reached("Save")
 	return application.ErrRefused
 }

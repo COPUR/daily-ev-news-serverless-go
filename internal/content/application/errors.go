@@ -14,6 +14,17 @@ const (
 	CodeMediaUnavailable Code = "editorial_media_gateway_unavailable"
 	CodeInvalidCommand   Code = "editorial_invalid_command"
 	CodeMisconfigured    Code = "editorial_service_misconfigured"
+	// CodeAlreadyConsumed: an inbox claim for this consumer and message
+	// already exists in this scope, so the delivery is a redelivery.
+	CodeAlreadyConsumed Code = "editorial_message_already_consumed"
+
+	// Article readings (ADR-0034).
+	CodeReadingNotFound   Code = "editorial_reading_not_found"
+	CodeNoRendering       Code = "editorial_reading_has_no_rendering"
+	CodeReadingLimit      Code = "editorial_reading_limit_reached"
+	CodeSpeechUnavailable Code = "editorial_speech_unavailable"
+	CodeUnsupportedVoice  Code = "editorial_unsupported_voice"
+	CodeAudioUnavailable  Code = "editorial_audio_store_unavailable"
 )
 
 // Error carries a stable Code and a detail safe to log.
@@ -58,4 +69,12 @@ var (
 	ErrMediaUnavailable = &Error{Code: CodeMediaUnavailable}
 	ErrInvalidCommand   = &Error{Code: CodeInvalidCommand}
 	ErrMisconfigured    = &Error{Code: CodeMisconfigured}
+	ErrAlreadyConsumed  = &Error{Code: CodeAlreadyConsumed}
+
+	ErrReadingNotFound   = &Error{Code: CodeReadingNotFound}
+	ErrNoRendering       = &Error{Code: CodeNoRendering}
+	ErrReadingLimit      = &Error{Code: CodeReadingLimit}
+	ErrSpeechUnavailable = &Error{Code: CodeSpeechUnavailable}
+	ErrUnsupportedVoice  = &Error{Code: CodeUnsupportedVoice}
+	ErrAudioUnavailable  = &Error{Code: CodeAudioUnavailable}
 )

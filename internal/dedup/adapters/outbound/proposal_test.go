@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -33,7 +32,7 @@ func proposeCommand(t *testing.T) application.ProposeMergeCommand {
 // admission one.
 func TestTheServiceThatProposesAMergeCannotAnswerIt(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{})
 
 	worker, err := sk.NewSystemTenantContext(sk.ServiceScheduler, p.A.Scope)
@@ -70,7 +69,7 @@ func TestTheServiceThatProposesAMergeCannotAnswerIt(t *testing.T) {
 // refused rather than overwriting the first.
 func TestAPersonAnswersOnceAndTheAnswerNamesThem(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{})
 
 	proposed, err := svc.ProposeMerge(context.Background(), p.A.Context, proposeCommand(t))
@@ -100,23 +99,21 @@ func TestAPersonAnswersOnceAndTheAnswerNamesThem(t *testing.T) {
 
 	// The facts: the suggestion, then the confirmation. Neither leaves the
 	// context, because a machine's opinion is not another service's input.
-	pending, err := store.PendingFacts(p.A.Scope)
+	pending, err := store.OutboxOf(context.Background(), p.A.Scope, domain.AggregateProposal, proposed.Id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != 2 ||
-		pending[0].EventName != domain.EventMergeProposed ||
-		pending[1].EventName != domain.EventMergeConfirmed {
+		pending[0].EventName != domain.EventMergeProposed || pending[0].AggregateVersion != 1 ||
+		pending[1].EventName != domain.EventMergeConfirmed || pending[1].AggregateVersion != 2 {
 		t.Fatalf("the facts are %+v", pending)
 	}
+	if pending[0].Event.Model != "local/qwen" || pending[1].Event.DecidedBy != answered.DecidedBy {
+		t.Errorf("the rows do not record who asked and who answered: %+v", pending)
+	}
 	for _, record := range pending {
-		publication, crosses, err := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("ToIntegrationEvent: %v", err)
-		}
-		if crosses {
-			t.Errorf("a proposal fact was published to other contexts: %+v", publication.Envelope)
+		if record.Pending() || record.Message != "" {
+			t.Errorf("a proposal fact was rendered for other contexts: %+v", record)
 		}
 	}
 }
@@ -125,7 +122,7 @@ func TestAPersonAnswersOnceAndTheAnswerNamesThem(t *testing.T) {
 // inside the tenant that was asked.
 func TestTenantIsolationAProposalIsAnsweredOnlyInsideItsOwnTenant(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store, candidates{})
 
 	proposed, err := svc.ProposeMerge(context.Background(), p.A.Context, proposeCommand(t))

@@ -387,3 +387,353 @@
     security:
     - cognitoBusinessToken:
       - dedup-runs:write
+/v1/articles/{articleId}/readings:
+  post:
+    operationId: article-readings.create
+    summary: Start an audio reading of the article's approved revision
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TC
+    x-grant: editorial:review
+    x-idempotency: Server-minted reading ID
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - $ref: '#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReadingCreate'
+    responses:
+      '201':
+        description: SCRIPT; bound to the approved revision, its content hash and locale
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reading'
+      '409':
+        description: Article not approved, or the reading limit reached
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Problem'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:write
+  get:
+    operationId: article-readings.list
+    summary: An article's readings, oldest first; at most 20, so no cursor
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TR
+    x-grant: news:read
+    x-idempotency: n/a
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Each with its stale flag derived at read time
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReadingList'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:read
+/v1/articles/{articleId}/readings/{readingId}:
+  get:
+    operationId: article-readings.get
+    summary: 'One reading: script, settings, the model''s rendering and the person''s decision'
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TR
+    x-grant: news:read
+    x-idempotency: n/a
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - name: readingId
+      in: path
+      required: true
+      description: Opaque reading ID (ard_)
+      schema:
+        type: string
+    responses:
+      '200':
+        description: Hashes and claims, never bytes
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reading'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:read
+/v1/articles/{articleId}/readings/{readingId}/script:
+  post:
+    operationId: article-readings.script
+    summary: Replace the script and the synthesis settings; never changes the article
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TC
+    x-grant: editorial:review
+    x-idempotency: expectedVersion in body; 409 on stale version
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - name: readingId
+      in: path
+      required: true
+      description: Opaque reading ID (ard_)
+      schema:
+        type: string
+    - $ref: '#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReadingScript'
+    responses:
+      '200':
+        description: SCRIPT; a rejected reading returns to SCRIPT
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reading'
+      '409':
+        description: Stale version, or a proposal awaiting a decision
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Problem'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:write
+/v1/articles/{articleId}/readings/{readingId}/synthesis:
+  post:
+    operationId: article-readings.synthesize
+    summary: Ask the speech model for a rendering of the current script and settings
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TC
+    x-grant: editorial:review
+    x-idempotency: expectedVersion in body; 409 on stale version
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - name: readingId
+      in: path
+      required: true
+      description: Opaque reading ID (ard_)
+      schema:
+        type: string
+    - $ref: '#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReadingVersion'
+    responses:
+      '200':
+        description: PROPOSED with the model's rendering; the harness answers synchronously
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reading'
+      '503':
+        description: speech_unavailable; nothing recorded, the script kept
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Problem'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:write
+/v1/articles/{articleId}/readings/{readingId}/acceptance:
+  post:
+    operationId: article-readings.accept
+    summary: A named person accepts the rendering they heard, named by its audio hash
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TCX
+    x-grant: editorial:review
+    x-idempotency: expectedVersion in body; 409 on stale version
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - name: readingId
+      in: path
+      required: true
+      description: Opaque reading ID (ard_)
+      schema:
+        type: string
+    - $ref: '#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReadingAcceptance'
+    responses:
+      '200':
+        description: ACCEPTED, final
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reading'
+      '409':
+        description: Stale version, or the hash is not the current rendering's
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Problem'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:write
+/v1/articles/{articleId}/readings/{readingId}/rejection:
+  post:
+    operationId: article-readings.reject
+    summary: A named person rejects the rendering, with the reason
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TC
+    x-grant: editorial:review
+    x-idempotency: expectedVersion in body; 409 on stale version
+    x-deployable: FN-API-16 `content-editorial-api`
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - name: readingId
+      in: path
+      required: true
+      description: Opaque reading ID (ard_)
+      schema:
+        type: string
+    - $ref: '#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ReadingRejection'
+    responses:
+      '200':
+        description: REJECTED; editing the script starts over
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reading'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:write
+/v1/articles/{articleId}/readings/{readingId}/audio:
+  get:
+    operationId: article-readings.audio
+    summary: The rendering's exact bytes, for the tenant's own client
+    tags:
+    - Content and editorial (content-api)
+    x-security-profile: SP-TR
+    x-grant: news:read
+    x-idempotency: n/a
+    x-deployable: harness only
+    x-milestone: M5 / G5
+    x-contracts: []
+    x-origin: NEW
+    parameters:
+    - name: articleId
+      in: path
+      required: true
+      description: Opaque article ID
+      schema:
+        type: string
+    - name: readingId
+      in: path
+      required: true
+      description: Opaque reading ID (ard_)
+      schema:
+        type: string
+    responses:
+      '200':
+        description: audio/wav, nosniff, no-store; re-hashed before it is served
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AudioBytes'
+      default:
+        $ref: '#/components/responses/Problem'
+    security:
+    - cognitoBusinessToken:
+      - articles:read

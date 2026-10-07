@@ -24,7 +24,7 @@ func runsHarness(t *testing.T) *stageHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage, err := newRunsStage(admission, clock, log)
+		stage, err := newRunsStage(admission, clock, log, "cell-local", testCursorKeys(t))
 		if err != nil {
 			t.Fatal(err)
 		}

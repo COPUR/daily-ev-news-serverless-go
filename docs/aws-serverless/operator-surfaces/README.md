@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-10-07
 
 These are the documents [ADR-0033](../../adr/ADR-0033-operator-surfaces-and-the-local-console.md)
 decision 3 requires: one per bounded context, each derived from that
@@ -26,18 +26,25 @@ every other stage asks it the same question on every request.
 | --- | --- | --- | --- | --- | --- |
 | 1 | Session | Tenant Management | FN-API-10 `session-api` (selection); FN-API-11 `tenant-admission-api` (decision, internal) | `internal/tenantmanagement` | [tenantmanagement.md](tenantmanagement.md) |
 | 2 | Acquire | Acquisition | FN-API-02 `source-api` | `internal/acquisition` | [acquisition.md](acquisition.md) |
-| 3 | Deduplicate | Duplicate resolution | none of its own; reads target FN-API-01 `query-api`, the run command targets Q-04 and FN-WRK-05 | `internal/dedup` | [dedup.md](dedup.md) |
-| 4 | Review | Content and editorial | FN-API-16 `content-editorial-api` (the one deployable built: `cmd/content-editorial-api`) | `internal/content` | [content.md](content.md) |
-| 5 | Assemble | Newsletter | FN-API-05 `newsletter-api` | `internal/newsletter` | [newsletter.md](newsletter.md) |
-| 6 | Runs | Workflow operations | FN-API-08 `operations-api` | `internal/workflowops` | [workflowops.md](workflowops.md) |
-| 7 | Catalog | Product catalog | FN-API-07 `catalog-api` | `internal/catalog` | [catalog.md](catalog.md) |
-| 8 | CPO | CPO intelligence (read pilot) | reads target FN-API-01 `query-api`; FN-API-06 `cpo-api` is M7 and serves nothing here | `internal/cpointelligence` | [cpointelligence.md](cpointelligence.md) |
+| 3 | Relay | none — the harness-only stand-in for the outbox relays FN-EVT-01/FN-EVT-02, which do not exist yet | none; a relay is a worker, not a route | `test/localconsole/stage_relay.go` over `internal/content/adapters/inbound` (normalizer) and `internal/dedup/adapters/inbound` (projector) | no surface document: it has no routes, verbs or refusal set of its own; [the local development runbook](../../LOCAL_DEVELOPMENT.md) describes what a press does |
+| 4 | Deduplicate | Duplicate resolution | none of its own; reads target FN-API-01 `query-api`, the run command targets Q-04 and FN-WRK-05 | `internal/dedup` | [dedup.md](dedup.md) |
+| 5 | Review | Content and editorial | FN-API-16 `content-editorial-api` (the one deployable built: `cmd/content-editorial-api`) | `internal/content` | [content.md](content.md) |
+| 6 | Assemble | Newsletter | FN-API-05 `newsletter-api` | `internal/newsletter` | [newsletter.md](newsletter.md) |
+| 7 | Runs | Workflow operations | FN-API-08 `operations-api` | `internal/workflowops` | [workflowops.md](workflowops.md) |
+| 8 | Catalog | Product catalog | FN-API-07 `catalog-api` | `internal/catalog` | [catalog.md](catalog.md) |
+| 9 | CPO | CPO intelligence (read pilot) | reads target FN-API-01 `query-api`; FN-API-06 `cpo-api` is M7 and serves nothing here | `internal/cpointelligence` | [cpointelligence.md](cpointelligence.md) |
 
 A BOM row names the deployable that would serve a route in the target. Only
 FN-API-16 has a composition root; every other row exists as a row, and its
 context's adapter is composed only by the console. A route no BOM row serves
 is marked harness-only in its document and is never presented as a target
-route (ADR-0033 decision 2).
+route (ADR-0033 decision 2). The Relay stage is the one stage that is not a
+context's surface: it is the console's in-process stand-in for the relay
+deployables, delivering each context's committed facts to the next context's
+inbound adapter under the operator's admission, at least once with idempotent
+effects, exactly as `cmd/pipeline-worker` and `test/pipeline` do inline. It
+is labelled harness-only on its page, mounts no route, and exists so the
+pipeline can be driven end to end on a laptop (P-32).
 
 ## What these documents are, and are not
 

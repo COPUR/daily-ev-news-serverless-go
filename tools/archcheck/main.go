@@ -2,7 +2,10 @@
 // tenancy literals described in tools/config/architecture-boundaries.json.
 //
 // It reads the module's own source; it needs no network and no cloud credential,
-// so `make verify` means the same thing on a laptop and in CI.
+// so `make verify` means the same thing on a laptop and in CI. It is
+// syntax-only: files are parsed with go/parser and no type information is
+// loaded, so rules recognise import paths, declarations and names, not
+// resolved types. Each rule's comment states what that leaves out.
 //
 // A finding is never resolved by adding the offending file to an allowlist.
 // Either the import is wrong, or the boundary is wrong and the rule changes with
@@ -20,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -57,10 +61,39 @@ type rules struct {
 		ForbiddenStructTags []string `json:"forbiddenStructTags"`
 		Reason              string   `json:"reason"`
 	} `json:"domainPurity"`
+	ForbiddenStandardLibrary []struct {
+		Layers []string `json:"layers"`
+		Prefix string   `json:"prefix"`
+		Reason string   `json:"reason"`
+	} `json:"forbiddenStandardLibrary"`
+	TestOnlyPackages []struct {
+		Path   string `json:"path"`
+		Reason string `json:"reason"`
+	} `json:"testOnlyPackages"`
+	KeyLiterals  keyLiteralRules `json:"keyLiterals"`
 	LoggedCauses struct {
 		Layers []string `json:"layers"`
 		Reason string   `json:"reason"`
 	} `json:"loggedCauses"`
+}
+
+// keyLiteralRules is the keyLiterals section: where a hand-built key may still
+// be spelled, and until which slice.
+type keyLiteralRules struct {
+	Literals         []string              `json:"literals"`
+	SegmentPattern   string                `json:"segmentPattern"`
+	ExemptSuffixes   []string              `json:"exemptSuffixes"`
+	ExemptPackages   []string              `json:"exemptPackages"`
+	PendingMigration []keyLiteralExemption `json:"pendingMigration"`
+	Reason           string                `json:"reason"`
+}
+
+// keyLiteralExemption names one package directory, or one file, whose raw key
+// literals predate the key grammar, and the slices that remove them.
+type keyLiteralExemption struct {
+	Path      string   `json:"path"`
+	RemovedBy []string `json:"removedBy"`
+	Reason    string   `json:"reason"`
 }
 
 type finding struct {
@@ -151,6 +184,15 @@ func check(root string, cfg rules) ([]finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Struct fields and package variables declared as a context.Context, per
+	// package directory, so that a Value call on one declared in a sibling
+	// file is still recognised.
+	packageDeclarations := map[string]contextDeclarations{}
+
+	keys, err := newKeyLiteralCheck(cfg.KeyLiterals)
+	if err != nil {
+		return nil, err
+	}
 
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -207,15 +249,27 @@ func check(root string, cfg rules) ([]finding, error) {
 			out = append(out, checkScopeParameters(rel, file, line)...)
 		}
 		if (layer == "domain" || layer == "application") && !isTest {
-			out = append(out, checkContextValues(rel, file, line)...)
+			declared, known := packageDeclarations[dir]
+			if !known {
+				declared, err = contextDeclarationsIn(filepath.Dir(path))
+				if err != nil {
+					return fmt.Errorf("parsing %s: %w", dir, err)
+				}
+				packageDeclarations[dir] = declared
+			}
+			out = append(out, checkContextValues(rel, file, declared, line)...)
 		}
 		if !isTest && slices.Contains(cfg.LoggedCauses.Layers, layer) {
 			out = append(out, checkLoggedCauses(rel, cfg.LoggedCauses.Reason, file, line)...)
 		}
 		out = append(out, checkTenantLiterals(rel, dir, cfg, file, line)...)
+		out = append(out, keys.check(rel, dir, file, line)...)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return append(out, keys.stale(root)...), nil
 }
 
 func checkPackageName(rel, name string, cfg rules, line int) []finding {
@@ -248,6 +302,9 @@ func checkImports(rel, dir, layer, context, module string, cfg rules, inv invent
 		}
 
 		if !strings.HasPrefix(path, module+"/") {
+			if isStdlib(path) {
+				out = append(out, checkStandardLibraryImport(rel, layer, path, at, cfg)...)
+			}
 			// Third-party imports in domain and application are refused outright;
 			// elsewhere they go through dependency admission, not this check.
 			if !isStdlib(path) && (layer == "domain" || layer == "application") {
@@ -262,12 +319,63 @@ func checkImports(rel, dir, layer, context, module string, cfg rules, inv invent
 		target := strings.TrimPrefix(path, module+"/")
 
 		out = append(out, checkLayerImport(rel, at, layer, context, target, cfg)...)
+		out = append(out, checkTestOnlyImport(rel, dir, layer, target, at, isTest, cfg)...)
 		for _, rule := range cfg.ForbiddenImports {
 			if matchPrefix(rule.FromPrefix, dir) && matchPrefix(rule.ToPrefix, target) {
 				out = append(out, finding{rule: "boundary", file: rel, line: at,
 					detail: fmt.Sprintf("%s imports %s", dir, target), reason: rule.Reason})
 			}
 		}
+	}
+	return out
+}
+
+// checkStandardLibraryImport refuses the standard-library packages the import
+// table names for a layer. Being in the standard library is not the same as
+// being inward: net/http is a transport, and a domain or application package
+// that imports it has taken a dependency on one.
+//
+// A prefix covers the package and everything below it, so net/http also
+// refuses net/http/httptest and net/http/httputil.
+func checkStandardLibraryImport(rel, layer, path string, at int, cfg rules) []finding {
+	var out []finding
+	for _, rule := range cfg.ForbiddenStandardLibrary {
+		if path != rule.Prefix && !strings.HasPrefix(path, rule.Prefix+"/") {
+			continue
+		}
+		for _, l := range rule.Layers {
+			if l == layer {
+				out = append(out, finding{rule: "stdlib-in-core", file: rel, line: at,
+					detail: fmt.Sprintf("%s imports the standard-library package %q", layer, path),
+					reason: rule.Reason})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// checkTestOnlyImport refuses a test-support package in shipped code. Such a
+// package builds what production may only obtain through admission — for the
+// tenant fixtures, a TenantContext minted from a fabricated AdmissionDecision —
+// so a shipped importer holds a way around the boundary the fixture exists to
+// test.
+//
+// A _test.go file, the integration-test position and the package itself may
+// import it; nothing else may.
+func checkTestOnlyImport(rel, dir, layer, target string, at int, isTest bool, cfg rules) []finding {
+	if isTest || layer == "test" {
+		return nil
+	}
+	var out []finding
+	for _, pkg := range cfg.TestOnlyPackages {
+		within := func(p string) bool { return p == pkg.Path || strings.HasPrefix(p, pkg.Path+"/") }
+		if !within(target) || within(dir) {
+			continue
+		}
+		out = append(out, finding{rule: "test-only-import", file: rel, line: at,
+			detail: fmt.Sprintf("shipped code imports the test-only package %q", target),
+			reason: pkg.Reason})
 	}
 	return out
 }
@@ -367,35 +475,224 @@ func checkTenantLiterals(rel, dir string, cfg rules, file *ast.File, line func(t
 	}
 
 	var out []finding
-	ast.Inspect(file, func(n ast.Node) bool {
-		lit, ok := n.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
+	seen := map[string]bool{}
+	report := func(pos token.Pos, detail string) {
+		// A folded concatenation and one of its own sub-concatenations can
+		// spell the same sentinel on the same line; one finding says it.
+		key := fmt.Sprintf("%d\x00%s", line(pos), detail)
+		if seen[key] {
+			return
 		}
-		value, err := strconv.Unquote(lit.Value)
-		if err != nil {
+		seen[key] = true
+		out = append(out, finding{rule: "tenant-sentinel", file: rel, line: line(pos),
+			detail: detail, reason: cfg.TenantSentinels.Reason})
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		var value string
+		switch expr := n.(type) {
+		case *ast.BasicLit:
+			if expr.Kind != token.STRING {
+				return true
+			}
+			unquoted, err := strconv.Unquote(expr.Value)
+			if err != nil {
+				return true
+			}
+			value = unquoted
+		case *ast.BinaryExpr:
+			// "glo" + "bal" is the same constant as "global". Only a
+			// concatenation made entirely of string literals is folded; one
+			// that involves a named constant or a variable is not, because
+			// resolving names needs type information this analyzer does not
+			// have.
+			folded, ok := foldStringConcat(expr)
+			if !ok {
+				return true
+			}
+			value = folded
+		default:
 			return true
 		}
 		for _, sentinel := range cfg.TenantSentinels.Literals {
-			if value == sentinel {
-				out = append(out, finding{rule: "tenant-sentinel", file: rel, line: line(lit.Pos()),
-					detail: fmt.Sprintf("the string literal %q is a tenant sentinel", value),
-					reason: cfg.TenantSentinels.Reason})
+			// Case-insensitive: "Global" and "GLOBAL" are the same back door
+			// as "global" to any comparison that normalises case.
+			if strings.EqualFold(value, sentinel) {
+				report(n.Pos(), fmt.Sprintf("the string constant %q is a tenant sentinel", value))
 			}
 		}
 		// A hard-coded tenant id, as opposed to the prefix constant itself.
 		if p := cfg.TenantSentinels.IdPrefix; p != "" && strings.HasPrefix(value, p) && len(value) > len(p) {
-			out = append(out, finding{rule: "tenant-sentinel", file: rel, line: line(lit.Pos()),
-				detail: "a hard-coded tenant id appears in shipped code",
-				reason: cfg.TenantSentinels.Reason})
+			report(n.Pos(), "a hard-coded tenant id appears in shipped code")
 		}
 		return true
 	})
 	return out
 }
 
-// isStdlib reports whether an import path belongs to the standard library. The
-// standard library has no dot in its first path element.
+// keyLiteralCheck refuses a hand-built DynamoDB key in shipped code. Keys are
+// rendered by internal/platform/keygrammar from a DataScope and typed segments
+// (ADR-0003 clause 2 and its 2026-09-24 amendment); a literal that spells a
+// scope prefix or an upper-case key segment anywhere else is a key built by
+// hand.
+//
+// Two shapes are refused. The scope prefixes (TENANT#, PLATFORM#) are the ones
+// the ADR names. The segment pattern is what makes the rule see the six
+// contexts it exists for: each renders its scope through DataScope.String and
+// appends "#OUTBOX" or "ARTICLE#" to it, so no literal of theirs contains
+// TENANT# at all.
+//
+// Like the sentinel rule it is syntax-only. A concatenation made entirely of
+// string literals is folded; a segment assembled from a named constant and a
+// separator rune, or rendered by fmt from parts, is not seen.
+//
+// The exemption list is meant to shrink. An entry whose path still exists but
+// no longer holds a key literal is itself a finding, so the slice that removes
+// a context's last hand-built key must also remove its entry.
+type keyLiteralCheck struct {
+	rules      keyLiteralRules
+	segment    *regexp.Regexp
+	suppressed map[string]int
+}
+
+func newKeyLiteralCheck(rules keyLiteralRules) (*keyLiteralCheck, error) {
+	c := &keyLiteralCheck{rules: rules, suppressed: map[string]int{}}
+	if rules.SegmentPattern != "" {
+		re, err := regexp.Compile(rules.SegmentPattern)
+		if err != nil {
+			return nil, fmt.Errorf("keyLiterals.segmentPattern: %w", err)
+		}
+		c.segment = re
+	}
+	for i, entry := range rules.PendingMigration {
+		if entry.Path == "" || len(entry.RemovedBy) == 0 || entry.Reason == "" {
+			return nil, fmt.Errorf("keyLiterals.pendingMigration[%d] needs a path, the slices that remove it (removedBy) and a reason", i)
+		}
+		c.suppressed[entry.Path] = 0
+	}
+	return c, nil
+}
+
+// spells reports what a string constant spells, if it spells a key.
+func (c *keyLiteralCheck) spells(value string) (string, bool) {
+	for _, literal := range c.rules.Literals {
+		if literal != "" && strings.Contains(value, literal) {
+			return fmt.Sprintf("the string constant %q spells the key prefix %q", value, literal), true
+		}
+	}
+	if c.segment != nil && c.segment.MatchString(value) {
+		return fmt.Sprintf("the string constant %q spells a key segment", value), true
+	}
+	return "", false
+}
+
+// exemption returns the pending-migration entry covering a file, matched by
+// its package directory or by the file itself.
+func (c *keyLiteralCheck) exemption(rel, dir string) (keyLiteralExemption, bool) {
+	for _, entry := range c.rules.PendingMigration {
+		if entry.Path == dir || entry.Path == rel {
+			return entry, true
+		}
+	}
+	return keyLiteralExemption{}, false
+}
+
+func (c *keyLiteralCheck) check(rel, dir string, file *ast.File, line func(token.Pos) int) []finding {
+	for _, suffix := range c.rules.ExemptSuffixes {
+		if strings.HasSuffix(rel, suffix) {
+			return nil
+		}
+	}
+	for _, pkg := range c.rules.ExemptPackages {
+		if dir == pkg {
+			return nil
+		}
+	}
+	entry, pending := c.exemption(rel, dir)
+
+	var out []finding
+	visit := func(pos token.Pos, value string) {
+		detail, found := c.spells(value)
+		if !found {
+			return
+		}
+		if pending {
+			c.suppressed[entry.Path]++
+			return
+		}
+		out = append(out, finding{rule: "key-literal", file: rel, line: line(pos),
+			detail: detail, reason: c.rules.Reason})
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch expr := n.(type) {
+		case *ast.BasicLit:
+			if expr.Kind != token.STRING {
+				return true
+			}
+			if value, err := strconv.Unquote(expr.Value); err == nil {
+				visit(expr.Pos(), value)
+			}
+		case *ast.BinaryExpr:
+			// A key spelled across a literal concatenation is still a key.
+			// Anything a part spells the whole spells too, so the parts are not
+			// visited again once the whole has been.
+			if folded, ok := foldStringConcat(expr); ok {
+				visit(expr.Pos(), folded)
+				return false
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// stale reports every exemption whose path exists but held no key literal.
+// A path that does not exist is left to the repository's own test of the
+// real configuration, so fixture modules need not recreate every context.
+func (c *keyLiteralCheck) stale(root string) []finding {
+	var out []finding
+	for _, entry := range c.rules.PendingMigration {
+		if c.suppressed[entry.Path] > 0 {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(entry.Path))); err != nil {
+			continue
+		}
+		out = append(out, finding{rule: "key-literal-exemption-stale", file: "tools/config/architecture-boundaries.json", line: 1,
+			detail: fmt.Sprintf("the keyLiterals exemption for %s (removed by %s) no longer covers any key literal", entry.Path, strings.Join(entry.RemovedBy, ", ")),
+			reason: "The exemption list only shrinks: the slice that removes a path's last hand-built key removes its entry in the same pull request, so the rule then guards that path too."})
+	}
+	return out
+}
+
+// foldStringConcat evaluates a + concatenation whose every operand is a string
+// literal, possibly parenthesised. Anything else is not folded.
+func foldStringConcat(expr ast.Expr) (string, bool) {
+	switch typed := expr.(type) {
+	case *ast.BasicLit:
+		if typed.Kind != token.STRING {
+			return "", false
+		}
+		value, err := strconv.Unquote(typed.Value)
+		return value, err == nil
+	case *ast.ParenExpr:
+		return foldStringConcat(typed.X)
+	case *ast.BinaryExpr:
+		if typed.Op != token.ADD {
+			return "", false
+		}
+		left, ok := foldStringConcat(typed.X)
+		if !ok {
+			return "", false
+		}
+		right, ok := foldStringConcat(typed.Y)
+		if !ok {
+			return "", false
+		}
+		return left + right, true
+	}
+	return "", false
+}
+
 // inventory mirrors tools/config/dependency-inventory.json. Only the fields
 // this tool needs are decoded; repocheck reads the rest.
 type inventory struct {
@@ -453,6 +750,8 @@ func checkDependencyAdmission(rel, dir, path string, at int, inv inventory) []fi
 		reason: fmt.Sprintf("The inventory admits %s for %s only. Widening it is an inventory change, reviewed with the reason.", best.Module, strings.Join(best.Usage, ", "))}}
 }
 
+// isStdlib reports whether an import path belongs to the standard library. The
+// standard library has no dot in its first path element.
 func isStdlib(path string) bool {
 	first, _, _ := strings.Cut(path, "/")
 	return !strings.Contains(first, ".")

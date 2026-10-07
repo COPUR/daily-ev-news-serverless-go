@@ -12,6 +12,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -43,10 +44,19 @@ type assembleStage struct {
 // NewsletterRepository and the ContentStore ports (Documents and Bodies), the
 // application service is wired over them, and the handler admits through the
 // source the integrator hands it for the "newsletter" bounded context. No
-// extra harness input is needed: no cmd/newsletter-* composition root exists
-// and the context has no gateway to another context.
-func newAssembleStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger) (*assembleStage, error) {
-	store := outbound.NewStore()
+// extra harness input is needed beyond the console placement, which is the
+// cell the store commits in, as it is for the Content stage: no
+// cmd/newsletter-* composition root exists and the context has no gateway to
+// another context.
+func newAssembleStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*assembleStage, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, err
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		return nil, err
+	}
 	svc, err := application.NewService(store.Documents(), store.Bodies(), clock, sk.RandomIdGenerator{})
 	if err != nil {
 		return nil, err

@@ -238,9 +238,9 @@ func StepReaches(step LifecycleStep) (string, bool) {
 // tenants, and a compare-and-set save.
 //
 // The listing takes the platform scope explicitly and not by assumption. In
-// the proposed DynamoDB store (DATA-11, tenant control) it is an index read,
-// not a scan of the tenant-leading partitions; which index, and what its key
-// is, is the data architect's to allocate and no row exists for it yet.
+// the proposed DynamoDB store (DATA-11, tenant control) it reads the platform
+// account registry in the orchestration namespace, never a scan or a walk of
+// the tenant-leading partitions (data key design backlog DKB-05).
 type AccountAdministration interface {
 	// Load returns ErrNotFound when no account exists for the scope.
 	Load(ctx context.Context, scope sk.DataScope) (domain.TenantAccount, error)

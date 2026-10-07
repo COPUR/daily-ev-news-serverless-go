@@ -290,3 +290,22 @@ func mustGrants(t *testing.T, grants ...sk.Grant) sk.GrantSet {
 	}
 	return set
 }
+
+// An active account under an identifier the DATA-16 ledger tombstoned is the
+// same flat 403 on both routes as any other refusal, so a caller learns
+// nothing about the ledger; Tenant B, whose identifier is only reserved, is
+// admitted beside it.
+func TestTenantIsolationATombstonedIdIsRefusedLikeAnyOtherRefusal(t *testing.T) {
+	r := newRig(t)
+	seed(t, r.reg, r.pair.B.Tenant, r.pair.B.Principal.Subject)
+	r.reg.mutate(func(reg *registry) { reg.tombstoned[r.scopeA.String()] = true })
+
+	resp, raw := r.selectTenant(tenanttest.TenantARaw, nil)
+	assertRefusal(t, resp, raw, http.StatusForbidden, "not_admitted")
+	resp, raw = r.decide(r.pair.A.Principal.Subject, tenanttest.TenantARaw)
+	assertRefusal(t, resp, raw, http.StatusForbidden, "not_admitted")
+
+	if resp, raw := r.decide(r.pair.B.Principal.Subject, tenanttest.TenantBRaw); resp.StatusCode != http.StatusOK {
+		t.Fatalf("tenant B beside a tombstoned tenant A: %d %s", resp.StatusCode, raw)
+	}
+}

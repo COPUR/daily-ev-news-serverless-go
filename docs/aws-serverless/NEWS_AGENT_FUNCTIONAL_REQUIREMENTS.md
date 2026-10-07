@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-21
+Last reviewed: 2026-10-07
 
 ## 1. What this document is, and what it is not
 
@@ -83,6 +83,7 @@ Node platform's: everything below is implemented there.
 | NEWS-006 | An editorial profile selects an output language, a length budget and an editorial persona per tenant | P1 | **Not built.** No aggregate owns an editorial profile |
 | NEWS-007 | The selected language is persisted on the produced item and passed to the model with it | P1 | **Not built** |
 | NEWS-008 | Model output is advisory. It cannot authorize a transition, a publication, a secret, a configuration or any irreversible action; a named person answers | P0 | Held as a principle and enforced where a model could appear (Dedup's merge proposal is answered by a person); **no model is called anywhere** |
+| NEWS-022 | An approved or published article can be read aloud by a locally hosted speech model: the reading is a separate aggregate bound to the exact revision, its script is a person's editable text, the rendering is a proposal only a named person accepts or rejects, and nothing in the article's lifecycle depends on it | P2 | Implemented in the harness under [ADR-0034](../adr/ADR-0034-article-audio-readings.md); the only adapter is development-only and loopback-bound, so a deployed configuration cannot call a model |
 | NEWS-009 | A collected raw item becomes a draft article through a normalization step owned by one context | P0 | **Not built.** `StageNormalize` is named in Workflow Ops' vocabulary and nothing implements it. Which context owns it is undecided |
 
 ### 3.3 The pipeline and its human gates
@@ -144,14 +145,21 @@ NEWS-006, NEWS-007 and NEWS-021 need a model provider. `AGENTS.md` forbids "a
 generic agent runtime, MCP server, autonomous infrastructure mutation, or direct
 model-provider integration without an approved ADR **and product requirement**."
 
-This document is the missing product requirement. The ADR is not written. It
-would have to decide: which provider seam (the Node platform routes every call
-through one gateway and that is the pattern to keep), what a prompt and an
-output may contain, how evidence is redacted, what happens on repeated failure,
-and — the load-bearing one — that a model's output enters as a proposal a person
-answers, never as a transition.
+This document is the product requirement. The ADR for text generation is not
+written. It would have to decide: which provider seam (the Node platform routes
+every call through one gateway and that is the pattern to keep), what a prompt
+and an output may contain, how evidence is redacted, what happens on repeated
+failure, and — the load-bearing one — that a model's output enters as a
+proposal a person answers, never as a transition.
 
-Until both exist, NEWS-008 is satisfied trivially, because nothing calls a model.
+One model call exists under a record that decides exactly those five things
+for one task: [ADR-0034](../adr/ADR-0034-article-audio-readings.md) lets a
+locally hosted speech model read an approved article aloud (NEWS-022). Its
+rendering is a proposal a named person accepts or rejects, its only adapter is
+development-only and loopback-bound, and it authorizes nothing, so NEWS-008 is
+now enforced by a refusal in Content's use case rather than satisfied
+trivially. NEWS-006, NEWS-007 and NEWS-021 stay blocked: they need text
+generation, and the ADR for that is still unwritten.
 
 ## 7. What this document does not decide
 

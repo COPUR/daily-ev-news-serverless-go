@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,6 +19,20 @@ const (
 	MaxTitleLength = 200
 	// MaxVersionsPerDocument bounds the history one document accumulates.
 	MaxVersionsPerDocument = 200
+	// MaxItemsBytes bounds the rendered item list of one version (see
+	// Version.ItemsBytes) at 64 KiB. ADR-0003 clause 11.1 gives every list
+	// attribute a byte bound as well as a count bound, so the stored version
+	// item provably stays inside clause 7's 256 KiB budget (NFR-CAP-001)
+	// whatever the article id grammar later admits.
+	MaxItemsBytes = 64 * 1024
+	// MaxItemFieldBytes bounds any single field of an item reference. The
+	// opaque article id grammar is far shorter today; the size budget relies
+	// on this bound, not on the grammar.
+	MaxItemFieldBytes = 256
+	// MaxActorBytes bounds the person named on a version or an approval.
+	MaxActorBytes = 256
+	// MaxModelBytes bounds the model named on a model-written version.
+	MaxModelBytes = 256
 )
 
 // NewsletterId identifies a document.
@@ -66,6 +81,9 @@ type ItemRef struct {
 
 // NewItemRef validates an item reference.
 func NewItemRef(articleId string, revision uint64) (ItemRef, error) {
+	if len(articleId) > MaxItemFieldBytes {
+		return ItemRef{}, newError(CodeInvalidItem, "a newsletter item's article id is at most %d bytes", MaxItemFieldBytes)
+	}
 	if err := sk.ValidateOpaqueId("art", articleId); err != nil {
 		return ItemRef{}, newError(CodeInvalidItem, "a newsletter item names an article by its opaque id")
 	}
@@ -79,6 +97,12 @@ func NewItemRef(articleId string, revision uint64) (ItemRef, error) {
 func (i ItemRef) ArticleId() string { return i.articleId }
 func (i ItemRef) Revision() uint64  { return i.revision }
 func (i ItemRef) IsZero() bool      { return i.articleId == "" }
+
+// renderedBytes is the item's share of Version.ItemsBytes: its article id, its
+// revision in decimal, and one separator byte.
+func (i ItemRef) renderedBytes() int {
+	return len(i.articleId) + len(strconv.FormatUint(i.revision, 10)) + 1
+}
 
 // Equal compares two references. A different revision is a different item.
 func (i ItemRef) Equal(other ItemRef) bool {
@@ -101,6 +125,9 @@ func ByPerson(actor string) (Authorship, error) {
 	if actor == "" {
 		return Authorship{}, newError(CodeInvalidActor, "a version names the person who wrote it")
 	}
+	if len(actor) > MaxActorBytes {
+		return Authorship{}, newError(CodeInvalidActor, "the person named on a version is at most %d bytes", MaxActorBytes)
+	}
 	return Authorship{actor: actor}, nil
 }
 
@@ -110,9 +137,15 @@ func ByModel(model, requestedBy string) (Authorship, error) {
 	if model == "" {
 		return Authorship{}, newError(CodeInvalidActor, "a model-written version names the model")
 	}
+	if len(model) > MaxModelBytes {
+		return Authorship{}, newError(CodeInvalidActor, "the model named on a version is at most %d bytes", MaxModelBytes)
+	}
 	if requestedBy == "" {
 		return Authorship{}, newError(CodeInvalidActor,
 			"a model-written version names the person who asked for it; a model never acts unasked")
+	}
+	if len(requestedBy) > MaxActorBytes {
+		return Authorship{}, newError(CodeInvalidActor, "the person named on a version is at most %d bytes", MaxActorBytes)
 	}
 	return Authorship{actor: requestedBy, model: model, byModel: true}, nil
 }
@@ -134,7 +167,9 @@ func (a Authorship) IsZero() bool  { return a.actor == "" }
 //
 // It holds the hash of the rendered content rather than the content, because
 // what an approval binds is exact bytes, and because the body belongs in object
-// storage rather than in a row that is read on every list.
+// storage rather than in a row that is read on every list. It is stored as its
+// own item, never inside the document's, so the history can grow to its bound
+// without a command or a listing reading it.
 type Version struct {
 	number      uint64
 	contentHash sk.ContentHash
@@ -164,6 +199,9 @@ func NewVersion(number uint64, hash sk.ContentHash, items []ItemRef, by Authorsh
 		return Version{}, newError(CodeEmptyVersion,
 			"a newsletter version holds at most %d articles, because an approver has to be able to read it", MaxItemsPerVersion)
 	}
+	if err := checkItemsBytes(items); err != nil {
+		return Version{}, err
+	}
 	if derivedFrom >= number {
 		return Version{}, newError(CodeInvalidVersion, "a version can only be derived from an earlier one")
 	}
@@ -183,6 +221,14 @@ func NewVersion(number uint64, hash sk.ContentHash, items []ItemRef, by Authorsh
 	}, nil
 }
 
+// checkItemsBytes refuses an item list whose rendering exceeds MaxItemsBytes.
+func checkItemsBytes(items []ItemRef) error {
+	if renderedItemsBytes(items) > MaxItemsBytes {
+		return newError(CodeInvalidItem, "a newsletter version's item list renders to at most %d bytes", MaxItemsBytes)
+	}
+	return nil
+}
+
 func (v Version) Number() uint64              { return v.number }
 func (v Version) ContentHash() sk.ContentHash { return v.contentHash }
 func (v Version) Authorship() Authorship      { return v.authorship }
@@ -191,9 +237,56 @@ func (v Version) CreatedAt() time.Time        { return v.createdAt }
 func (v Version) ItemCount() int              { return len(v.items) }
 func (v Version) IsZero() bool                { return v.number == 0 }
 
+// Head is the summary of this version that its document carries.
+func (v Version) Head() VersionHead {
+	return VersionHead{number: v.number, contentHash: v.contentHash}
+}
+
+// ItemsBytes is the rendered size of the item list: for each item, its article
+// id, its revision in decimal and one separator byte. NewVersion keeps it at
+// most MaxItemsBytes. A stored form adds a fixed framing per item on top,
+// which is bounded because the count is.
+func (v Version) ItemsBytes() int { return renderedItemsBytes(v.items) }
+
+func renderedItemsBytes(items []ItemRef) int {
+	total := 0
+	for _, item := range items {
+		total += item.renderedBytes()
+	}
+	return total
+}
+
 // Items returns a copy, so a caller cannot add an article to a version that was
 // already approved.
 func (v Version) Items() []ItemRef { return append([]ItemRef{}, v.items...) }
+
+// VersionHead is what a document carries about its current version: its number
+// and the hash of exactly its content. That is enough to number the next
+// version, to check that an approval still binds and to answer a listing, so
+// neither a command reload nor a listing reads the history to do those things
+// (ADR-0003 clause 11.1). The items live only on the version itself.
+type VersionHead struct {
+	number      uint64
+	contentHash sk.ContentHash
+}
+
+// NewVersionHead rebuilds a stored head.
+func NewVersionHead(number uint64, hash sk.ContentHash) (VersionHead, error) {
+	if number == 0 {
+		return VersionHead{}, newError(CodeInvalidVersion, "a version is numbered from one")
+	}
+	if number > MaxVersionsPerDocument {
+		return VersionHead{}, newError(CodeInvalidVersion, "a newsletter holds at most %d versions", MaxVersionsPerDocument)
+	}
+	if hash.IsZero() {
+		return VersionHead{}, newError(CodeInvalidVersion, "a version records the hash of exactly the content it holds")
+	}
+	return VersionHead{number: number, contentHash: hash}, nil
+}
+
+func (h VersionHead) Number() uint64              { return h.number }
+func (h VersionHead) ContentHash() sk.ContentHash { return h.contentHash }
+func (h VersionHead) IsZero() bool                { return h.number == 0 }
 
 // HoldsExactly reports whether this version holds these items at these exact
 // revisions, in any order. It is what an approval checks against.
