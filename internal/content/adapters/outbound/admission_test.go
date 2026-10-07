@@ -2,6 +2,7 @@ package outbound_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -85,6 +87,15 @@ func TestHTTPAdmissionDeniesOnAnythingUnexpected(t *testing.T) {
 		},
 		"not json": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) },
 	}
+	// Each refusal is a port error whose code names the kind of failure (N-67).
+	want := map[string]error{
+		"server error":  application.ErrAdmissionRefused,
+		"forbidden":     application.ErrAdmissionRefused,
+		"unknown field": application.ErrAdmissionMalformed,
+		"bad tenant id": application.ErrAdmissionMalformed,
+		"bad timestamp": application.ErrAdmissionMalformed,
+		"not json":      application.ErrAdmissionMalformed,
+	}
 	for name, handler := range cases {
 		t.Run(name, func(t *testing.T) {
 			server := admissionServer(t, handler)
@@ -92,8 +103,12 @@ func TestHTTPAdmissionDeniesOnAnythingUnexpected(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewHTTPAdmission: %v", err)
 			}
-			if _, err := client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), verifiedPrincipal(), tenanttest.TenantARaw); err == nil {
+			_, err = client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), verifiedPrincipal(), tenanttest.TenantARaw)
+			if err == nil {
 				t.Fatal("an unexpected answer was accepted as an admission")
+			}
+			if !errors.Is(err, want[name]) {
+				t.Errorf("err = %v, want %v", err, want[name])
 			}
 		})
 	}
@@ -112,8 +127,12 @@ func TestHTTPAdmissionDoesNotFollowRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHTTPAdmission: %v", err)
 	}
-	if _, err := client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), verifiedPrincipal(), tenanttest.TenantARaw); err == nil {
+	_, err = client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), verifiedPrincipal(), tenanttest.TenantARaw)
+	if err == nil {
 		t.Fatal("the client followed a redirect")
+	}
+	if !errors.Is(err, application.ErrAdmissionUnavailable) {
+		t.Errorf("err = %v, want %v", err, application.ErrAdmissionUnavailable)
 	}
 }
 
@@ -125,8 +144,8 @@ func TestHTTPAdmissionRequiresAVerifiedPrincipalAndAnHTTPSEndpoint(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewHTTPAdmission: %v", err)
 	}
-	if _, err := client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), sk.Principal{Subject: "sub-1042"}, tenanttest.TenantARaw); err == nil {
-		t.Error("an unverified principal was sent to tenant management")
+	if _, err := client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), sk.Principal{Subject: "sub-1042"}, tenanttest.TenantARaw); !errors.Is(err, application.ErrAdmissionUnverified) {
+		t.Errorf("an unverified principal was sent to tenant management: %v", err)
 	}
 
 	if _, err := outbound.NewHTTPAdmission("http://admission.example.com/v1", time.Second); err == nil {
@@ -140,5 +159,41 @@ func TestHTTPAdmissionRequiresAVerifiedPrincipalAndAnHTTPSEndpoint(t *testing.T)
 	}
 	if !strings.HasPrefix(server.URL, "http://127.0.0.1") {
 		t.Fatalf("the local test server moved: %s", server.URL)
+	}
+}
+
+// N-67: what the far side sent and where the request went stay out of the
+// error's message. The URL carries the subject and the tenant as query values,
+// and an upstream body may say anything; both are reachable only as the cause.
+func TestHTTPAdmissionFailuresCarryAFixedDetailAndKeepTheirCause(t *testing.T) {
+	const upstream = "zzzUpstreamSaidThis"
+	server := admissionServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"admitted":true,"` + upstream + `":1}`))
+	})
+	client, err := outbound.NewHTTPAdmission(server.URL, time.Second)
+	if err != nil {
+		t.Fatalf("NewHTTPAdmission: %v", err)
+	}
+	_, err = client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), verifiedPrincipal(), tenanttest.TenantARaw)
+	var portErr *application.Error
+	if !errors.As(err, &portErr) || portErr.Code != application.CodeAdmissionMalformed {
+		t.Fatalf("err = %v, want a %s port error", err, application.CodeAdmissionMalformed)
+	}
+	if strings.Contains(err.Error(), upstream) {
+		t.Errorf("the message carries the upstream text: %s", err)
+	}
+	if !strings.Contains(errors.Unwrap(err).Error(), upstream) {
+		t.Errorf("the decoder's refusal is not the cause: %v", errors.Unwrap(err))
+	}
+
+	server.Close()
+	_, err = client.Admit(httptest.NewRequest(http.MethodGet, "/", nil), verifiedPrincipal(), tenanttest.TenantARaw)
+	if !errors.Is(err, application.ErrAdmissionUnavailable) {
+		t.Fatalf("err = %v, want %v", err, application.ErrAdmissionUnavailable)
+	}
+	for _, text := range []string{tenanttest.TenantARaw, "sub-1042", "127.0.0.1"} {
+		if strings.Contains(err.Error(), text) {
+			t.Errorf("the message carries %q: %s", text, err)
+		}
 	}
 }
