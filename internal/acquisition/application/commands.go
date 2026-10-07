@@ -14,6 +14,11 @@ type RegisterPrivateSourceCommand struct {
 	Endpoint       string
 	SourceType     string
 	Compliance     ComplianceInput
+	// Language is the BCP 47 tag of the language the source publishes in
+	// (ADR-0035). Optional: a source registered without one is valid, but
+	// its collected items reach Content without a language and are refused
+	// there unless an item states its own.
+	Language string
 }
 
 // SubscribeCommand binds a tenant to an exact version of a platform definition.
@@ -98,7 +103,10 @@ type RunResult struct {
 	RunId          string
 	SourcePolicyId string
 	State          string
-	ItemCount      uint32
+	// Language is the source language the run snapshotted; every receipt
+	// it issues carries it (ADR-0035).
+	Language  string
+	ItemCount uint32
 	// BatchLimit is the bound the run was admitted with. It is reported
 	// because a caller that collects for this run must not read more than the
 	// run will accept, and because a policy change mid-run does not raise it.

@@ -37,7 +37,8 @@ func RehydrateRawItemReceipt(id RawItemId, sourceItemId string, hash sk.ContentH
 //
 // Its scope is inherited from the policy rather than supplied: a run is not a
 // place where a tenant is chosen. Its batch limit is fixed when it is accepted,
-// so a policy change mid-run cannot turn a bounded read into a crawl.
+// so a policy change mid-run cannot turn a bounded read into a crawl, and so
+// is the source's declared language, which every receipt carries (ADR-0035).
 type AcquisitionRun struct {
 	scope          sk.DataScope
 	id             RunId
@@ -45,6 +46,7 @@ type AcquisitionRun struct {
 	policyVersion  uint64
 	state          RunState
 	batchLimit     uint32
+	language       SourceLanguage
 	receipts       []RawItemReceipt
 	seen           map[string]struct{}
 	terminalReason string
@@ -73,10 +75,17 @@ func AcceptRun(id RunId, policy *SourcePolicy, definition *PlatformSourceDefinit
 	if err := policy.AuthoriseRun(definition, now); err != nil {
 		return nil, nil, err
 	}
+	// The language is the policy's; a subscription copied its definition's
+	// when it subscribed, and falls back to the definition's current one only
+	// when it subscribed before languages were declared.
+	language := policy.Language()
+	if language.IsZero() && definition != nil {
+		language = definition.Language()
+	}
 	at := now.UTC()
 	r := &AcquisitionRun{
 		scope: policy.Scope(), id: id, policyId: policy.Id(), policyVersion: policy.Version(),
-		state: StateAccepted, batchLimit: batchLimit, seen: map[string]struct{}{},
+		state: StateAccepted, batchLimit: batchLimit, language: language, seen: map[string]struct{}{},
 		version: 1, acceptedAt: at, updatedAt: at,
 	}
 	return r, []Event{RunAccepted{
@@ -89,6 +98,7 @@ func AcceptRun(id RunId, policy *SourcePolicy, definition *PlatformSourceDefinit
 func RehydrateRun(
 	scope sk.DataScope, id RunId, policyId SourcePolicyId, policyVersion uint64, state RunState,
 	batchLimit uint32, receipts []RawItemReceipt, terminalReason string, version uint64, acceptedAt, updatedAt time.Time,
+	opts ...SourceOption,
 ) (*AcquisitionRun, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, err
@@ -114,7 +124,7 @@ func RehydrateRun(
 	}
 	return &AcquisitionRun{
 		scope: scope, id: id, policyId: policyId, policyVersion: policyVersion, state: state,
-		batchLimit: batchLimit, receipts: append([]RawItemReceipt{}, receipts...), seen: seen,
+		batchLimit: batchLimit, language: applySourceOptions(opts).language, receipts: append([]RawItemReceipt{}, receipts...), seen: seen,
 		terminalReason: terminalReason, version: version, acceptedAt: acceptedAt.UTC(), updatedAt: updatedAt.UTC(),
 	}, nil
 }
@@ -125,6 +135,7 @@ func (r *AcquisitionRun) PolicyId() SourcePolicyId { return r.policyId }
 func (r *AcquisitionRun) PolicyVersion() uint64    { return r.policyVersion }
 func (r *AcquisitionRun) State() RunState          { return r.state }
 func (r *AcquisitionRun) BatchLimit() uint32       { return r.batchLimit }
+func (r *AcquisitionRun) Language() SourceLanguage { return r.language }
 func (r *AcquisitionRun) ItemCount() uint32        { return uint32(len(r.receipts)) }
 func (r *AcquisitionRun) TerminalReason() string   { return r.terminalReason }
 func (r *AcquisitionRun) Version() uint64          { return r.version }
@@ -185,7 +196,7 @@ func (r *AcquisitionRun) AcceptItem(
 	return []Event{RawItemAccepted{
 		eventBase: r.base(EventRawItemAccepted, at),
 		RawItemId: id, RunId: r.id, PolicyId: r.policyId, SourceItemId: sourceItemId,
-		ContentHash: hash, ObjectClass: objectClass, FetchedAt: receipt.fetchedAt,
+		ContentHash: hash, ObjectClass: objectClass, FetchedAt: receipt.fetchedAt, Language: r.language,
 	}}, nil
 }
 

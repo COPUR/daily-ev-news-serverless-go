@@ -86,6 +86,7 @@ type DefinitionSummary struct {
 	Method     string
 	Endpoint   string
 	SourceType string
+	Language   string
 	Enabled    bool
 	Version    uint64
 }
@@ -99,6 +100,7 @@ type PolicySummary struct {
 	Key            string
 	Method         string
 	SourceType     string
+	Language       string
 	Enabled        bool
 	IsSubscription bool
 	Version        uint64

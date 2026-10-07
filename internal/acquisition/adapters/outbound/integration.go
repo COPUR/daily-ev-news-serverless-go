@@ -97,6 +97,7 @@ func ToIntegrationEvent(scope sk.DataScope, origin Origin, eventId string, e dom
 				ContentHash:    v.ContentHash.String(),
 				ObjectClass:    v.ObjectClass,
 				FetchedAt:      v.FetchedAt.UTC(),
+				Locale:         v.Language.String(),
 			},
 		}, true, nil
 

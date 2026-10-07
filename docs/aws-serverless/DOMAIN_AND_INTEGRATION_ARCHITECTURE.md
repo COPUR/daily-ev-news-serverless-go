@@ -570,7 +570,7 @@ editorial judgement its own dependency (ADR-0025).
 
 | Contract ID | Fact | Owner | Typical consumers | Ordering key |
 | --- | --- | --- | --- | --- |
-| EVT-ACQ-001 | `raw.item.accepted.v1` | Acquisition | same-tenant Content inbound adapter or platform Acquisition fan-out planner, audit projection | raw item ID |
+| EVT-ACQ-001 | `raw.item.accepted.v1` | Acquisition | same-tenant Content inbound adapter or platform Acquisition fan-out planner, audit projection | raw item ID. Carries an optional `locale`: the language the source declared, snapshotted when the run was accepted; additive, so still `v1` (ADR-0035) |
 | EVT-ACQ-002 | `acquisition.run.completed.v1` | Acquisition | Workflow, operations projection | run ID |
 | EVT-CNT-001 | `article.normalized.v1` | Content | Dedup, read model | article ID |
 | EVT-CNT-002 | `article.review.state.changed.v1` | Content | Publishing/Newsletter projections | article ID |
