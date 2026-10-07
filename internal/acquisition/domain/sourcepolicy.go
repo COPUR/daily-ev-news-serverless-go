@@ -54,6 +54,7 @@ type SourcePolicy struct {
 	sourceType   SourceType
 	compliance   Compliance
 	subscription Subscription
+	language     SourceLanguage
 	enabled      bool
 	version      uint64
 	createdAt    time.Time
@@ -64,7 +65,7 @@ type SourcePolicy struct {
 // disabled: a policy existing is not a decision to collect.
 func RegisterPrivateSourcePolicy(
 	scope sk.DataScope, id SourcePolicyId, key SourceKey, method Method,
-	endpoint Endpoint, sourceType SourceType, compliance Compliance, now time.Time,
+	endpoint Endpoint, sourceType SourceType, compliance Compliance, now time.Time, opts ...SourceOption,
 ) (*SourcePolicy, []Event, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, nil, err
@@ -81,7 +82,7 @@ func RegisterPrivateSourcePolicy(
 	at := now.UTC()
 	p := &SourcePolicy{
 		scope: scope, id: id, key: key, method: method, endpoint: endpoint,
-		sourceType: sourceType, compliance: compliance,
+		sourceType: sourceType, compliance: compliance, language: applySourceOptions(opts).language,
 		enabled: false, version: 1, createdAt: at, updatedAt: at,
 	}
 	return p, []Event{SourcePolicyRegistered{
@@ -92,8 +93,8 @@ func RegisterPrivateSourcePolicy(
 
 // SubscribeToPlatformSource records a tenant's subscription to an exact
 // version of a platform definition. The tenant inherits the definition's
-// method, endpoint and promises; it does not restate them, because restating
-// them is how the two drift apart.
+// method, endpoint, language and promises; it does not restate them, because
+// restating them is how the two drift apart.
 func SubscribeToPlatformSource(
 	scope sk.DataScope, id SourcePolicyId, d *PlatformSourceDefinition, now time.Time,
 ) (*SourcePolicy, []Event, error) {
@@ -113,7 +114,7 @@ func SubscribeToPlatformSource(
 	at := now.UTC()
 	p := &SourcePolicy{
 		scope: scope, id: id, key: d.Key(), method: d.Method(), endpoint: d.Endpoint(),
-		sourceType: d.SourceType(), compliance: d.Compliance(), subscription: sub,
+		sourceType: d.SourceType(), compliance: d.Compliance(), subscription: sub, language: d.Language(),
 		enabled: false, version: 1, createdAt: at, updatedAt: at,
 	}
 	return p, []Event{SourcePolicyRegistered{
@@ -126,7 +127,7 @@ func SubscribeToPlatformSource(
 func RehydrateSourcePolicy(
 	scope sk.DataScope, id SourcePolicyId, key SourceKey, method Method, endpoint Endpoint,
 	sourceType SourceType, compliance Compliance, subscription Subscription,
-	enabled bool, version uint64, createdAt, updatedAt time.Time,
+	enabled bool, version uint64, createdAt, updatedAt time.Time, opts ...SourceOption,
 ) (*SourcePolicy, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, err
@@ -136,8 +137,8 @@ func RehydrateSourcePolicy(
 	}
 	return &SourcePolicy{
 		scope: scope, id: id, key: key, method: method, endpoint: endpoint, sourceType: sourceType,
-		compliance: compliance, subscription: subscription, enabled: enabled, version: version,
-		createdAt: createdAt.UTC(), updatedAt: updatedAt.UTC(),
+		compliance: compliance, subscription: subscription, language: applySourceOptions(opts).language,
+		enabled: enabled, version: version, createdAt: createdAt.UTC(), updatedAt: updatedAt.UTC(),
 	}, nil
 }
 
@@ -149,6 +150,7 @@ func (p *SourcePolicy) Endpoint() Endpoint         { return p.endpoint }
 func (p *SourcePolicy) SourceType() SourceType     { return p.sourceType }
 func (p *SourcePolicy) Compliance() Compliance     { return p.compliance }
 func (p *SourcePolicy) Subscription() Subscription { return p.subscription }
+func (p *SourcePolicy) Language() SourceLanguage   { return p.language }
 func (p *SourcePolicy) Enabled() bool              { return p.enabled }
 func (p *SourcePolicy) Version() uint64            { return p.version }
 func (p *SourcePolicy) CreatedAt() time.Time       { return p.createdAt }

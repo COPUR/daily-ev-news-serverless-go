@@ -84,7 +84,7 @@ Node platform's: everything below is implemented there.
 | NEWS-007 | The selected language is persisted on the produced item and passed to the model with it | P1 | **Not built** |
 | NEWS-008 | Model output is advisory. It cannot authorize a transition, a publication, a secret, a configuration or any irreversible action; a named person answers | P0 | Held as a principle and enforced where a model could appear (Dedup's merge proposal is answered by a person); **no model is called anywhere** |
 | NEWS-022 | An approved or published article can be read aloud by a locally hosted speech model: the reading is a separate aggregate bound to the exact revision, its script is a person's editable text, the rendering is a proposal only a named person accepts or rejects, and nothing in the article's lifecycle depends on it | P2 | Implemented in the harness under [ADR-0034](../adr/ADR-0034-article-audio-readings.md); the only adapter is development-only and loopback-bound, so a deployed configuration cannot call a model |
-| NEWS-009 | A collected raw item becomes a draft article through a normalization step owned by one context | P0 | **Not built.** `StageNormalize` is named in Workflow Ops' vocabulary and nothing implements it. Which context owns it is undecided |
+| NEWS-009 | A collected raw item becomes a draft article through a normalization step owned by one context | P0 | Partial. Content owns it (ADR-0026 placed `NormalizeRawItem` there; [ADR-0035](../adr/ADR-0035-feed-entry-normalization-and-source-language.md), Proposed, makes the owner explicit). The step reads the JSON shape and the RSS items and Atom entries the feed connector collects, and takes the language from the item or the source's declaration, never a default. The harness relay delivers to it. No executor drives `StageNormalize` |
 
 ### 3.3 The pipeline and its human gates
 
@@ -163,10 +163,10 @@ generation, and the ADR for that is still unwritten.
 
 ## 7. What this document does not decide
 
-- **Which context owns normalization** (NEWS-009). The output is a Content
-  aggregate, which argues for Content; the input is Acquisition's raw item,
-  which argues for a translation at that seam. It is a bounded-context decision
-  with an owner.
+- **Which context owns normalization** (NEWS-009). Proposed in
+  [ADR-0035](../adr/ADR-0035-feed-entry-normalization-and-source-language.md):
+  Content, with the translation of a feed entry in its inbound adapter at the
+  EVT-ACQ-001 seam. The Acquisition and Content owners accept or amend it at G0.
 - **Whether a publishing context is created here at all** (NEWS-013), or whether
   external publication stays with the Node platform through the cutover.
 - **The event delivery capability.** The Node platform has a transactional

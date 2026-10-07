@@ -262,18 +262,21 @@ Does not run, and cannot before Gate G0:
 - the dashboard of `DEVELOPMENT_PLAN.md` §8.3; the console is a developer
   harness and is not it (ADR-0033 decision 4).
 
-Known gap, a contract decision rather than a defect to fix here: items the
-feed connector collects are stored as the raw feed entry bytes, while
-Content's normalizer expects a `{headline, body, locale}` JSON document whose
-hash is the receipt's. A connector-collected item therefore reaches the Relay
-as a pending fact whose delivery Content refuses (`the collected item is not
-in a shape this platform normalizes`), and it stays pending, listed with that
-refusal. Closing it means deciding where a feed entry becomes that shape —
-in the connector, in a normalizer that understands feed entries, or in a new
-step between them — and that decision belongs to the Acquisition and Content
-owners with the raw item store's S3 row. The hash check is not weakened to
-make it pass. Hand-fed items on the run page already carry the right shape,
-which is why the story above runs through.
+Feed entries the connector collects (Proposed, [ADR-0035](adr/ADR-0035-feed-entry-normalization-and-source-language.md)):
+the connector stores each RSS `<item>` or Atom `<entry>` as the bytes it
+read, and the receipt hashes exactly those bytes. Content's raw item adapter
+verifies the hash first and then reads the entry: the title becomes the
+headline, `content:encoded` or Atom `content` (else `description` or
+`summary`) becomes the body with its markup reduced to text, and scripts,
+styles and embedded frames are dropped with their content. Hand-fed items on
+the run page keep the JSON shape and the JSON path. The article's language
+is the entry's own (`xml:lang`, `dc:language`) when it names one, otherwise
+the language the source declared on the register form (or the platform
+definition it subscribes to), and the run page shows which. A source that
+declares none and an entry that names none is refused (`neither the
+collected item nor its source states a language`); the item stays pending
+on the Relay with that refusal, and nothing defaults. Content still accepts
+only `en` and `tr`.
 
 ## Verifying before a change goes anywhere
 

@@ -162,7 +162,13 @@ func (s *Service) RegisterPrivateSource(ctx context.Context, tctx sk.TenantConte
 		return PolicyResult{}, err
 	}
 
-	policy, events, err := domain.RegisterPrivateSourcePolicy(scope, id, key, method, endpoint, sourceType, c, now)
+	var language domain.SourceLanguage
+	if cmd.Language != "" {
+		if language, err = domain.ParseSourceLanguage(cmd.Language); err != nil {
+			return PolicyResult{}, wrapError(CodeInvalidCommand, err, "the command names no usable language")
+		}
+	}
+	policy, events, err := domain.RegisterPrivateSourcePolicy(scope, id, key, method, endpoint, sourceType, c, now, domain.WithLanguage(language))
 	if err != nil {
 		return PolicyResult{}, wrapError(CodeRefused, err, "the source policy was refused")
 	}
@@ -453,7 +459,7 @@ func policyResult(p *domain.SourcePolicy) PolicyResult {
 func runResult(r *domain.AcquisitionRun) RunResult {
 	return RunResult{
 		RunId: r.Id().String(), SourcePolicyId: r.PolicyId().String(), State: r.State().String(),
-		ItemCount: r.ItemCount(), BatchLimit: r.BatchLimit(), Version: r.Version(), TerminalReason: r.TerminalReason(),
+		Language: r.Language().String(), ItemCount: r.ItemCount(), BatchLimit: r.BatchLimit(), Version: r.Version(), TerminalReason: r.TerminalReason(),
 	}
 }
 

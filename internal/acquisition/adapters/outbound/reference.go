@@ -279,7 +279,7 @@ func (s *ReferenceStore) ListDefinitions(ctx context.Context, scope sk.DataScope
 		}
 		out.Items = append(out.Items, application.DefinitionSummary{
 			Id: d.Id().String(), Key: d.Key().String(), Method: d.Method().String(), Endpoint: d.Endpoint().String(),
-			SourceType: d.SourceType().String(), Enabled: d.Enabled(), Version: d.Version(),
+			SourceType: d.SourceType().String(), Language: d.Language().String(), Enabled: d.Enabled(), Version: d.Version(),
 		})
 	}
 	return out, nil

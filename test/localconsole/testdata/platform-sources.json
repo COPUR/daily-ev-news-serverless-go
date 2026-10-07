@@ -14,6 +14,7 @@
       "method": "api",
       "endpoint": "https://sarjtr.epdk.gov.tr/sarjet/api/stations",
       "sourceType": "official",
+      "language": "tr",
       "fetchIntervalSeconds": 900,
       "requestsPerHour": 4,
       "note": "Read-only, no credential, allowlisted host; the upstream the current platform's station facade already reads (docs/current-platform/API_CATALOGUE_BY_BOUNDED_CONTEXT.md)."
@@ -25,6 +26,7 @@
       "method": "scrape",
       "endpoint": "https://zes.net/tr/fiyatlandirma",
       "sourceType": "official",
+      "language": "tr",
       "fetchIntervalSeconds": 3600,
       "requestsPerHour": 1,
       "robotsAllowed": true,
@@ -37,6 +39,7 @@
       "method": "feed",
       "endpoint": "https://press.example.org/feed.xml",
       "sourceType": "aggregator",
+      "language": "en",
       "fetchIntervalSeconds": 600,
       "requestsPerHour": 6,
       "note": "A fixture host so a feed subscription can be walked end to end in the harness; nothing is fetched."

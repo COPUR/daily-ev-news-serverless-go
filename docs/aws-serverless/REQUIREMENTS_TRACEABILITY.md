@@ -156,7 +156,7 @@ which stays authoritative until a signed cutover (P-02).
 | NEWS-006 | An editorial profile selects output language, length budget and persona | P1 | Functional requirements 3.2 | — | — | Not built — blocked, functional requirements 6 |
 | NEWS-007 | Persist the selected language on the produced item and pass it to the model | P1 | Functional requirements 3.2 | — | — | Not built — blocked, functional requirements 6 |
 | NEWS-008 | Model output is advisory and authorizes nothing | P0 | Functional requirements 3.2; [principles](ARCHITECTURE_PRINCIPLES.md) | AI BOM | Dedup proposal tests | Held — satisfied trivially, nothing calls a model |
-| NEWS-009 | A raw item becomes a draft article through a normalization step owned by one context | P0 | Functional requirements 3.2 | FN-WRK-03 | — | Not built — owner undecided |
+| NEWS-009 | A raw item becomes a draft article through a normalization step owned by one context | P0 | Functional requirements 3.2; [ADR-0035](../adr/ADR-0035-feed-entry-normalization-and-source-language.md) | FN-WRK-03 | Feed entry translation and fuzz tests; `test/pipeline/feed_test.go` | Partial — Content owns it (Proposed); no executor drives the stage |
 | NEWS-010 | A preflight resolves required warnings before a first run | P1 | Functional requirements 3.3 | — | — | Not built |
 | NEWS-011 | A pipeline run produces a draft only; nothing in the run publishes | P0 | Functional requirements 3.3 | — | Absence of any publication path | Structurally true |
 | NEWS-012 | An editor authorizes a newsletter variant explicitly, against exact bytes | P0 | Functional requirements 3.3; `internal/newsletter/domain` | — | Domain and adapter tests | Implemented (Proposed status) |
