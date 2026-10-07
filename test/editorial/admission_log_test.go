@@ -78,7 +78,7 @@ func TestTenantIsolationAnAdmissionFailureIsLoggedByCodeAlone(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{
 			"admitted": true, "tenantId": tenant, "subject": p.A.Principal.Subject,
 			"membershipVersion": 1, "entitlementVersion": 1, "lifecycle": "active",
-			"epochs": map[string]any{"lifecycle": 1, "authority": 1, "placement": 1, "recovery": 0},
+			"epochs":    map[string]any{"lifecycle": 1, "authority": 1, "placement": 1, "recovery": 0},
 			"placement": tenanttest.CellPrimary, "decidedAt": "2026-09-12T08:00:00Z",
 			upstreamMarker: true,
 		})
