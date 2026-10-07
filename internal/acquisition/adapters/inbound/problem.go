@@ -219,6 +219,8 @@ func typedCause(err error) (string, string, bool) {
 		return string(typed.Code), typed.Detail, true
 	case *domain.Error:
 		return string(typed.Code), typed.Detail, true
+	case *application.RawItemStoreError:
+		return string(typed.Reason), typed.Detail(), true
 	}
 	return "", "", false
 }
