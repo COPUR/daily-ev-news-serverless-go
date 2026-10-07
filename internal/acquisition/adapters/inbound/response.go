@@ -30,6 +30,7 @@ type runResponse struct {
 	RunId          string `json:"runId"`
 	SourcePolicyId string `json:"sourcePolicyId"`
 	State          string `json:"state"`
+	Language       string `json:"language,omitempty"`
 	ItemCount      uint32 `json:"itemCount"`
 	Version        uint64 `json:"version"`
 	TerminalReason string `json:"terminalReason"`
@@ -49,6 +50,7 @@ type summaryResponse struct {
 	Key            string `json:"key"`
 	Method         string `json:"method"`
 	SourceType     string `json:"sourceType"`
+	Language       string `json:"language,omitempty"`
 	Enabled        bool   `json:"enabled"`
 	IsSubscription bool   `json:"isSubscription"`
 	Version        uint64 `json:"version"`
@@ -73,6 +75,7 @@ type definitionResponse struct {
 	Method       string `json:"method"`
 	Endpoint     string `json:"endpoint"`
 	SourceType   string `json:"sourceType"`
+	Language     string `json:"language,omitempty"`
 	Enabled      bool   `json:"enabled"`
 	Version      uint64 `json:"version"`
 }
@@ -82,7 +85,7 @@ func toDefinitionListResponse(page application.DefinitionPage) definitionListRes
 	for _, item := range page.Items {
 		out.Items = append(out.Items, definitionResponse{
 			DefinitionId: item.Id, Key: item.Key, Method: item.Method, Endpoint: item.Endpoint,
-			SourceType: item.SourceType, Enabled: item.Enabled, Version: item.Version,
+			SourceType: item.SourceType, Language: item.Language, Enabled: item.Enabled, Version: item.Version,
 		})
 	}
 	return out
@@ -94,7 +97,7 @@ func toPolicyResponse(res application.PolicyResult) policyResponse {
 
 func toRunResponse(res application.RunResult) runResponse {
 	return runResponse{
-		RunId: res.RunId, SourcePolicyId: res.SourcePolicyId, State: res.State,
+		RunId: res.RunId, SourcePolicyId: res.SourcePolicyId, State: res.State, Language: res.Language,
 		ItemCount: res.ItemCount, Version: res.Version, TerminalReason: res.TerminalReason,
 	}
 }
@@ -103,7 +106,7 @@ func toListResponse(page application.PolicyPage) listResponse {
 	out := listResponse{Items: make([]summaryResponse, 0, len(page.Items)), NextCursor: page.NextCursor}
 	for _, item := range page.Items {
 		out.Items = append(out.Items, summaryResponse{
-			SourcePolicyId: item.Id, Key: item.Key, Method: item.Method, SourceType: item.SourceType,
+			SourcePolicyId: item.Id, Key: item.Key, Method: item.Method, SourceType: item.SourceType, Language: item.Language,
 			Enabled: item.Enabled, IsSubscription: item.IsSubscription, Version: item.Version,
 		})
 	}

@@ -12,6 +12,11 @@ type RawItemAcceptedV1 struct {
 	ContentHash    string    `json:"contentHash"`
 	ObjectClass    string    `json:"objectClass"`
 	FetchedAt      time.Time `json:"fetchedAt"`
+	// Locale is the language the source declared, a BCP 47 tag, carried so
+	// a consumer can normalize items that do not state their own (ADR-0035).
+	// Absent when the source declared none; an additive field, so the
+	// contract stays v1.
+	Locale string `json:"locale,omitempty"`
 }
 
 // AcquisitionRunCompletedV1 is EVT-ACQ-002.

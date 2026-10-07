@@ -414,7 +414,7 @@ func (s *Store) ListPolicies(ctx context.Context, scope sk.DataScope, page appli
 			break
 		}
 		out.Items = append(out.Items, application.PolicySummary{
-			Id: p.SourcePolicyId, Key: p.Key, Method: p.Method, SourceType: p.SourceType,
+			Id: p.SourcePolicyId, Key: p.Key, Method: p.Method, SourceType: p.SourceType, Language: p.Language,
 			Enabled: p.Enabled, IsSubscription: p.DefinitionId != "", Version: p.Version,
 		})
 	}

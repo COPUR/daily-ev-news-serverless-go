@@ -20,6 +20,7 @@ type PlatformSourceDefinition struct {
 	endpoint   Endpoint
 	sourceType SourceType
 	compliance Compliance
+	language   SourceLanguage
 	enabled    bool
 	version    uint64
 	createdAt  time.Time
@@ -37,6 +38,7 @@ func DefinePlatformSource(
 	sourceType SourceType,
 	compliance Compliance,
 	now time.Time,
+	opts ...SourceOption,
 ) (*PlatformSourceDefinition, []Event, error) {
 	if !scope.IsPlatform() {
 		return nil, nil, newError(CodeInvalidScope,
@@ -54,7 +56,7 @@ func DefinePlatformSource(
 	at := now.UTC()
 	d := &PlatformSourceDefinition{
 		scope: scope, id: id, key: key, method: method, endpoint: endpoint,
-		sourceType: sourceType, compliance: compliance,
+		sourceType: sourceType, compliance: compliance, language: applySourceOptions(opts).language,
 		enabled: false, version: 1, createdAt: at, updatedAt: at,
 	}
 	return d, []Event{PlatformSourceDefined{
@@ -67,6 +69,7 @@ func DefinePlatformSource(
 func RehydratePlatformSourceDefinition(
 	scope sk.DataScope, id PlatformSourceDefinitionId, key SourceKey, method Method, endpoint Endpoint,
 	sourceType SourceType, compliance Compliance, enabled bool, version uint64, createdAt, updatedAt time.Time,
+	opts ...SourceOption,
 ) (*PlatformSourceDefinition, error) {
 	if !scope.IsPlatform() {
 		return nil, newError(CodeInvalidScope, "a platform source definition is platform-owned")
@@ -76,7 +79,7 @@ func RehydratePlatformSourceDefinition(
 	}
 	return &PlatformSourceDefinition{
 		scope: scope, id: id, key: key, method: method, endpoint: endpoint, sourceType: sourceType,
-		compliance: compliance, enabled: enabled, version: version,
+		compliance: compliance, language: applySourceOptions(opts).language, enabled: enabled, version: version,
 		createdAt: createdAt.UTC(), updatedAt: updatedAt.UTC(),
 	}, nil
 }
@@ -88,6 +91,7 @@ func (d *PlatformSourceDefinition) Method() Method                 { return d.me
 func (d *PlatformSourceDefinition) Endpoint() Endpoint             { return d.endpoint }
 func (d *PlatformSourceDefinition) SourceType() SourceType         { return d.sourceType }
 func (d *PlatformSourceDefinition) Compliance() Compliance         { return d.compliance }
+func (d *PlatformSourceDefinition) Language() SourceLanguage       { return d.language }
 func (d *PlatformSourceDefinition) Enabled() bool                  { return d.enabled }
 func (d *PlatformSourceDefinition) Version() uint64                { return d.version }
 func (d *PlatformSourceDefinition) CreatedAt() time.Time           { return d.createdAt }

@@ -41,6 +41,7 @@ type policyRecord struct {
 	Compliance     complianceRecord `json:"compliance" dynamodbav:"compliance"`
 	DefinitionId   string           `json:"definitionId,omitempty" dynamodbav:"definitionId,omitempty"`
 	DefinitionVer  uint64           `json:"definitionVersion,omitempty" dynamodbav:"definitionVersion,omitempty"`
+	Language       string           `json:"language,omitempty" dynamodbav:"language,omitempty"`
 	Enabled        bool             `json:"enabled" dynamodbav:"enabled"`
 	Version        uint64           `json:"version" dynamodbav:"version"`
 	CreatedAt      string           `json:"createdAt" dynamodbav:"createdAt"`
@@ -63,6 +64,7 @@ type definitionRecord struct {
 	Endpoint      string           `json:"endpoint" dynamodbav:"endpoint"`
 	SourceType    string           `json:"sourceType" dynamodbav:"sourceType"`
 	Compliance    complianceRecord `json:"compliance" dynamodbav:"compliance"`
+	Language      string           `json:"language,omitempty" dynamodbav:"language,omitempty"`
 	Enabled       bool             `json:"enabled" dynamodbav:"enabled"`
 	Version       uint64           `json:"version" dynamodbav:"version"`
 	CreatedAt     string           `json:"createdAt" dynamodbav:"createdAt"`
@@ -85,6 +87,7 @@ type runRecord struct {
 	PolicyVersion  uint64 `json:"policyVersion" dynamodbav:"policyVersion"`
 	State          string `json:"state" dynamodbav:"state"`
 	BatchLimit     uint32 `json:"batchLimit" dynamodbav:"batchLimit"`
+	Language       string `json:"language,omitempty" dynamodbav:"language,omitempty"`
 	ReceiptCount   uint32 `json:"receiptCount" dynamodbav:"receiptCount"`
 	TerminalReason string `json:"terminalReason,omitempty" dynamodbav:"terminalReason,omitempty"`
 	Version        uint64 `json:"version" dynamodbav:"version"`
@@ -184,7 +187,7 @@ func toPolicyRecord(scope sk.DataScope, p *domain.SourcePolicy) (policyRecord, e
 		SchemaVersion: schemaVersion, TenantId: tenant.String(),
 		SourcePolicyId: p.Id().String(), Key: p.Key().String(), Method: p.Method().String(),
 		Endpoint: p.Endpoint().String(), SourceType: p.SourceType().String(),
-		Compliance: toComplianceRecord(p.Compliance()), Enabled: p.Enabled(), Version: p.Version(),
+		Compliance: toComplianceRecord(p.Compliance()), Language: p.Language().String(), Enabled: p.Enabled(), Version: p.Version(),
 		CreatedAt: p.CreatedAt().Format(stamp), UpdatedAt: p.UpdatedAt().Format(stamp),
 	}
 	sub := p.Subscription()
@@ -246,8 +249,12 @@ func fromPolicyRecord(scope sk.DataScope, rec policyRecord) (*domain.SourcePolic
 	if err != nil {
 		return nil, &KeyError{detail: "a stored policy timestamp is not RFC 3339"}
 	}
+	language, err := languageOf(rec.Language)
+	if err != nil {
+		return nil, err
+	}
 	return domain.RehydrateSourcePolicy(scope, id, key, method, endpoint, sourceType, compliance, sub,
-		rec.Enabled, rec.Version, createdAt, updatedAt)
+		rec.Enabled, rec.Version, createdAt, updatedAt, domain.WithLanguage(language))
 }
 
 func toDefinitionRecord(scope sk.DataScope, d *domain.PlatformSourceDefinition) (definitionRecord, error) {
@@ -267,7 +274,7 @@ func toDefinitionRecord(scope sk.DataScope, d *domain.PlatformSourceDefinition) 
 		SchemaVersion: schemaVersion, DefinitionId: d.Id().String(),
 		Key: d.Key().String(), Method: d.Method().String(), Endpoint: d.Endpoint().String(),
 		SourceType: d.SourceType().String(), Compliance: toComplianceRecord(d.Compliance()),
-		Enabled: d.Enabled(), Version: d.Version(),
+		Language: d.Language().String(), Enabled: d.Enabled(), Version: d.Version(),
 		CreatedAt: d.CreatedAt().Format(stamp), UpdatedAt: d.UpdatedAt().Format(stamp),
 	}, nil
 }
@@ -311,8 +318,12 @@ func fromDefinitionRecord(scope sk.DataScope, rec definitionRecord) (*domain.Pla
 	if err != nil {
 		return nil, &KeyError{detail: "a stored definition timestamp is not RFC 3339"}
 	}
+	language, err := languageOf(rec.Language)
+	if err != nil {
+		return nil, err
+	}
 	return domain.RehydratePlatformSourceDefinition(scope, id, key, method, endpoint, sourceType,
-		compliance, rec.Enabled, rec.Version, createdAt, updatedAt)
+		compliance, rec.Enabled, rec.Version, createdAt, updatedAt, domain.WithLanguage(language))
 }
 
 // toRunRecords maps a run onto its META item and one child item per receipt,
@@ -346,7 +357,7 @@ func toRunRecords(scope sk.DataScope, r *domain.AcquisitionRun) (runRecord, []re
 		PK: pk.String(), SK: meta.String(), INVPK: invPK.String(), INVSK: invSK.String(),
 		SchemaVersion: schemaVersion, TenantId: tenant.String(),
 		RunId: r.Id().String(), SourcePolicyId: r.PolicyId().String(), PolicyVersion: r.PolicyVersion(),
-		State: r.State().String(), BatchLimit: r.BatchLimit(), ReceiptCount: uint32(len(receipts)),
+		State: r.State().String(), BatchLimit: r.BatchLimit(), Language: r.Language().String(), ReceiptCount: uint32(len(receipts)),
 		TerminalReason: r.TerminalReason(), Version: r.Version(),
 		AcceptedAt: r.AcceptedAt().Format(stamp), UpdatedAt: r.UpdatedAt().Format(stamp),
 	}, receipts, nil
@@ -439,6 +450,20 @@ func fromRunRecords(scope sk.DataScope, rec runRecord, children []receiptRecord)
 	if err != nil {
 		return nil, &KeyError{detail: "a stored run timestamp is not RFC 3339"}
 	}
+	language, err := languageOf(rec.Language)
+	if err != nil {
+		return nil, err
+	}
 	return domain.RehydrateRun(scope, runId, policyId, rec.PolicyVersion, state, rec.BatchLimit,
-		receipts, rec.TerminalReason, rec.Version, acceptedAt, updatedAt)
+		receipts, rec.TerminalReason, rec.Version, acceptedAt, updatedAt, domain.WithLanguage(language))
+}
+
+// languageOf reads a stored source language. Absent is the zero value — a
+// record written before languages were declared (ADR-0035) — and anything
+// else must parse, so a corrupted tag is refused rather than carried.
+func languageOf(raw string) (domain.SourceLanguage, error) {
+	if raw == "" {
+		return domain.SourceLanguage{}, nil
+	}
+	return domain.ParseSourceLanguage(raw)
 }

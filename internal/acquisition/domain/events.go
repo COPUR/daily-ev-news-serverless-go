@@ -130,4 +130,7 @@ type RawItemAccepted struct {
 	ContentHash  sk.ContentHash
 	ObjectClass  string
 	FetchedAt    time.Time
+	// Language is the source's declared language as the run snapshotted it;
+	// zero when the source declared none (ADR-0035).
+	Language SourceLanguage
 }

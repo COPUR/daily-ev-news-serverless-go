@@ -175,6 +175,7 @@ type registerRequest struct {
 	Endpoint       string         `json:"endpoint"`
 	SourceType     string         `json:"sourceType"`
 	Compliance     complianceBody `json:"compliance"`
+	Language       string         `json:"language"`
 }
 
 type subscribeRequest struct {
@@ -277,7 +278,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.RegisterPrivateSource(r.Context(), tctx, application.RegisterPrivateSourceCommand{
 		AssertedTenant: asserted, SourcePolicyId: body.SourcePolicyId, Key: body.Key, Method: body.Method,
-		Endpoint: body.Endpoint, SourceType: body.SourceType, Compliance: body.Compliance.input(),
+		Endpoint: body.Endpoint, SourceType: body.SourceType, Compliance: body.Compliance.input(), Language: body.Language,
 	})
 	h.respondPolicy(w, r, tctx, http.StatusCreated, res, err, policyResource)
 }

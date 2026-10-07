@@ -44,6 +44,7 @@ type platformSourceIn struct {
 	Method               string `json:"method"`
 	Endpoint             string `json:"endpoint"`
 	SourceType           string `json:"sourceType"`
+	Language             string `json:"language"`
 	FetchIntervalSeconds uint32 `json:"fetchIntervalSeconds"`
 	RequestsPerHour      uint32 `json:"requestsPerHour"`
 	RobotsAllowed        bool   `json:"robotsAllowed"`
@@ -123,7 +124,13 @@ func seedPlatformSources(store *outbound.ReferenceStore, record platformSourceCa
 		if err != nil {
 			return fmt.Errorf("localconsole: platform source %q: %w", in.Key, err)
 		}
-		def, _, err := domain.DefinePlatformSource(sk.PlatformScope(), id, key, method, endpoint, sourceType, compliance, now)
+		var language domain.SourceLanguage
+		if in.Language != "" {
+			if language, err = domain.ParseSourceLanguage(in.Language); err != nil {
+				return fmt.Errorf("localconsole: platform source %q: %w", in.Key, err)
+			}
+		}
+		def, _, err := domain.DefinePlatformSource(sk.PlatformScope(), id, key, method, endpoint, sourceType, compliance, now, domain.WithLanguage(language))
 		if err != nil {
 			return fmt.Errorf("localconsole: platform source %q: %w", in.Key, err)
 		}

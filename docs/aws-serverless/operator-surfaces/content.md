@@ -261,7 +261,11 @@ Notes that bind the routes:
   in `test/pipeline` and `cmd/pipeline-worker`. The article it creates carries
   service provenance naming the configured normalizer (`NormalizedBy`), by
   construction of the use case, whoever's context the run was admitted under
-  (`TestTenantIsolationNormalizationIsRecordedAsTheServiceNeverAPerson`). Nothing in the catalogue's `articles.*` rows beyond
+  (`TestTenantIsolationNormalizationIsRecordedAsTheServiceNeverAPerson`).
+  After the hash check it reads either the `{headline, body, locale}` JSON
+  shape or one RSS item or Atom entry (`feedentry.go`, ADR-0035), and takes
+  the locale from the item, else from the source's declaration on the fact,
+  else refuses; it is wired in the console's harness Relay too. Nothing in the catalogue's `articles.*` rows beyond
   those above has a use case: no variants, no backfill, no stats.
 
 ## 6. Refusal set

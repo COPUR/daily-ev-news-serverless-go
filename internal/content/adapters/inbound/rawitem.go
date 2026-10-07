@@ -99,9 +99,30 @@ func (n *RawItemNormalizer) Handle(ctx context.Context, tctx sk.TenantContext, e
 		return application.ArticleResult{}, ErrUntrustedBody
 	}
 
+	// Two shapes are normalized: the JSON item (a hand-fed item, or a source
+	// that already speaks it) and the inner XML of one RSS item or Atom entry,
+	// which is what the feed connector keeps (ADR-0035). The bytes were
+	// checked against the receipt above whichever shape they are.
 	var item RawItem
-	if err := json.Unmarshal(body, &item); err != nil {
-		return application.ArticleResult{}, fmt.Errorf("content: the collected item is not in a shape this platform normalizes: %w", err)
+	if isJSONItem(body) {
+		if err := json.Unmarshal(body, &item); err != nil {
+			return application.ArticleResult{}, fmt.Errorf("content: the collected item is not in a shape this platform normalizes: %w", err)
+		}
+	} else {
+		item, err = translateFeedEntry(body)
+		if err != nil {
+			return application.ArticleResult{}, err
+		}
+	}
+	// The item's own language wins; otherwise the source's, as the run
+	// snapshotted it onto the fact. Neither is a refusal, never a default:
+	// a language guessed here would be a claim nobody made.
+	locale := primaryLanguage(item.Locale)
+	if locale == "" {
+		locale = primaryLanguage(payload.Locale)
+	}
+	if locale == "" {
+		return application.ArticleResult{}, ErrNoLanguage
 	}
 
 	// The fact's identity keys the inbox claim that commits with the article,
@@ -114,7 +135,7 @@ func (n *RawItemNormalizer) Handle(ctx context.Context, tctx sk.TenantContext, e
 		SourceHash:     payload.ContentHash,
 		Headline:       item.Headline,
 		Body:           item.Body,
-		Locale:         item.Locale,
+		Locale:         locale,
 		NormalizedBy:   n.service,
 	})
 }
