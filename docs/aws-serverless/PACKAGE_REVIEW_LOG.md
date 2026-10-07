@@ -3304,6 +3304,18 @@ language, with a Tenant B negative. `FuzzTranslateFeedEntry` ran about
 list in this change. `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
 
+## 2026-10-07 — The feed entry fuzz target joins `make verify`
+
+The entry above left `FuzzTranslateFeedEntry` out of the `make verify` fuzz
+list. It is now in `test-fuzz`, ten seconds like the others, so the gate runs
+the translation of untrusted feed bytes on every pull request instead of only
+when someone remembers to (repeated-failure rule). The target's comment
+claimed it checked for tags left in a headline; it never did, and a headline
+may rightly hold a literal `<` decoded from `&lt;`, so the comment now states
+what is asserted: no panic, a headline and a body, valid UTF-8. A local
+10-second run made about 316,000 executions without a failure.
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
 ## 2026-10-07 — N-67, step 4: CPO Intelligence's `mappingErr` path, confirmed and not changed
 
 N-67 listed CPO Intelligence's nine `errors.New` constructions in
