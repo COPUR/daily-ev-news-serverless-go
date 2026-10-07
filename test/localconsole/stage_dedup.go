@@ -36,16 +36,21 @@ type dedupStage struct {
 	handler *inbound.Handler
 	log     *slog.Logger
 	ids     sk.IdGenerator
+	// store is the context's in-memory store behind the handler, kept so the
+	// relay stage can offer candidates to the same pool a pass compares. No
+	// page reads it.
+	store *outbound.Store
 }
 
 // newDedupStage builds Duplicate resolution's real adapter over its in-memory
 // store, the way the adapter's own tests and test/pipeline do: one Store, its
 // three repository ports and its candidate pool behind one Service. The pool
-// starts empty — nothing here offers candidates, because offering one is the
-// ArticleProjector's job over Content's facts, not a page's — so a pass
-// started from the console compares whatever has been offered, which on a bare
-// harness is nothing, and says so. The console's placement is the cell the
-// store commits in, as it is Content's.
+// starts empty — no page offers a candidate, because offering one is the
+// ArticleProjector's job over Content's facts — and is filled by the Relay
+// stage, which delivers those facts to the projector in process. A pass
+// started from the console compares whatever has been offered, which before
+// the relay has run is nothing, and says so. The console's placement is the
+// cell the store commits in, as it is Content's.
 func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*dedupStage, error) {
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
@@ -66,7 +71,7 @@ func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog
 	if err != nil {
 		return nil, err
 	}
-	return &dedupStage{handler: handler, log: log, ids: ids}, nil
+	return &dedupStage{handler: handler, log: log, ids: ids, store: store}, nil
 }
 
 func (s *dedupStage) Slug() string      { return "dedup" }
@@ -520,7 +525,7 @@ const dedupTemplates = `
 <tr><th>Threshold (bits)</th><th>Candidates compared</th><th>Clusters formed</th><th>Duplicates found</th></tr>
 <tr><td>{{$r.ThresholdBits}}</td><td>{{$r.CandidateCount}}</td><td>{{$r.ClusterCount}}</td><td>{{$r.DuplicateCount}}</td></tr>
 </table>
-{{if .Data.Empty}}<div class="empty">This pass compared nothing: no candidate had been offered to this tenant's pool when it ran. Candidates are offered by the projection over Content's facts, not by a page; on a bare harness the pool is empty and a pass decides nothing.</div>{{end}}
+{{if .Data.Empty}}<div class="empty">This pass compared nothing: no candidate had been offered to this tenant's pool when it ran. Candidates are offered by the projection over Content's facts, not by a page; the <a href="/relay">Relay</a> delivers those facts here once a collection has been normalized, and until it has run the pool is empty and a pass decides nothing.</div>{{end}}
 <h2>What can happen next</h2>
 {{if .Data.Verbs}}<div class="verbs">{{range .Data.Verbs}}<span>{{.Label}} → {{.To}}</span>{{end}}</div>
 {{else}}<div class="empty">Nothing. A pass has no operator verb in any state: every step from ACCEPTED through CLUSTERING to COMPLETED, or to FAILED, happens inside the one start call, and {{if .Data.Terminal}}<span class="state">{{$r.State}}</span> is terminal{{else}}a pass still shown as <span class="state">{{$r.State}}</span> after its start has answered stopped without a terminal record and cannot be resumed{{end}}. Another attempt is another pass.</div>{{end}}

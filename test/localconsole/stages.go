@@ -60,6 +60,16 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The relay is the stand-in for the relay deployables and sits between
+	// Acquire and Deduplicate in the order, because that is where the facts
+	// flow: what Acquire committed goes to Content's normalizer, and what
+	// that committed goes to Duplicate resolution's projector. It acts under
+	// the operator's admission to Content, the context both hops write into
+	// or read from.
+	relay, err := newRelayStage(contentAdmission, clock, log, acquire.store, acquire.rawItems, review.articles, review.svc, dedup.store)
+	if err != nil {
+		return nil, err
+	}
 	newsletterAdmission, err := adm.For("newsletter")
 	if err != nil {
 		return nil, err
@@ -107,7 +117,7 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Stage{session, acquire, dedup, review, assemble, runs, catalog, cpo, admin}, nil
+	return []Stage{session, acquire, relay, dedup, review, assemble, runs, catalog, cpo, admin}, nil
 }
 
 // newContentHandler builds Content's real adapter over its in-memory ports,
@@ -115,32 +125,35 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 // placement is the cell the article store commits in, as CONTENT_API_CELL_ID
 // is the deployable's. cursors signs the listing's page cursors, as
 // CONTENT_API_CURSOR_KEY's ring does for the deployable.
-func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*inbound.Handler, *application.Service, error) {
+//
+// The repository is returned beside the handler and the use case because the
+// relay stage reads the outbox the commits here wrote; no page touches it.
+func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*inbound.Handler, *application.Service, *outbound.MemoryArticleRepository, error) {
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	articles, err := outbound.NewMemoryArticleRepository(cell)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var media application.MediaGateway = outbound.NewStaticMediaGateway()
 	if len(coverAssets) > 0 {
 		development, err := outbound.NewDevelopmentMediaGateway(coverAssets...)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		media = development
 	}
 	svc, err := application.NewService(articles, media, clock, sk.RandomIdGenerator{})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	handler, err := inbound.NewHandler(svc, inbound.RequestContextPrincipals{}, admission, clock, inbound.Options{
 		MaxStaleness: admissionStaleness, Logger: log, CursorKeys: cursors,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return handler, svc, nil
+	return handler, svc, articles, nil
 }

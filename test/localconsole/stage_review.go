@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
@@ -23,14 +25,20 @@ import (
 type reviewStage struct {
 	handler *inbound.Handler
 	log     *slog.Logger
+	// articles and svc are the repository and the use case behind the
+	// handler, kept so the relay stage can read the outbox the commits here
+	// wrote and deliver into the same editorial service. No page reads them:
+	// a page acts only through the routes.
+	articles *outbound.MemoryArticleRepository
+	svc      *application.Service
 }
 
 func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*reviewStage, error) {
-	handler, _, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors)
+	handler, svc, articles, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors)
 	if err != nil {
 		return nil, err
 	}
-	return &reviewStage{handler: handler, log: log}, nil
+	return &reviewStage{handler: handler, log: log, articles: articles, svc: svc}, nil
 }
 
 func (s *reviewStage) Slug() string      { return "review" }

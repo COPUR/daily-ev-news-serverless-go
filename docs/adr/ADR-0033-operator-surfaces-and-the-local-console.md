@@ -98,7 +98,15 @@ cannot proceed coherently without this decision.
    in-process over its in-memory store. The console has no BOM ID, is never
    built by `make build-arm64` (which iterates `cmd/*` only), is not a
    deployable, is not the dashboard of §8.3, and refuses to start when any
-   deployed-runtime marker is set.
+   deployed-runtime marker is set. One page is not a context's surface: a
+   harness-only Relay stage stands in for the outbox relay deployables
+   (FN-EVT-01/FN-EVT-02) that do not exist yet, delivering Acquisition's
+   committed facts to Content's normalizer and Content's to Duplicate
+   resolution's projector in process, under the operator's admission to
+   Content, the way `cmd/pipeline-worker` and `test/pipeline` do inline. It
+   mounts no route because a relay has none; it is the one press that makes
+   the console a pipeline rather than eight islands, and it is labelled as
+   the stand-in it is.
 
 5. **Left open, deliberately.** Whether `LocalTokenVerifier` (ADR-0029)
    moves from Content to `httpauth` — it is context-agnostic and belongs

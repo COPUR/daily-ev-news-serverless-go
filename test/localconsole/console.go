@@ -53,6 +53,10 @@ type Console struct {
 	mux       *http.ServeMux
 	routes    http.Handler
 	operators *operators
+	// authenticate is the verifier chain the /v1 routes sit behind, kept so a
+	// page that must act under a verified principal without a route to call
+	// — the relay, which stands in for a worker — sits behind the same one.
+	authenticate func(http.Handler) http.Handler
 	// copy is each stage's own refusal copy, by slug; the shared set is the
 	// fallback. Per stage, because a generic code such as "refused" means
 	// one thing at one route and another at the next, and the operator's
@@ -95,7 +99,7 @@ func New(stages []Stage, ops *operators, authenticate func(http.Handler) http.Ha
 		}
 	}
 
-	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, log: log, clock: clock, copy: map[string]map[string]string{}}
+	c := &Console{stages: stages, templates: tmpl, mux: http.NewServeMux(), operators: ops, authenticate: authenticate, log: log, clock: clock, copy: map[string]map[string]string{}}
 	for _, s := range stages {
 		if copier, ok := s.(refusalCopier); ok {
 			c.copy[s.Slug()] = copier.RefusalCopy()

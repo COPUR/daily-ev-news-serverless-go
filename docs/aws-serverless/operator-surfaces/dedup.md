@@ -2,8 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
-
+Last reviewed: 2026-10-07
 Everything in this document is derived from code written under the owner's
 pre-G0 implementation exception (`docs/gates/G0.md`: `Status: Not held`,
 `Implementation exception: Granted`, ADR-0021). It is not gate evidence, it
@@ -615,7 +614,11 @@ taken by drawing a screen.
   idempotency key for either ending (`DedupRunCompletedV1`,
   `contracts/events/payloads.go`, unchanged). Still open: no relay reads this
   context's outbox (`cmd/pipeline-worker` holds the store only), and no
-  Content or Workflow consumer reads `outcome`. Both are owner work.
+  Content or Workflow consumer reads `outcome`. Both are owner work. The
+  local console's harness-only Relay stage (`test/localconsole/stage_relay.go`)
+  delivers EVT-CNT-001 *into* this context's candidate pool in process, so a
+  pass started from the console compares normalized articles; it reads
+  Acquisition's and Content's outboxes, never this one.
 - **Status for `model_may_not_decide`** (422 here; 409 in Content for a
   different, state-based cause) and **for `refused`** (503 grouping retryable
   and non-retryable causes). Owner: context owner.

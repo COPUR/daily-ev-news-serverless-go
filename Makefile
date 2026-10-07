@@ -108,6 +108,22 @@ CONSOLE_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H
 run-console: ## Serve the local operator console on 127.0.0.1:8090 (developer harness, ADR-0033)
 	CONSOLE_TENANTS=$(CONSOLE_TENANTS) $(GO) run ./test/localconsole
 
+# run-local is run-console with everything the whole business story needs on
+# one laptop: two seeded tenants, so the isolation of every page can be seen
+# rather than assumed; one validated cover asset, without which approval is
+# unreachable (as in cmd/content-editorial-api); and a data directory under
+# build/ for the collected bodies and anything else the harness keeps on disk,
+# so a restart does not lose them and git never sees them. The walk-through is
+# docs/LOCAL_DEVELOPMENT.md. Still a developer harness: in-memory stores, a
+# per-process signing key, no cloud service.
+LOCAL_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H,tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H
+LOCAL_COVER_ASSETS ?= mca_2m9q4x7k3b8vn5htgpr61z
+LOCAL_DATA_DIR ?= $(BUILD_DIR)/localconsole
+.PHONY: run-local
+run-local: ## Serve the console with two tenants, a cover asset and a data directory under build/ (developer harness, ADR-0033)
+	mkdir -p $(LOCAL_DATA_DIR)
+	CONSOLE_TENANTS=$(LOCAL_TENANTS) CONSOLE_COVER_ASSETS=$(LOCAL_COVER_ASSETS) CONSOLE_DATA_DIR=$(LOCAL_DATA_DIR) $(GO) run ./test/localconsole
+
 .PHONY: docs-verify
 docs-verify: ## Verify the documentation artifacts and the manifest
 	python3 scripts/verify_artifacts.py

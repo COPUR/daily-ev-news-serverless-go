@@ -128,6 +128,12 @@ Code verification (no cloud credentials needed):
 make verify
 ```
 
+To run the whole proposed pipeline on one machine — every context's real
+adapter over in-memory stores, behind the local operator console — see
+[docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md) (`make run-local`). It is
+a developer harness under ADR-0033, not an environment: G0 is `Not held`, and
+nothing that runs in it is gate evidence.
+
 The CI workflow uses read-only GitHub permissions, an exact commit pin for every
 action, and no AWS credentials or deployment permissions. The proposal gate
 downloads only the exact PlantUML release recorded in `tools.lock.json`, rejects
