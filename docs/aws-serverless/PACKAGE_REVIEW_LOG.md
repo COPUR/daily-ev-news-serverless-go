@@ -3303,3 +3303,47 @@ language, with a Tenant B negative. `FuzzTranslateFeedEntry` ran about
 405,000 inputs without a failure; it is not added to the `make verify` fuzz
 list in this change. `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
+
+## 2026-10-07 — N-67, step 5a: the `KeyError` decision, and `httpjson.Coded`
+
+N-67's last item was what to do about `KeyError`. Six contexts (Acquisition,
+Catalog, Content, Dedup, Newsletter and Workflow Operations) each declare one
+in `adapters/outbound`, with a stable code in its `Error()` text (for example
+`acquisition_key_unscoped`) and a detail written as a literal at each of
+about 290 construction sites. No inbound adapter's `typedCause` names it, so
+a key refusal logs as `*outbound.KeyError`.
+
+A one-line case in each context's `typedCause` was considered first and is
+not possible. An inbound adapter may not import an outbound one
+(`architecture-boundaries.json`, `adapters/inbound`), so the hook cannot name
+the type. The same wall is what step 4 recorded for CPO Intelligence's
+`outbound.Error`.
+
+| # | Decision or action | Result |
+| --- | --- | --- |
+| KD-1 | **The owner chose a platform interface** | The options were the interface, moving each `KeyError` into its context's application layer (the step 2 and step 3 shape, about 290 sites over six pull requests), or accepting `*outbound.KeyError` and closing N-67. The interface was chosen: the smallest change that gives every such error its code and detail, and the one that also serves CPO Intelligence's client when it is wired |
+| KD-2 | **`httpjson.Coded`: `CauseCode()` and `CauseDetail()`** | `Cause` renders an error that implements it as `code: detail`, after a context's own hook and the concrete platform types, and renders its cause by the same rules. Implementing it is the promise a `Typed` hook makes: a stable code, and a detail written in this repository from constants. The method names avoid colliding with the `Code` and `Detail` fields the existing typed errors carry |
+| KD-3 | **The standard is written down first** | Development plan §7.4 now says that an error an inbound adapter's `typedCause` cannot name implements `httpjson.Coded` |
+| KD-4 | Tests | Three `Cause` cases: a coded error renders its code and detail and never its `Error()`; a coded error under a wrap renders its cause by type; a context's hook wins over `Coded` for the same error. The first two were run without the new `case Coded:` and failed, rendering `*httpjson.coded` |
+
+### What this does not change
+
+No `KeyError` implements the interface yet, so no log line changes in this
+pull request. Each context's `KeyError` gains the two methods in its own
+pull request, under the one-context-per-change rule, with a `causeFor` case
+proving its line. Step 1's `httpauth.AdmissionFailure`
+(COPUR/daily-ev-news-serverless-go#74) keeps its concrete case in `Cause`. It
+could implement `Coded` instead, and that is left as a follow-up rather than
+widening either pull request.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Steps 1 to 4 are in review as COPUR/daily-ev-news-serverless-go#74, #76, #77 and #78. The `KeyError` decision is made (KD-1). Remaining: one pull request per context making its `KeyError` implement `httpjson.Coded`, for Acquisition, Catalog, Content, Dedup, Newsletter and Workflow Operations |
+
+### Verification performed
+
+`go test -race ./internal/platform/httpjson/`, with the new cases run without
+the `case Coded:` branch first. Then `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.

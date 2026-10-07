@@ -30,6 +30,21 @@ func contextTyped(err error) (string, string, bool) {
 	return "", "", false
 }
 
+// coded stands in for an error declared where no Typed hook can name it, an
+// outbound adapter's key error for instance. Its Error() carries text that
+// must never reach a log; its code and detail are what Coded promises.
+type coded struct {
+	code, detail string
+	cause        error
+}
+
+func (e *coded) Error() string       { return e.code + ": TENANT#callerValue: " + fmt.Sprint(e.cause) }
+func (e *coded) Unwrap() error       { return e.cause }
+func (e *coded) CauseCode() string   { return e.code }
+func (e *coded) CauseDetail() string { return e.detail }
+
+var _ Coded = (*coded)(nil)
+
 // selfish is an error whose Unwrap answers itself.
 type selfish struct{}
 
@@ -81,6 +96,28 @@ func TestCauseCarriesCodesNotCallerText(t *testing.T) {
 			name:    "transport refusal: the code, and its cause by the same rules",
 			err:     refusal(t, fmt.Errorf("callerValue %w", sk.ErrScopeMismatch)),
 			exactly: ptr(httpauth.CodeUnauthenticated + " <- *fmt.wrapError <- " + string(sk.CodeScopeMismatch)),
+		},
+		{
+			name:    "a coded error: its code and detail, never its Error()",
+			err:     &coded{code: "ctx_key_unscoped", detail: "a tenant-owned record needs a tenant scope"},
+			exactly: ptr("ctx_key_unscoped: a tenant-owned record needs a tenant scope"),
+			forbid:  []string{"TENANT#"},
+		},
+		{
+			name:    "a coded error under a wrap, its cause by the same rules",
+			err:     fmt.Errorf("storing %q: %w", "callerValue", &coded{code: "ctx_key_unscoped", detail: "d", cause: errors.New("callerValue")}),
+			exactly: ptr("*fmt.wrapError <- ctx_key_unscoped: d <- *errors.errorString"),
+		},
+		{
+			name: "a context's hook wins over Coded for the same error",
+			err:  &coded{code: "ctx_key_unscoped", detail: "d"},
+			typed: func(err error) (string, string, bool) {
+				if _, ok := err.(*coded); ok {
+					return "hook_code", "hook detail", true
+				}
+				return "", "", false
+			},
+			exactly: ptr("hook_code: hook detail"),
 		},
 		{
 			name:    "hash error quoting the value",

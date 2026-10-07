@@ -389,6 +389,12 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
   adapters render a cause through `internal/platform/httpjson.Cause`;
   `archcheck` rule `log-cause` refuses `Error()` text or an error value
   handed to a log call in `adapters/inbound` (SR-2).
+- An error that an inbound adapter's `typedCause` cannot name, because it is
+  declared in `adapters/outbound` or in a package the adapter may not import,
+  implements `httpjson.Coded`: a stable `CauseCode()` and a `CauseDetail()`
+  written in this repository from constants, never the input it refused.
+  `httpjson.Cause` renders it as `code: detail` and its cause by the same
+  rules (N-67).
 - Metrics use bounded dimensions only; per-tenant analysis goes through the
   usage ledger and structured logs, never a metric dimension.
 - Traces use OpenTelemetry/ADOT; the X-Ray SDK is not added to new code.
