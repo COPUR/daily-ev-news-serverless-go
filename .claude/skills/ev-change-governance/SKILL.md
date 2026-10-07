@@ -83,7 +83,9 @@ needs the cloud tier, say so and stop at the boundary; the owner records G0.
   any of these or absent from `docs/adr/README.md`.
 - Status is exactly `Proposed`, `Accepted`, `Superseded by ADR-NNNN` or
   `Rejected`. A record is `Accepted` only by the named reviewers at the named
-  gate; do not mark your own draft accepted.
+  gate, or by the owner's explicit acceptance recorded in its "Ratified at"
+  section with the date and what it covers (`docs/adr/README.md`); never mark
+  your own draft accepted.
 - Thresholds go into the ADR before measurement, marked `Proposed` (P-04).
 - Cross-repository references name the repository ("serverless ADR-0012 Pool
   isolation"); the current platform has its own ADR sequence.

@@ -3241,3 +3241,20 @@ loopback stand-in model, and the relay story against every stage it crosses.
 eight `article-readings.*` rows (no other change), and
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
 
+## 2026-10-07 — ADR-0034 accepted by the owner
+
+The owner accepted ADR-0034 (article audio readings) in the session that
+built it. It is the first record in `docs/adr/` with `Status: Accepted`.
+The index's status rule said every record stays `Proposed` until the named
+gate ratifies it, which would have made the acceptance impossible to record
+before G0; the rule now also admits an explicit owner acceptance, provided
+the record's "Ratified at" section says when and what it covers. ADR-0034's
+says: the decisions are accepted; the code stays Proposed under the
+implementation exception; the adapter stays development-only and default-off;
+a production provider stays WP-5.4's at G5; G0 still reviews the record.
+
+This closes the part of N-68 that waited on the owner. The rest of N-68 —
+registering `article.reading.synthesize.v1` in the model task registry with
+its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
+changed: no code, no route, no identifier.
+

@@ -228,10 +228,11 @@ at start. The renderings are kept under `build/localconsole/audio/<tenantId>/`,
 re-hashed on every read; the reader's history lists every reading and who
 decided it.
 
-What this is not: the production model seam. ADR-0034 is Proposed; until the
-owner accepts it, the adapter stays a development-only, default-off harness
-component (AI-05), and the task registry, DLP and budgets a production
-provider needs are WP-5.4's (N-68).
+What this is not: the production model seam. ADR-0034 was accepted by the
+owner on 2026-10-07, which is what lets this model call exist at all; the
+adapter is still a development-only, default-off harness component (AI-05),
+and the task registry, DLP and budgets a production provider needs are
+WP-5.4's (N-68).
 
 ## What runs, and what does not
 

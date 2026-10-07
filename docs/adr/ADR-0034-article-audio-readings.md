@@ -1,6 +1,6 @@
 # ADR-0034: Article audio readings: a Content aggregate behind one speech-synthesis port, with the model's rendering as a proposal a person answers
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-10-07
 
@@ -252,10 +252,16 @@ ADR-0022, ADR-0024, ADR-0026, ADR-0029, ADR-0033.
 
 ### Ratified at
 
-Reviewed with the Content slice; accepted or rejected at G0. The aggregate,
-port, harness adapter and console page are WP-1.6 harness material and G1
-candidate evidence; a production provider is a WP-5.4 decision ratified at
-G5. Nothing here is evidence that any gate passed.
+Accepted by the owner on 2026-10-07, before G0, in the session that built it,
+so that the model integration `AGENTS.md` allows only under an approved ADR
+and product requirement (NEWS-022) has both. The acceptance covers the
+decisions above and nothing beyond them: the code they govern is still
+Proposed under the implementation exception in `docs/gates/G0.md`, the only
+adapter is still development-only and default-off (AI-05, NFR-SEC-015), and
+a production provider is still a WP-5.4 decision ratified at G5. The
+aggregate, port, harness adapter and console page are WP-1.6 harness
+material and G1 candidate evidence; G0 reviews the record with the rest of
+the baseline. Nothing here is evidence that any gate passed.
 
 ## Related backlog items
 
