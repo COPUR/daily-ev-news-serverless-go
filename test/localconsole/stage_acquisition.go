@@ -242,6 +242,7 @@ type policySummaryWire struct {
 	SourceType     string `json:"sourceType"`
 	Enabled        bool   `json:"enabled"`
 	IsSubscription bool   `json:"isSubscription"`
+	Language       string `json:"language"`
 	Version        uint64 `json:"version"`
 }
 
@@ -254,6 +255,7 @@ type definitionWire struct {
 	Method       string `json:"method"`
 	Endpoint     string `json:"endpoint"`
 	SourceType   string `json:"sourceType"`
+	Language     string `json:"language"`
 	Enabled      bool   `json:"enabled"`
 	Version      uint64 `json:"version"`
 }
@@ -283,6 +285,7 @@ type acquisitionRunWire struct {
 	SourcePolicyId string `json:"sourcePolicyId"`
 	State          string `json:"state"`
 	ItemCount      uint32 `json:"itemCount"`
+	Language       string `json:"language"`
 	Version        uint64 `json:"version"`
 	TerminalReason string `json:"terminalReason"`
 }
@@ -638,6 +641,9 @@ func (s *acquireStage) register(w http.ResponseWriter, r *http.Request, c *Conso
 		"sourcePolicyId": values.Get("sourcePolicyId"), "key": values.Get("key"), "method": values.Get("method"),
 		"endpoint": values.Get("endpoint"), "sourceType": values.Get("sourceType"), "compliance": complianceBody(values),
 	}
+	if language := values.Get("language"); language != "" {
+		body["language"] = language
+	}
 	rep := c.call(r, http.MethodPost, sources, body)
 	if !rep.OK() {
 		c.refused(w, r, s, rep, "/acquire")
@@ -928,10 +934,11 @@ const acquireTemplates = `
 <h2>Source policies</h2>
 {{if .Data.Items}}
 <table>
-<tr><th>Policy</th><th>Key</th><th>Method</th><th>Type</th><th>Follows</th><th>Enabled</th><th>Version</th></tr>
+<tr><th>Policy</th><th>Key</th><th>Method</th><th>Type</th><th>Language</th><th>Follows</th><th>Enabled</th><th>Version</th></tr>
 {{range .Data.Items}}<tr>
 <td><a class="id" href="/acquire/{{.SourcePolicyId}}">{{.SourcePolicyId}}</a></td>
 <td>{{.Key}}</td><td class="muted">{{.Method}}</td><td class="muted">{{.SourceType}}</td>
+<td>{{if .Language}}{{.Language}}{{else}}<span class="muted">not declared</span>{{end}}</td>
 <td class="muted">{{if .IsSubscription}}a platform definition{{else}}its own promises{{end}}</td>
 <td><span class="state">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></td><td>{{.Version}}</td>
 </tr>{{end}}
@@ -948,6 +955,8 @@ const acquireTemplates = `
 <label>Method <select name="method">{{range .Data.Methods}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
 <label>Endpoint <span class="muted">(HTTPS, a public host, no credentials in it)</span> <input name="endpoint" placeholder="https://" required></label>
 <label>Source type <select name="sourceType">{{range .Data.SourceTypes}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
+<label>Language <span class="muted">(the language the source publishes in, a BCP 47 tag; Content normalizes only en and tr. A feed entry that names no language of its own is refused when its source declares none)</span>
+<select name="language"><option value="tr">tr</option><option value="en">en</option><option value="">not declared</option></select></label>
 </fieldset>
 <fieldset><legend>The promises this platform makes to it</legend>
 {{template "acquire_compliance" .Data.Compliance}}
@@ -958,9 +967,10 @@ const acquireTemplates = `
 <p class="muted">Sources the platform operates on every tenant's behalf: a licensed feed, a public register, a shared API. A definition is platform-owned and tenant-immutable; subscribing binds this tenant to its current version, and the subscription starts disabled. The endpoint is shown because a subscriber is entitled to know which host it would be reading; the platform's own promises to the source are not shown.</p>
 {{if .Data.Catalogue}}
 <table>
-<tr><th>Key</th><th>Method</th><th>Endpoint</th><th>Type</th><th>Definition</th><th>Version</th><th></th></tr>
+<tr><th>Key</th><th>Method</th><th>Endpoint</th><th>Type</th><th>Language</th><th>Definition</th><th>Version</th><th></th></tr>
 {{range .Data.Catalogue}}<tr>
 <td>{{.Key}}</td><td class="muted">{{.Method}}</td><td><code>{{.Endpoint}}</code></td><td class="muted">{{.SourceType}}</td>
+<td>{{if .Language}}{{.Language}}{{else}}<span class="muted">not declared</span>{{end}}</td>
 <td><span class="state">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></td><td>{{.Version}}</td>
 <td><form class="inline" method="post" action="/acquire/subscribe"><input type="hidden" name="definitionId" value="{{.DefinitionId}}"><button>Subscribe</button></form></td>
 </tr>{{end}}
@@ -989,9 +999,10 @@ const acquireTemplates = `
 <div class="harness-only">This is <code>GET /v1/platform/sources</code>, the <code>platform.sources.list</code> operation of FN-API-12A <code>platform-source-api</code>: the platform reference plane of DIA-041, a separate deployable and role that reads the platform reference table (DATA-13) and cannot reach a tenant table. No operator can reach it on the platform: the console builds a system context in process for the scheduler so the family can be read at all. <code>platform.sources.change</code> has no use case yet; the definitions below were filed by the composition root from the enablement record.</div>
 {{if .Data.Items}}
 <table>
-<tr><th>Definition</th><th>Key</th><th>Method</th><th>Endpoint</th><th>Type</th><th>Enabled</th><th>Version</th></tr>
+<tr><th>Definition</th><th>Key</th><th>Method</th><th>Endpoint</th><th>Type</th><th>Language</th><th>Enabled</th><th>Version</th></tr>
 {{range .Data.Items}}<tr>
 <td class="id">{{.DefinitionId}}</td><td>{{.Key}}</td><td class="muted">{{.Method}}</td><td><code>{{.Endpoint}}</code></td><td class="muted">{{.SourceType}}</td>
+<td>{{if .Language}}{{.Language}}{{else}}<span class="muted">not declared</span>{{end}}</td>
 <td><span class="state">{{if .Enabled}}enabled{{else}}disabled{{end}}</span></td><td>{{.Version}}</td>
 </tr>{{end}}
 </table>
@@ -1053,7 +1064,7 @@ const acquireTemplates = `
 <h1>Acquisition run <span class="state">harness only</span></h1>
 <p class="muted">No BOM row serves these routes: in the target FN-WRK-03 starts, feeds and ends a run as a system principal, and the operator-facing fetch is <code>sources.probe</code>, which persists nothing. This page shows what the routes last answered; a run cannot be read back, so a stale page learns it moved only from the next refusal.</p>
 {{if .Data.Found}}{{$r := .Data.Run}}
-<p><span class="id">{{$r.RunId}}</span> · <span class="state">{{$r.State}}</span> · items {{$r.ItemCount}} · version {{$r.Version}}{{if $r.TerminalReason}} · <span class="muted">reason: {{$r.TerminalReason}}</span>{{end}}</p>
+<p><span class="id">{{$r.RunId}}</span> · <span class="state">{{$r.State}}</span> · items {{$r.ItemCount}}{{if $r.Language}} · language {{$r.Language}}{{end}} · version {{$r.Version}}{{if $r.TerminalReason}} · <span class="muted">reason: {{$r.TerminalReason}}</span>{{end}}</p>
 {{with .Data.Policy}}<p class="muted">Under policy <a class="id" href="/acquire/{{.SourcePolicyId}}">{{.SourcePolicyId}}</a> ({{.Key}}, <span class="state">{{if .Enabled}}enabled{{else}}disabled{{end}}</span> now; the run keeps the batch limit and policy version fixed when it was accepted).</p>{{end}}
 {{with .Data.Notice}}<div class="ok">{{.}}</div>{{end}}
 

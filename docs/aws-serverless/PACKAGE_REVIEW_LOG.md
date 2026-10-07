@@ -3258,3 +3258,48 @@ registering `article.reading.synthesize.v1` in the model task registry with
 its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
+
+## 2026-10-07 — Feed entries reach Content (ADR-0035)
+
+The owner asked for the known gap recorded in the entry above to be closed.
+Items the feed connector collected were refused at Content because they were
+the raw inner XML of an RSS item or Atom entry, not the `{headline, body,
+locale}` document the normalizer read, so they stayed pending on the relay.
+
+**Where the translation lives.** In Content's raw item adapter, after the hash
+check (`internal/content/adapters/inbound/feedentry.go`). The connector still
+stores exactly the bytes it read, so the receipt hash stays evidence of what
+the source served (ADR-0026 decision 4, NEWS-005). The reader is
+`encoding/xml` in non-strict mode with HTML entities and no auto-close: auto-
+closing made `<link>` void and refused every real RSS item, which the first
+pipeline test caught. Markup is reduced to text; `script`, `style`, frames and
+embedded documents are dropped with their content; `<` opens a tag only before
+a letter, `/`, `!` or `?`, so prose such as `5 < 6` survives.
+
+**Where the language comes from.** A source policy or platform definition may
+declare a BCP 47 language; a subscription inherits the definition's; a run
+snapshots it; EVT-ACQ-001 carries it as an additive, omitted-when-empty
+`locale`, so the contract stays `v1`. Content takes the item's own language
+first (`xml:lang`, `dc:language`, the JSON `locale`), then the source's, and
+otherwise refuses. There is no default: one deployment serves tenants that
+collect in different languages, and a default would mislabel one of them.
+
+This is one change across two contexts' authority, which `AGENTS.md` asks a
+pull request not to be. It is split into one commit per context (Acquisition
+and the contract; Content and the pipeline test; the console and documents)
+so each owner reviews only their own, and ADR-0035 is Proposed for both owners
+at G0.
+
+### Verification performed
+
+`TestTenantIsolationTheDeclaredLanguageTravelsFromRegistrationToTheFact`
+(Tenant A declares `TR-tr`, stored `tr-TR`; Tenant B declares nothing and its
+fact carries nothing). `test/pipeline/feed_test.go` reads a served TLS feed
+through the real connector and turns two Turkish RSS items into drafts with
+recorded origins; Tenant B's Atom entry normalizes in its own `xml:lang` and
+is invisible to Tenant A; a source with no language is refused for both
+entries. The console's register form, inventory and catalogue carry the
+language, with a Tenant B negative. `FuzzTranslateFeedEntry` ran about
+405,000 inputs without a failure; it is not added to the `make verify` fuzz
+list in this change. `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
