@@ -38,6 +38,7 @@ const (
 	CodeDuplicateItem      Code = "acquisition_duplicate_item"
 	CodeInvalidReceipt     Code = "acquisition_invalid_receipt"
 	CodeInvalidReason      Code = "acquisition_invalid_reason"
+	CodeInvalidLanguage    Code = "acquisition_invalid_language"
 )
 
 // Error is a typed refusal. The detail explains the rule, never the input.
@@ -82,4 +83,5 @@ var (
 	ErrDuplicateItem      = &Error{Code: CodeDuplicateItem}
 	ErrInvalidReceipt     = &Error{Code: CodeInvalidReceipt}
 	ErrInvalidReason      = &Error{Code: CodeInvalidReason}
+	ErrInvalidLanguage    = &Error{Code: CodeInvalidLanguage}
 )
