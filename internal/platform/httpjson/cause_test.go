@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -44,6 +45,10 @@ func (e *coded) CauseCode() string   { return e.code }
 func (e *coded) CauseDetail() string { return e.detail }
 
 var _ Coded = (*coded)(nil)
+
+// A key builder's refusal crosses a context's package boundary as
+// keygrammar's own type, which no hook can name.
+var _ Coded = (*keygrammar.Error)(nil)
 
 // selfish is an error whose Unwrap answers itself.
 type selfish struct{}
@@ -118,6 +123,12 @@ func TestCauseCarriesCodesNotCallerText(t *testing.T) {
 				return "", "", false
 			},
 			exactly: ptr("hook_code: hook detail"),
+		},
+		{
+			name:   "a key grammar refusal by its code and detail, and the kernel cause it wraps",
+			err:    fmt.Errorf("building a key: %w", keygrammar.ErrScopeMissing),
+			want:   []string{"*fmt.wrapError <- key_scope_missing"},
+			forbid: []string{"*keygrammar.Error"},
 		},
 		{
 			name:    "hash error quoting the value",
