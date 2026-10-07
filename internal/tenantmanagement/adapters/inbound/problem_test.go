@@ -14,6 +14,7 @@ import (
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
 )
@@ -255,6 +256,20 @@ func TestEveryDomainRefusalIsRenderedByName(t *testing.T) {
 		if got, want := causeFor(sentinel), "tenantmanagement_domain: "+sentinel.Error(); got != want {
 			t.Errorf("causeFor = %q, want %q", got, want)
 		}
+	}
+}
+
+// A store's refusal reaches the log by its reason and fixed detail, under
+// the transport's own code, and is still an internal error to the caller.
+func TestAStoreRefusalIsLoggedByReason(t *testing.T) {
+	err := fmt.Errorf("admitting: %w", application.NewStoreError(application.StorePlatformScope, errors.New("TENANT#"+tenanttest.TenantARaw)))
+	got := causeFor(err)
+	want := "*fmt.wrapError <- " + string(application.StorePlatformScope) + ": the platform scope has no tenant partition <- *errors.errorString"
+	if got != want {
+		t.Errorf("causeFor = %q, want %q", got, want)
+	}
+	if status, p := statusFor(err); status != http.StatusInternalServerError || p.Code != "internal_error" {
+		t.Errorf("statusFor = %d %q, want 500 internal_error", status, p.Code)
 	}
 }
 

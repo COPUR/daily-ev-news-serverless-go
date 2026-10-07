@@ -193,6 +193,9 @@ func typedCause(err error) (string, string, bool) {
 	if typed, ok := err.(*application.Error); ok {
 		return string(typed.Code), typed.Detail, true
 	}
+	if typed, ok := err.(*application.StoreError); ok {
+		return string(typed.Reason), typed.Detail(), true
+	}
 	for _, sentinel := range domainRefusals {
 		if err == sentinel {
 			return "tenantmanagement_domain", sentinel.Error(), true

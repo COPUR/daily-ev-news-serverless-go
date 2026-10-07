@@ -57,7 +57,7 @@ const (
 // errNoReservation refuses a terminal transaction for an identifier that
 // holds no reservation. Every tenant's reservation is created with its
 // account, so this is a storage defect, never a caller's mistake.
-var errNoReservation = errors.New("tenantmanagement/outbound: the tenant id holds no never-reuse reservation")
+var errNoReservation = application.NewStoreError(application.StoreNoReservation, nil)
 
 // spaceErasure names the ledger namespace in the access log.
 const spaceErasure keySpace = "erasure"
