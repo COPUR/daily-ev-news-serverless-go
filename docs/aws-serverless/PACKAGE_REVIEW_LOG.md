@@ -3258,3 +3258,40 @@ registering `article.reading.synthesize.v1` in the model task registry with
 its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
+
+## 2026-10-07 — N-67, step 1: Content's admission client fails in a typed vocabulary
+
+N-67 named Content's admission client as the outbound failure an operator is
+likeliest to meet. Every failure it returned was untyped, so a refused request
+logged `not_admitted <- *fmt.wrapError <- *url.Error <- …`. That line could not
+tell a down admission service from a slow one, a redirect, a 503 or an answer
+off the v1 contract.
+
+| # | Action | Result |
+| --- | --- | --- |
+| TE-1 | **Where the type lives: beside the port, in `internal/platform/httpauth`** | N-67 left the shape to its first pull request. The admission port is `httpauth.AdmissionSource`, not one of Content's application ports, and an inbound adapter may not import an outbound one, so a type declared in Content's adapter could never be named by Content's `typedCause`. `sharedkernel.Error` was not used: N-67 records why a shared-kernel change is not the default. `httpauth.AdmissionFailure` carries a `Reason` from a closed set of eight, a `Status` for a non-200 answer and a `Field` for an off-contract one. `httpjson.Cause` renders it as `reason: fixed detail`, so every context that logs through `causeFor` gets it with no hook |
+| TE-2 | **Every failure path of `HTTPAdmission.Admit` returns one** | An unverified principal, an unbuildable request, a transport failure, a non-200 answer, and an answer off contract at the body, `tenantId`, `decidedAt` or `grants`. A transport failure is told apart as a refused redirect, a timeout, a cancelled caller or unreachable, because each calls for a different fix. The transport's error stays the cause for `errors.Is` and `errors.As` and is rendered by type only: its text carries the request URL, and with it the subject and the requested tenant |
+| TE-3 | What the log line now says | `not_admitted <- admission_answered_non_ok: the admission service answered a status other than 200: 503`, and `admission_off_contract: the answer is not a tenant-admission v1 decision: tenantId <- tenant_id_invalid: …` for a bad tenant id. Response bodies and statuses are unchanged: the refusal is still one `not_admitted`, so a caller learns nothing new (P-07) |
+| TE-4 | Fixtures | `TestTenantIsolationAdmissionFailuresNameNoTenant`: Tenant A and Tenant B are each admitted to their own tenant, and each one's failure renders a cause carrying neither tenant id nor either subject. An answer naming the platform scope is off contract at `tenantId`. `TestHTTPAdmissionDeniesOnAnythingUnexpected` and `TestHTTPAdmissionNamesATransportFailure` assert the reason, field and status of every path and that the rendered cause carries no subject, tenant, address or far-side text. `httpjson` gains three rendering cases, `httpauth` the detail table |
+
+### What this does not change
+
+`NewHTTPAdmission`'s configuration errors stay untyped. They are returned once
+at start-up to `cmd/content-editorial-api`, which is outside the `loggedCauses`
+layers, and carry configuration rather than request text. Tenant Management's
+`InProcessAdmission` already returns its context's typed errors and is not
+touched. A grant name is malformed to the shared kernel only when it is empty.
+That is the kernel's grammar, and this change does not widen or narrow it.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open; step 1 of the scope done.** Remaining: Acquisition's raw item store, Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision. Each is its own pull request under its context |
+
+### Verification performed
+
+`go test -race` on `internal/platform/httpauth`, `internal/platform/httpjson`
+and `internal/content/adapters/outbound`, the admission tests five times over;
+`make verify-fast`; `make verify`; then `python3 scripts/verify_artifacts.py
+--write-manifest` **last**.

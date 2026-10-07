@@ -36,7 +36,8 @@ const maxChain = 32
 //
 // The walk follows errors.Unwrap, and a multi-error's branches. Each link is,
 // in order: what typed recognises; a shared-kernel Error or a DecodeError as
-// its code and detail; an httpauth Refusal as its code alone; the decoder's
+// its code and detail; an httpauth Refusal as its code alone; an httpauth
+// AdmissionFailure as its reason and fixed detail; the decoder's
 // unknown-field refusal as its fixed prefix, without the field; and anything
 // else as its Go type. Links are joined outermost first with " <- ". A nil
 // error renders as the empty string.
@@ -81,6 +82,10 @@ func link(e error, typed Typed) string {
 		// The refusal's Error() appends its cause's text; the cause is the
 		// next link and is rendered by these same rules.
 		return t.Code
+	case *httpauth.AdmissionFailure:
+		// Detail is built from constants and a bounded status; Error() would
+		// append the transport's text, which can carry the request's URL.
+		return codeAndDetail(string(t.Reason), t.Detail())
 	}
 	if strings.HasPrefix(e.Error(), unknownFieldPrefix) {
 		return unknownFieldPrefix

@@ -1,6 +1,7 @@
 package outbound
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -44,11 +46,15 @@ func NewHTTPAdmission(endpoint string, timeout time.Duration) (*HTTPAdmission, e
 		client: &http.Client{
 			Timeout: timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("admission client does not follow redirects")
+				return errRedirectRefused
 			},
 		},
 	}, nil
 }
+
+// errRedirectRefused is what CheckRedirect answers, so that Admit can tell a
+// refused redirect from a transport that did not answer.
+var errRedirectRefused = errors.New("admission client does not follow redirects")
 
 // admissionBody is the wire shape. It is a separate type from
 // sk.AdmissionDecision, and unknown fields are an error: the contract is closed,
@@ -74,9 +80,14 @@ type admissionBody struct {
 // Admit asks Tenant Management. requestedTenant says which question to ask; the
 // decision is the answer, and the caller still re-asserts the requested value
 // against the context it builds.
+//
+// Every failure is an httpauth.AdmissionFailure, so the log line names which
+// one it was by a fixed reason. The transport's own error is kept as the cause
+// and never rendered: its text carries the request URL, and with it the
+// subject and the requested tenant.
 func (a *HTTPAdmission) Admit(r *http.Request, principal sk.Principal, requestedTenant string) (sk.AdmissionDecision, error) {
 	if !principal.Verified || principal.Subject == "" {
-		return sk.AdmissionDecision{}, errors.New("admission needs a verified principal")
+		return sk.AdmissionDecision{}, httpauth.NewAdmissionFailure(httpauth.AdmissionPrincipalUnverified, nil)
 	}
 
 	target := *a.endpoint
@@ -87,37 +98,64 @@ func (a *HTTPAdmission) Admit(r *http.Request, principal sk.Principal, requested
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
 	if err != nil {
-		return sk.AdmissionDecision{}, err
+		return sk.AdmissionDecision{}, httpauth.NewAdmissionFailure(httpauth.AdmissionRequestInvalid, err)
 	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return sk.AdmissionDecision{}, fmt.Errorf("admission request failed: %w", err)
+		return sk.AdmissionDecision{}, httpauth.NewAdmissionFailure(transportReason(err), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Deny by default: anything but a clear yes is a no.
-		return sk.AdmissionDecision{}, fmt.Errorf("admission answered %d", resp.StatusCode)
+		failure := httpauth.NewAdmissionFailure(httpauth.AdmissionAnsweredNonOK, nil)
+		failure.Status = resp.StatusCode
+		return sk.AdmissionDecision{}, failure
 	}
 
 	dec := json.NewDecoder(io.LimitReader(resp.Body, a.maxBytes))
 	dec.DisallowUnknownFields()
 	var body admissionBody
 	if err := dec.Decode(&body); err != nil {
-		return sk.AdmissionDecision{}, fmt.Errorf("admission response did not match the v1 contract: %w", err)
+		return sk.AdmissionDecision{}, offContract(httpauth.AdmissionFieldBody, err)
 	}
 	return toAdmissionDecision(body)
+}
+
+// transportReason names why a request got no answer. A refused redirect and
+// a deadline are told apart from every other transport failure because they
+// call for different fixes: the first is the far side's configuration, the
+// second its latency, and the rest its availability.
+func transportReason(err error) httpauth.AdmissionFailureReason {
+	var urlErr *url.Error
+	switch {
+	case errors.Is(err, errRedirectRefused):
+		return httpauth.AdmissionRedirectRefused
+	case errors.Is(err, context.Canceled):
+		return httpauth.AdmissionCanceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &urlErr) && urlErr.Timeout():
+		return httpauth.AdmissionTimedOut
+	}
+	return httpauth.AdmissionUnreachable
+}
+
+func offContract(field httpauth.AdmissionField, cause error) error {
+	failure := httpauth.NewAdmissionFailure(httpauth.AdmissionOffContract, cause)
+	failure.Field = field
+	return failure
 }
 
 func toAdmissionDecision(body admissionBody) (sk.AdmissionDecision, error) {
 	tenant, err := sk.ParseTenantId(body.TenantId)
 	if err != nil {
-		return sk.AdmissionDecision{}, err
+		return sk.AdmissionDecision{}, offContract(httpauth.AdmissionFieldTenantId, err)
 	}
 	decidedAt, err := time.Parse(time.RFC3339Nano, body.DecidedAt)
 	if err != nil {
-		return sk.AdmissionDecision{}, errors.New("admission decidedAt is not RFC 3339")
+		// time.ParseError quotes the value it refused; the cause keeps it for
+		// errors.As and the renderer logs only its type.
+		return sk.AdmissionDecision{}, offContract(httpauth.AdmissionFieldDecidedAt, err)
 	}
 	grantNames := make([]sk.Grant, 0, len(body.Grants))
 	for _, name := range body.Grants {
@@ -127,7 +165,7 @@ func toAdmissionDecision(body admissionBody) (sk.AdmissionDecision, error) {
 	if err != nil {
 		// A malformed grant name is a malformed decision. Dropping it would
 		// silently widen or narrow authority depending on which name it was.
-		return sk.AdmissionDecision{}, errors.New("admission carries a malformed grant name")
+		return sk.AdmissionDecision{}, offContract(httpauth.AdmissionFieldGrants, err)
 	}
 
 	return sk.AdmissionDecision{
