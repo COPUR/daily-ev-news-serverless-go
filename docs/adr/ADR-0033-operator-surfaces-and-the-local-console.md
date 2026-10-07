@@ -177,7 +177,9 @@ P-07, P-11, P-12, P-13, P-32. ADR-0022 (route shape, port to Media), ADR-0029
   use case and seeded store, and one proves that a tenant the store never
   seeded, and a context the tenant holds no authority binding for, are
   refused through the page; `make build-arm64` iterates `cmd/*` only, and
-  `make run-console` is the one way the console is started.
+  `make run-console` and `make run-local` (the same console with two tenants,
+  a cover asset and a data directory under `build/`) are the ways the console
+  is started.
 - Each `docs/aws-serverless/operator-surfaces/<context>.md` cites the domain
   file whose transition table it reproduces.
 

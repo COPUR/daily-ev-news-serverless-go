@@ -34,6 +34,12 @@ type config struct {
 	// cursorKeys sign the page cursors every mounted route hands out
 	// (NFR-CAP-009, DKP-17).
 	cursorKeys *cursor.StaticKeyRing
+	// The speech synthesizer for article readings (ADR-0034): a loopback URL
+	// the developer's local wrapper listens on, the voices it answers for and
+	// the model name it reports. Unset, no model is called.
+	ttsEndpoint string
+	ttsVoices   string
+	ttsModel    string
 }
 
 // The console's page-cursor key variables, in the development key source's
@@ -63,6 +69,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		// Cover assets the development Media gateway validates. Without any,
 		// approval is unreachable, exactly as in cmd/content-editorial-api.
 		coverAssets: getenv("CONSOLE_COVER_ASSETS"),
+		ttsEndpoint: getenv("CONSOLE_TTS_ENDPOINT"),
+		ttsVoices:   getenv("CONSOLE_TTS_VOICES"),
+		ttsModel:    getenv("CONSOLE_TTS_MODEL"),
 	}
 	if cfg.addr == "" {
 		cfg.addr = "127.0.0.1:8090"

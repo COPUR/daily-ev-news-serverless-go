@@ -31,19 +31,45 @@ type reviewStage struct {
 	// a page acts only through the routes.
 	articles *outbound.MemoryArticleRepository
 	svc      *application.Service
+	// voices is the synthesizer's closed voice list for the reader's forms,
+	// and speechReady says whether a synthesizer is connected at all.
+	voices      []string
+	speechReady bool
 }
 
-func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*reviewStage, error) {
-	handler, svc, articles, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors)
+// reviewOption configures the Review stage beyond its required wiring.
+type reviewOption func(*reviewConfig)
+
+type reviewConfig struct {
+	speech application.SpeechSynthesizer
+	voices []string
+}
+
+// withSpeech connects a speech synthesizer to the article readings (ADR-0034)
+// and names the voices it answers for.
+func withSpeech(speech application.SpeechSynthesizer, voices []string) reviewOption {
+	return func(c *reviewConfig) { c.speech, c.voices = speech, voices }
+}
+
+func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing, opts ...reviewOption) (*reviewStage, error) {
+	var cfg reviewConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	handler, svc, articles, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors, cfg.speech)
 	if err != nil {
 		return nil, err
 	}
-	return &reviewStage{handler: handler, log: log, articles: articles, svc: svc}, nil
+	voices := cfg.voices
+	if len(voices) == 0 {
+		voices = []string{application.DefaultVoice}
+	}
+	return &reviewStage{handler: handler, log: log, articles: articles, svc: svc, voices: voices, speechReady: cfg.speech != nil}, nil
 }
 
 func (s *reviewStage) Slug() string      { return "review" }
 func (s *reviewStage) Name() string      { return "Review" }
-func (s *reviewStage) Templates() string { return "" }
+func (s *reviewStage) Templates() string { return readerTemplates }
 func (s *reviewStage) Summary() string {
 	return "Content and editorial: a draft is reviewed, approved, published and archived by a person. DRAFT → UNDER_REVIEW → APPROVED → PUBLISHED → ARCHIVED, with rejection and withdrawal returning to DRAFT."
 }
@@ -61,6 +87,7 @@ func (s *reviewStage) Pages(mux *http.ServeMux, c *Console) {
 	mux.HandleFunc("POST /review/draft", func(w http.ResponseWriter, r *http.Request) { s.draft(w, r, c) })
 	mux.HandleFunc("GET /review/{articleId}", func(w http.ResponseWriter, r *http.Request) { s.detail(w, r, c) })
 	mux.HandleFunc("POST /review/{articleId}/{action}", func(w http.ResponseWriter, r *http.Request) { s.act(w, r, c) })
+	s.readerPages(mux, c)
 }
 
 // --- the wire contract, as this client reads it -------------------------------

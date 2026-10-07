@@ -56,7 +56,24 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 	if err != nil {
 		return nil, err
 	}
-	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets), cfg.placement, cfg.cursorKeys)
+	var reviewOptions []reviewOption
+	if cfg.ttsEndpoint != "" {
+		// The one model this harness calls (ADR-0034): a loopback endpoint the
+		// developer runs, named exactly or not at all. Not reachable from any
+		// deployable, whose configuration has no such variable.
+		synthesizer, err := outbound.NewLocalSpeechSynthesizer(cfg.ttsEndpoint, outbound.LocalSpeechOptions{
+			Voices: splitList(cfg.ttsVoices), Model: cfg.ttsModel,
+		})
+		if err != nil {
+			return nil, err
+		}
+		log.Info("localconsole: speech synthesizer connected (development only, loopback)",
+			slog.String("endpoint", cfg.ttsEndpoint), slog.Any("voices", synthesizer.Voices()), slog.String("model", synthesizer.Model()))
+		reviewOptions = append(reviewOptions, withSpeech(synthesizer, synthesizer.Voices()))
+	} else {
+		log.Info("localconsole: no speech synthesizer connected; set CONSOLE_TTS_ENDPOINT to a loopback URL to read articles aloud")
+	}
+	review, err := newReviewStage(contentAdmission, clock, log, splitList(cfg.coverAssets), cfg.placement, cfg.cursorKeys, reviewOptions...)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +145,13 @@ func wireStages(cfg config, clock sk.Clock, log *slog.Logger) ([]Stage, error) {
 //
 // The repository is returned beside the handler and the use case because the
 // relay stage reads the outbox the commits here wrote; no page touches it.
-func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing) (*inbound.Handler, *application.Service, *outbound.MemoryArticleRepository, error) {
+//
+// Readings (ADR-0034) are always wired: an in-memory reading repository and a
+// file-backed audio store under the console's data directory. speech is the
+// synthesizer, or nil when no speech model is connected, in which case a
+// synthesis request is refused with speech_unavailable and everything else
+// about readings still works.
+func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing, speech application.SpeechSynthesizer) (*inbound.Handler, *application.Service, *outbound.MemoryArticleRepository, error) {
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, nil, nil, err
@@ -145,7 +168,12 @@ func newContentHandler(admission httpauth.AdmissionSource, clock sk.Clock, log *
 		}
 		media = development
 	}
-	svc, err := application.NewService(articles, media, clock, sk.RandomIdGenerator{})
+	audio, err := outbound.NewFileAudioObjectStore(consoleAudioRoot())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	svc, err := application.NewService(articles, media, clock, sk.RandomIdGenerator{},
+		application.WithReadings(outbound.NewMemoryReadingRepository(), audio, speech))
 	if err != nil {
 		return nil, nil, nil, err
 	}

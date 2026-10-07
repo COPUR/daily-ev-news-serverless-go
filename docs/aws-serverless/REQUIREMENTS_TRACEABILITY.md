@@ -2,7 +2,7 @@
 
 Status: Architecture/package traceability; implementation evidence is pending
 
-Last reviewed: 2026-09-02
+Last reviewed: 2026-10-07
 
 This register prevents an attractive diagram from being mistaken for a complete
 solution. `Designed` means the requirement has an architecture, BOM, work
@@ -102,6 +102,7 @@ WP-0.3 deliverable, not evidence that G0 has passed.
 | AI-004 | Input isolation, DLP, prompt-attack checks, schema/domain validation and provenance protect model paths | Security AI section | AI BOM, WP-5.5 | hostile corpus and data-leak tests G5 | Designed |
 | AI-005 | Models have no approval, publishing, secret, AWS, shell, browser, migration, or deployment authority | Domain/security principles | AI/SEC BOM | IAM/tool/mutation negative tests G2/G5 | Designed |
 | AI-006 | Maximum calls/tokens/time/spend and one bounded fallback prevent amplification | Security AI map | AI/OBS/cost BOM | fault/load/budget circuit tests G5/G9 | Designed |
+| AI-007 | A model-rendered article reading is a proposal bound to the exact revision, script hash and settings hash; only a named person accepts or rejects it, a service principal is refused, the bytes are inert and tenant-confidential, and script text and audio never enter logs | [ADR-0034](../adr/ADR-0034-article-audio-readings.md); Content domain | AI-01, AI-05, AI-07; WP-5.1, WP-5.4 | Use-case refusal tests, `TestTenantIsolation*` on readings and audio, adapter bound tests G1; provider tests G5 | Implemented in the harness (Proposed) |
 
 ## 6. User experience, operations, delivery, and migration requirements
 
@@ -109,6 +110,7 @@ WP-0.3 deliverable, not evidence that G0 has passed.
 | --- | --- | --- | --- | --- | --- |
 | UX-001 | Long work returns accepted/status and provides recoverable progress | Solution pipeline/progress flow | EDGE/FN/EVT/DATA BOM, WP-2.4 | disconnect/reconnect/poll/failure tests G2 | Designed |
 | UX-002 | Logs/progress never expose raw content, prompts, secrets, tokens, or stack payloads | Security logging policy | OBS BOM, WP-2.6 | privacy/redaction fixtures G2 | Designed |
+| UX-003 | A reader page says a rendering is model-generated and unreviewed until a named person accepts it, shows the revision it was made from and marks it stale when the article moves, offers only the verbs the reading's state allows, and never attaches a reading on publication | [ADR-0034](../adr/ADR-0034-article-audio-readings.md); operator surface for Content; `test/localconsole` | WP-1.6 | Console page tests against the reading's transition table G1 | Implemented in the harness (Proposed) |
 | OPS-001 | Every SLO/alarm, including safety/command/fact recovery, has owner/policy/runbook | Security SLO | DATA-21/22/23, FN-WRK-30, FN-EVT-10/11/13..16, RB-21/22 | Age/iterator/coverage/DLQ/lost-wake and safety/identity game day G2/G9 | Designed |
 | OPS-002 | Backup/restore/replay and safety/security/command/fact/effect/identity reconciliation are tested | Security DR | DATA-04/11/16/18..23, BAK-04/05/07, FN-EVT-10/11/13..16, FN-WRK-30, FN-OPS-03A/B | Each DATA-21/22/23 origin/skew, copy/restore, fan-out/fact dispatch crash, broker/identity gates G2/G9 | Designed |
 | CICD-001 | Exact release SHA reruns/verifies all gates and produces immutable signed bundle | CI/CD PR/release design | TOOL/ART BOM, WP-2.8 | manifest/signature/exact-SHA evidence G2 | Designed |
@@ -167,6 +169,7 @@ which stays authoritative until a signed cutover (P-02).
 | NEWS-019 | A stored credential is never returned by the surface that stored it | P0 | Functional requirements 3.5 | — | — | Not built — blocked, functional requirements 5 |
 | NEWS-020 | The key protecting stored credentials comes from the process environment only | P0 | Functional requirements 3.5 | — | — | Not built — blocked, functional requirements 5 |
 | NEWS-021 | An optional model harness is default-off, tool-less, redacted and self-pausing | P1 | Functional requirements 3.5 | AI BOM | — | Not built — blocked, functional requirements 6 |
+| NEWS-022 | An approved article can be read aloud by a local speech model; the reading is a separate Content aggregate bound to the exact revision, its script is a person's editable text, and only a named person accepts the rendering | P2 | Functional requirements 3.2; [ADR-0034](../adr/ADR-0034-article-audio-readings.md); `internal/content/domain/reading.go` | AI-01, AI-05, AI-07; WP-1.6, WP-5.1 | Domain, use-case and route tests including `TestTenantIsolation*`; console page tests | Implemented in the harness (Proposed); provider development-only |
 
 ## 8. Implementation trace automation
 

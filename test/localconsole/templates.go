@@ -139,6 +139,8 @@ textarea { min-height: 120px; }
 {{end}}
 </div>
 
+<p><a href="/review/{{$a.ArticleId}}/reader">Audio reader (sesli okuma)</a> <span class="muted">— spoken renderings of an approved revision, made by a local speech model; a person listens and accepts or rejects each one.</span></p>
+
 <h2>What can happen next</h2>
 {{if .Data.Verbs}}
 <p class="muted">These are the transitions the table allows from <span class="state">{{$a.State}}</span>. An action the route would refuse is not offered.</p>

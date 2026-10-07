@@ -2,7 +2,7 @@
 
 Status: Proposed procurement and provisioning baseline
 
-Last reviewed: 2026-09-02
+Last reviewed: 2026-10-07
 
 This document is the consolidated BOM for the proposed Go serverless repository.
 It covers cloud resources, functions, data, eventing, identities, software,
@@ -399,7 +399,7 @@ replay and deletion work are split when starvation objectives differ.
 | AI-02 | Amazon Bedrock Runtime adapter | Preferred AWS production adapter | Exact allowed model/inference profile and Region |
 | AI-03 | Bedrock Guardrail | Required when Bedrock handles untrusted text | Prompt attack, content, sensitive information; version pinned |
 | AI-04 | External hosted-model adapter | Conditional | Dedicated secret, egress allowlist, DPA/data classification approval |
-| AI-05 | LM Studio/OpenAI-compatible local adapter | Development only | Loopback/LAN only; absent from deployed configuration |
+| AI-05 | Local model adapters: LM Studio/OpenAI-compatible text adapter; the loopback speech-synthesis adapter of ADR-0034 | Development only | Loopback/LAN only; absent from deployed configuration |
 | AI-06 | Exact-hash result cache items | Conditional by task | DynamoDB TTL; key includes tenant/platform scope, tenant epoch, source revision, policy, glossary, provider/model |
 | AI-07 | Model run evidence | Required | Hashes, policy decision, tokens/cost, latency, model/version; no secrets/raw sensitive prompts in logs |
 | AI-08 | Deterministic DLP/schema/domain validators | Required | Run before and after model; hard-stop authority |

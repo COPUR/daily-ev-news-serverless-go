@@ -42,6 +42,8 @@ Everything is configuration, read once at start:
 | `CONSOLE_COVER_ASSETS` | one `mca_` id | The cover assets the development Media gateway validates. Without one, approval is unreachable, exactly as in `cmd/content-editorial-api`. |
 | `CONSOLE_DATA_DIR` | `build/localconsole` | Where collected bodies are kept (`<dir>/raw-items/<tenantId>/<rawItemId>.json`). Unset, a temporary directory. |
 | `CONSOLE_LOCAL_KEY`, `CONSOLE_CURSOR_KEY`, `CONSOLE_CURSOR_PREVIOUS_KEYS` | generated per process | The credential signing key and the page-cursor key ring (DKP-17). A key that is never written down cannot be committed. |
+| `CONSOLE_TTS_ENDPOINT` | `LOCAL_TTS_ENDPOINT`, empty by default | The loopback URL of the speech model the audio reader calls (ADR-0034), for example `http://127.0.0.1:8765/tts`. A host that is not loopback is a startup failure. Unset, no model is called. |
+| `CONSOLE_TTS_VOICES`, `CONSOLE_TTS_MODEL` | `default`, `ema-lightning` | The voices the model answers for and the model name recorded when the wrapper names none. |
 
 Open `http://127.0.0.1:8090/`, pick an operator and a tenant on
 `/console/operator`, and the stage tabs are the pipeline in order: Session,
@@ -98,6 +100,15 @@ This is the walk the console's own test
    issue is `APPROVED`; marking it sent records that it went to readers and
    performs nothing.
 
+6. **Listen.** On the published article's page, follow *Audio reader
+   (sesli okuma)*. Start a reading: its script is the headline and the body,
+   and you may edit it — the article does not change. *Read aloud* sends the
+   script to the speech model (next section); the answer is a rendering the
+   page labels model-generated and unreviewed, with a player. Listen, then
+   accept it (your name is bound to the exact audio hash you heard) or reject
+   it with a reason. Without a model connected the page says so, and *Read
+   aloud* is refused with `speech_unavailable` while everything else works.
+
 Then pick `op-editor` in Tenant B. The Relay tab counts nothing, Review lists
 nothing, Clusters has no decision: Tenant A's facts were never read under
 Tenant B's context, and the collected bodies on disk sit under Tenant A's
@@ -107,6 +118,120 @@ its receipt (`editorial_not_admitted`), because the relay acts under the
 operator's own admission here, where the target's relay is a system
 principal. The editor's next press delivers what was left — at least once,
 nothing lost, never twice.
+
+## The audio reader (sesli okuma)
+
+A reading is a spoken rendering of one approved revision, made by a speech
+model on your own machine and accepted or rejected by a person
+([ADR-0034](adr/ADR-0034-article-audio-readings.md), NEWS-022). The model
+this is built against is **EMA Lightning** (`canberkkkkkk/ema-lightning` on
+Hugging Face, `pip install ema-lightning`): Turkish only, one voice, 8.6
+million parameters, Apache-2.0 for code and weights, 48 kHz mono output. It
+runs about six times faster than real time on a CPU, and far faster on an
+NVIDIA GPU with `.lightning()`.
+
+**Where the compute comes from.** Neither LM Studio nor ComfyUI can serve this
+model. LM Studio's local API serves text models (GGUF through llama.cpp, MLX)
+and embeddings; it has no speech-output endpoint. No ComfyUI node pack loads
+this architecture. What serves it is the model's own Python package, which
+uses your GPU through PyTorch (CUDA when available, the CPU otherwise). The
+wrapper below puts the one HTTP contract the console speaks in front of it, on
+loopback, on your machine. The console never reaches anything else: the
+adapter refuses a host that is not loopback, and the request carries the
+script, its locale, the voice and the speed — no tenant, no subject, no
+article identifier. A cloud session cannot reach your machine; you run the
+wrapper yourself.
+
+The contract: `POST /tts` with `{"text", "locale", "voice", "speed"}`
+answers `200` with `Content-Type: audio/wav` and the optional headers
+`X-Sample-Rate`, `X-Duration-Ms` and `X-Model`. Anything else — another
+status, another media type, no bytes, more than 96 MiB, a redirect, no answer
+within 180 seconds — is `speech_unavailable`, records nothing, and after three
+in a row the console pauses for thirty seconds before calling again.
+
+A reference wrapper, standard library plus the model's package, saved as
+`ema_lightning_wrapper.py` anywhere outside the repository:
+
+```python
+"""Loopback speech endpoint for the local console's audio reader (ADR-0034)."""
+import io
+import json
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+from ema_lightning import EMA
+
+HOST, PORT, MAX_BODY, MODEL = "127.0.0.1", 8765, 64 * 1024, "ema-lightning"
+tts = EMA()  # downloads the weights on first use; on an NVIDIA GPU: EMA().lightning()
+
+
+def wav_bytes(audio, rate):
+    pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return out.getvalue()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/tts":
+            return self.send_error(404)
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= MAX_BODY:
+            return self.send_error(413)
+        try:
+            body = json.loads(self.rfile.read(length))
+            text, speed = str(body["text"]), float(body["speed"])
+            if body["locale"] != "tr" or body["voice"] != "default":
+                return self.send_error(422)  # Turkish, one voice: all this model has
+            speech = tts.say(text, speed=speed, sample_rate=48000)
+        except (ValueError, KeyError, TypeError):
+            return self.send_error(400)
+        if speech.audio.size == 0:
+            return self.send_error(422)
+        data = wav_bytes(speech.audio, speech.sample_rate)
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Sample-Rate", str(speech.sample_rate))
+        self.send_header("X-Duration-Ms", str(round(speech.duration * 1000)))
+        self.send_header("X-Model", MODEL)
+        self.end_headers()
+        self.wfile.write(data)
+
+
+ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+```
+
+It logs the request line and status only, never the text. Run it, check it,
+and start the console against it:
+
+```sh
+python3 -m venv ~/.venvs/ema && . ~/.venvs/ema/bin/activate   # Python 3.11–3.13
+python -m pip install ema-lightning                            # pulls PyTorch
+python ema_lightning_wrapper.py                                # first run downloads ~34 MB of weights
+
+# in another terminal
+curl -s -X POST http://127.0.0.1:8765/tts -H 'Content-Type: application/json' \
+  -d '{"text":"Merhaba, bugün elektrikli araç haberleri var.","locale":"tr","voice":"default","speed":1.0}' \
+  -o merhaba.wav
+make run-local LOCAL_TTS_ENDPOINT=http://127.0.0.1:8765/tts
+```
+
+The console logs `speech synthesizer connected` with the endpoint and voices
+at start. The renderings are kept under `build/localconsole/audio/<tenantId>/`,
+re-hashed on every read; the reader's history lists every reading and who
+decided it.
+
+What this is not: the production model seam. ADR-0034 is Proposed; until the
+owner accepts it, the adapter stays a development-only, default-off harness
+component (AI-05), and the task registry, DLP and budgets a production
+provider needs are WP-5.4's (N-68).
 
 ## What runs, and what does not
 
@@ -118,7 +243,10 @@ Runs, in memory, in one process:
 - Acquisition's real feed connector, reading the public internet or nothing
   (`sources.validate` and *collect* on the Acquire tab);
 - the Relay stage described above, over the stores' pending outbox indexes
-  (DKP-10, DKP-13), with at-least-once delivery and idempotent consumers.
+  (DKP-10, DKP-13), with at-least-once delivery and idempotent consumers;
+- the audio reader, over an in-memory reading repository and a file-backed
+  audio store, calling the speech model only when `CONSOLE_TTS_ENDPOINT`
+  names one on loopback.
 
 Does not run, and cannot before Gate G0:
 

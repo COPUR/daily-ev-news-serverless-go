@@ -25,6 +25,16 @@ const (
 	CodeNotEditable         Code = "editorial_not_editable"
 	CodeVariantRepointed    Code = "editorial_variant_repointed"
 	CodeInvalidProposal     Code = "editorial_invalid_proposal"
+
+	// Article readings (ADR-0034).
+	CodeInvalidReadingId         Code = "editorial_invalid_reading_id"
+	CodeInvalidScript            Code = "editorial_invalid_script"
+	CodeInvalidSynthesisSettings Code = "editorial_invalid_synthesis_settings"
+	CodeInvalidRendering         Code = "editorial_invalid_rendering"
+	CodeInvalidReadingDecision   Code = "editorial_invalid_reading_decision"
+	CodeReadingRequiresApproval  Code = "editorial_reading_requires_approval"
+	CodeRenderingNotCurrent      Code = "editorial_rendering_not_current"
+	CodeReadingIllegalTransition Code = "editorial_reading_illegal_transition"
 )
 
 // Error carries a stable Code and a detail safe to log: never an article body,
@@ -72,4 +82,13 @@ var (
 	ErrNotEditable         = &Error{Code: CodeNotEditable}
 	ErrVariantRepointed    = &Error{Code: CodeVariantRepointed}
 	ErrInvalidProposal     = &Error{Code: CodeInvalidProposal}
+
+	ErrInvalidReadingId         = &Error{Code: CodeInvalidReadingId}
+	ErrInvalidScript            = &Error{Code: CodeInvalidScript}
+	ErrInvalidSynthesisSettings = &Error{Code: CodeInvalidSynthesisSettings}
+	ErrInvalidRendering         = &Error{Code: CodeInvalidRendering}
+	ErrInvalidReadingDecision   = &Error{Code: CodeInvalidReadingDecision}
+	ErrReadingRequiresApproval  = &Error{Code: CodeReadingRequiresApproval}
+	ErrRenderingNotCurrent      = &Error{Code: CodeRenderingNotCurrent}
+	ErrReadingIllegalTransition = &Error{Code: CodeReadingIllegalTransition}
 )

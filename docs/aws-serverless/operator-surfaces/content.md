@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-07
 
 This document is derived from the Content and editorial context's code under
 [ADR-0033](../../adr/ADR-0033-operator-surfaces-and-the-local-console.md)
@@ -387,7 +387,40 @@ Tenant Management's answer before any review page is opened.
   200000 bytes, a locale other than `en` or `tr`, or an id outside the
   grammar; `article_already_exists` when a supplied id collides.
 
-### 7.4 Tenancy on every screen
+### 7.4 `/review/{articleId}/reader`: the audio reader
+
+Derived from `internal/content/domain/reading.go` (ADR-0034) and served by
+the routes under `…/articles/{articleId}/readings`. A reading reads one
+exact approved revision; its table is `SCRIPT → PROPOSED → ACCEPTED |
+REJECTED` with `REJECTED → SCRIPT`, and `ACCEPTED` is final.
+
+| State | Verbs the page offers | Route |
+| --- | --- | --- |
+| `SCRIPT` | Edit the script and settings (not a transition); read aloud | `POST …/readings/{readingId}/script`; `POST …/synthesis` |
+| `PROPOSED` | Accept (binds the audio hash heard); reject with a reason | `POST …/acceptance`; `POST …/rejection` |
+| `REJECTED` | Edit the script, which returns it to `SCRIPT` and drops the rendering | `POST …/script` |
+| `ACCEPTED` | Nothing; a later change is a new reading | — |
+
+- A new reading is offered only while the article is `APPROVED` or
+  `PUBLISHED`; its script defaults to the headline, a blank line and the body,
+  and editing it never changes the article.
+- Until a person accepts it, a rendering is labelled "Model-generated reading —
+  not reviewed". The player is a native `<audio controls>` over the console's
+  relay of `GET …/readings/{readingId}/audio`; the console's CSP admits
+  `media-src 'self'` for it and nothing else. Sample rate and duration are the
+  model's claims and are shown as such.
+- A reading of a revision the article has moved past is marked stale and is
+  not regenerated.
+- Refusals with their own copy: `reading_requires_approval`,
+  `rendering_not_current`, `reading_illegal_transition`,
+  `reading_limit_reached`, `unsupported_voice`, `speech_unavailable` (the
+  model could not be reached or answered outside the contract; nothing was
+  recorded), `audio_unavailable`, `invalid_script`,
+  `invalid_synthesis_settings`, `invalid_reading_decision`,
+  `reading_not_found`, `reading_has_no_rendering`. A service principal is
+  refused on every reading command as on every editorial decision.
+
+### 7.5 Tenancy on every screen
 
 - Switching tenant is obtaining a new admission: the operator page, then the
   Session stage's selection. On switch every list, cursor and open detail is
@@ -399,9 +432,11 @@ Tenant Management's answer before any review page is opened.
 
 ## 8. What is harness-only and why
 
-No route is harness-only: every route in section 5 is served by the FN-API-16
-row. The harness-only material is what stands in for the contexts and edge
-this deployable depends on:
+Every route in section 5 is served by the FN-API-16 row. One reading route
+is harness-only: `GET …/readings/{readingId}/audio` serves bytes, which
+FN-API-16 does not; the target reads a rendering through FN-API-14's
+object-read family (ADR-0017). The rest of the harness-only material is what
+stands in for the contexts and edge this deployable depends on:
 
 | Item | Why it is not the target |
 | --- | --- |
@@ -409,6 +444,7 @@ this deployable depends on:
 | The local development principal source (`LocalTokenVerifier`, ADR-0029; `CONTENT_API_LOCAL_PRINCIPAL` must read exactly `enabled`) | ADR-0006's authorizer is the production principal source. The local credential names a subject and a session, carries no tenant, membership, grant or placement claim, and is refused in a deployed runtime; the console mints one per operator |
 | The console's draft form | In the target an article arrives normalized from a raw item (`NormalizeRawItem`, ADR-0026); the `Draft` use case and route exist, but no catalogue operation names a person typing an article. The form is how a story is seeded without Acquisition |
 | The publish form's fallback to the console's clock | `Publish` requires an explicit `publishAt`; the page substitutes now for an unparsable value so a developer is not stopped by a date field. A target client would refuse the form instead |
+| The loopback speech adapter (`LocalSpeechSynthesizer`; `CONSOLE_TTS_ENDPOINT`) and the file-backed audio store (`FileAudioObjectStore`, under `CONSOLE_DATA_DIR/audio`) | ADR-0034 decision 5: the model task gateway (AI-01) and its registry are WP-5.4's, and the adapter is development-only (AI-05, NFR-SEC-015); the audio store stands in for a Media object without Media's scan verdict |
 | The in-memory repository and in-process admission | The cloud data tier is locked until G0 reads `Approved`; the deployable's own root uses the memory repository and an HTTP admission client, the console uses the same repository and Tenant Management in process |
 
 The console itself is harness-only by construction (ADR-0033 decision 4):

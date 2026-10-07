@@ -36,12 +36,41 @@ type Service struct {
 	media    MediaGateway
 	clock    sk.Clock
 	ids      sk.IdGenerator
+
+	// The reading ports (ADR-0034) are optional: a composition root that
+	// wires none serves articles exactly as before, and every reading
+	// command answers misconfigured. speech may be nil even when readings
+	// are wired; synthesis then answers unavailable, and the rest of the
+	// reading's lifecycle — its script, its listing — still works.
+	readings ReadingRepository
+	audio    AudioObjectStore
+	speech   SpeechSynthesizer
+}
+
+// Option configures a Service beyond its required ports.
+type Option func(*Service) error
+
+// WithReadings wires the article-reading ports (ADR-0034 decisions 5 and 9).
+// The repository and the audio store are required together; the synthesizer
+// may be nil, in which case a synthesis request answers ErrSpeechUnavailable
+// and nothing else about readings changes.
+func WithReadings(readings ReadingRepository, audio AudioObjectStore, speech SpeechSynthesizer) Option {
+	return func(s *Service) error {
+		switch {
+		case readings == nil:
+			return newError(CodeMisconfigured, "the reading repository port is not wired")
+		case audio == nil:
+			return newError(CodeMisconfigured, "the audio object store port is not wired")
+		}
+		s.readings, s.audio, s.speech = readings, audio, speech
+		return nil
+	}
 }
 
 // NewService wires the ports. Nothing request-, user-, tenant- or
 // secret-specific is held here: one Service serves every tenant, and the scope
 // arrives with each call.
-func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, ids sk.IdGenerator) (*Service, error) {
+func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, ids sk.IdGenerator, opts ...Option) (*Service, error) {
 	switch {
 	case articles == nil:
 		return nil, newError(CodeMisconfigured, "the article repository port is not wired")
@@ -52,7 +81,16 @@ func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, 
 	case ids == nil:
 		return nil, newError(CodeMisconfigured, "no id generator was injected")
 	}
-	return &Service{articles: articles, media: media, clock: clock, ids: ids}, nil
+	s := &Service{articles: articles, media: media, clock: clock, ids: ids}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, newError(CodeMisconfigured, "a nil option was passed")
+		}
+		if err := opt(s); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // scopeFor derives the scope for one call and checks the grant it needs. It is

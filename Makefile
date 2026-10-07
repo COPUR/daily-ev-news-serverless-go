@@ -119,10 +119,14 @@ run-console: ## Serve the local operator console on 127.0.0.1:8090 (developer ha
 LOCAL_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H,tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H
 LOCAL_COVER_ASSETS ?= mca_2m9q4x7k3b8vn5htgpr61z
 LOCAL_DATA_DIR ?= $(BUILD_DIR)/localconsole
+# LOCAL_TTS_ENDPOINT connects the audio reader (ADR-0034) to a speech model the
+# developer runs on loopback, for example http://127.0.0.1:8765/tts. Empty, the
+# reader works and every synthesis request answers speech_unavailable.
+LOCAL_TTS_ENDPOINT ?=
 .PHONY: run-local
 run-local: ## Serve the console with two tenants, a cover asset and a data directory under build/ (developer harness, ADR-0033)
 	mkdir -p $(LOCAL_DATA_DIR)
-	CONSOLE_TENANTS=$(LOCAL_TENANTS) CONSOLE_COVER_ASSETS=$(LOCAL_COVER_ASSETS) CONSOLE_DATA_DIR=$(LOCAL_DATA_DIR) $(GO) run ./test/localconsole
+	CONSOLE_TENANTS=$(LOCAL_TENANTS) CONSOLE_COVER_ASSETS=$(LOCAL_COVER_ASSETS) CONSOLE_DATA_DIR=$(LOCAL_DATA_DIR) CONSOLE_TTS_ENDPOINT=$(LOCAL_TTS_ENDPOINT) $(GO) run ./test/localconsole
 
 .PHONY: docs-verify
 docs-verify: ## Verify the documentation artifacts and the manifest

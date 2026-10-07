@@ -3,7 +3,7 @@
 Status: Running record of reviews and refactors of the project's documents;
 append an entry per review
 
-Last reviewed: 2026-09-29
+Last reviewed: 2026-10-07
 
 ## 2026-09-07 — Re-analysis after the Pool merge and the current-platform sync
 
@@ -3182,3 +3182,62 @@ The inventory counts are `grep` over `internal/*/adapters/outbound` at
 from reading each context's `keys.go` or `memory.go` and `problem.go`. No
 code changed. `python3 scripts/verify_artifacts.py --write-manifest` was run
 **last**.
+
+## 2026-10-07 — The whole pipeline on a laptop, and an audio reader (ADR-0034)
+
+Two changes on `feature/local-dev`, both asked for by the owner: that the
+consolidated branch run the business story end to end on one machine, and
+that a Turkish article can be read aloud by a locally hosted speech model, with
+an operator surface to edit what is read and to decide on the result.
+
+**The Relay stage.** The console composed every context's adapter, but no fact
+crossed between them: a collected item never became a draft, and a dedup pass
+compared nothing. `test/localconsole/stage_relay.go` is the harness-only
+stand-in for FN-EVT-01/FN-EVT-02. It walks Acquisition's and Content's
+pending outbox indexes for the operator's tenant, delivers EVT-ACQ-001 to
+Content's normalizer and EVT-CNT-001 to Duplicate resolution's projector, and
+marks each row dispatched — the contract `cmd/pipeline-worker` runs inline.
+The hand-fed item form now stores the `{headline, body, locale}` document the
+normalizer verifies by hash. `make run-local` and `docs/LOCAL_DEVELOPMENT.md`
+make it one command. Known gap, not fixed: connector-collected feed entries are
+not that document, so their delivery is refused and they stay pending; the
+shape decision belongs to the Acquisition and Content owners.
+
+**ADR-0034, article audio readings.** A reading is a second Content aggregate
+(`internal/content/domain/reading.go`), bound to an approved revision and
+never re-pointed, with the table `SCRIPT → PROPOSED → ACCEPTED | REJECTED`.
+The model's rendering is a proposal; only a named person with
+`editorial:review` accepts or rejects it, and a service principal is refused.
+One port, `SpeechSynthesizer`, has one development-only adapter, a loopback
+HTTP client bounded in deadline, bytes and redirects, which pauses after
+repeated failures. Bytes are hashed on receipt, stored under the tenant's
+scope and never decoded. New identifiers: NEWS-022, AI-007, UX-003,
+NFR-SEC-015, NFR-CAP-010, NFR-CMP-008, and the `ard_` prefix. The numbers in
+ADR-0034 decision 11 were written before anything was measured (P-04). The
+console's Reader page offers exactly the verbs the reading's table allows and
+says a rendering is model-generated and unreviewed until a person accepts it.
+
+The owner suggested LM Studio or ComfyUI for the compute. Neither can serve
+the named model (EMA Lightning): LM Studio serves text models only, and no
+ComfyUI node loads it. The runbook ships a loopback wrapper over the model's
+own package instead, and says so.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-68 | **Register `article.reading.synthesize.v1` in the model task registry, with its DLP, budget and quality fixtures** | Opened here. ADR-0007 decision 2 requires a registered task before any provider call, and the registry has no package yet; WP-5.4 owns it. Until it exists the only adapter is development-only and default-off, and ADR-0034 is Proposed: `AGENTS.md` asks for an approved ADR before a model integration, so the owner's acceptance of ADR-0034 is what this slice waits on |
+
+### Verification performed
+
+Domain, use-case, adapter and console tests for readings, including
+`TestTenantIsolation*` at the use case, the repository and the audio store
+(Tenant A and Tenant B hold the same article and reading ids; the platform
+scope is refused). The loopback adapter is tested against real `httptest`
+servers: non-loopback endpoints, redirects, oversized and mistyped answers,
+deadlines and the failure pause. The console's reader story runs against a
+loopback stand-in model, and the relay story against every stage it crosses.
+`python3 scripts/api_catalogue/generate.py` regenerated the catalogue with
+eight `article-readings.*` rows (no other change), and
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+

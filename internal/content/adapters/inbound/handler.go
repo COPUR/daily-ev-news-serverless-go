@@ -98,6 +98,7 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST "+base+"/{articleId}/publication", h.publish)
 	mux.HandleFunc("POST "+base+"/{articleId}/archival", h.archive)
 	mux.HandleFunc("POST "+base+"/{articleId}/enrichments", h.proposeEnrichment)
+	h.mountReadings(mux, base)
 	return mux
 }
 
