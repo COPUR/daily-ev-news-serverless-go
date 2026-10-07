@@ -25,7 +25,26 @@ const (
 	CodeSpeechUnavailable Code = "editorial_speech_unavailable"
 	CodeUnsupportedVoice  Code = "editorial_unsupported_voice"
 	CodeAudioUnavailable  Code = "editorial_audio_store_unavailable"
+
+	// Tenant Management's admission answer, as the outbound admission client
+	// reports a failure to get one (N-67). A refusal to the caller is the same
+	// 403 whichever it was; the code is for the log.
+	CodeAdmissionUnverified  Code = "editorial_admission_principal_unverified"
+	CodeAdmissionUnavailable Code = "editorial_admission_unavailable"
+	CodeAdmissionRefused     Code = "editorial_admission_refused"
+	CodeAdmissionMalformed   Code = "editorial_admission_malformed"
 )
+
+// portDetails is the fixed detail for each code an outbound adapter reports
+// through a port. The detail is chosen by the code and never by the adapter,
+// so no key, tenant id, URL, path or upstream text can reach a log line
+// through it (P-25, NFR-OBS-001).
+var portDetails = map[Code]string{
+	CodeAdmissionUnverified:  "admission was asked for an unverified principal",
+	CodeAdmissionUnavailable: "tenant management did not answer",
+	CodeAdmissionRefused:     "tenant management answered other than 200",
+	CodeAdmissionMalformed:   "the admission answer is outside the v1 contract",
+}
 
 // Error carries a stable Code and a detail safe to log.
 type Error struct {
@@ -59,6 +78,13 @@ func wrapError(code Code, cause error, format string, args ...any) *Error {
 	return &Error{Code: code, Detail: fmt.Sprintf(format, args...), cause: cause}
 }
 
+// PortError is how an outbound adapter reports a failure through a port. The
+// detail is the code's fixed detail, and the cause stays reachable through
+// errors.Is and errors.As without its text entering this error's message.
+func PortError(code Code, cause error) *Error {
+	return &Error{Code: code, Detail: portDetails[code], cause: cause}
+}
+
 // Sentinels for errors.Is.
 var (
 	ErrNotFound         = &Error{Code: CodeNotFound}
@@ -77,4 +103,9 @@ var (
 	ErrSpeechUnavailable = &Error{Code: CodeSpeechUnavailable}
 	ErrUnsupportedVoice  = &Error{Code: CodeUnsupportedVoice}
 	ErrAudioUnavailable  = &Error{Code: CodeAudioUnavailable}
+
+	ErrAdmissionUnverified  = &Error{Code: CodeAdmissionUnverified}
+	ErrAdmissionUnavailable = &Error{Code: CodeAdmissionUnavailable}
+	ErrAdmissionRefused     = &Error{Code: CodeAdmissionRefused}
+	ErrAdmissionMalformed   = &Error{Code: CodeAdmissionMalformed}
 )

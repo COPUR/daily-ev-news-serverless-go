@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -74,9 +75,14 @@ type admissionBody struct {
 // Admit asks Tenant Management. requestedTenant says which question to ask; the
 // decision is the answer, and the caller still re-asserts the requested value
 // against the context it builds.
+//
+// Every failure is an application.PortError whose code says which kind it was
+// and whose detail is fixed by that code (N-67): what the far side sent, and
+// the request's URL with its subject and tenant, stay in the wrapped cause,
+// which a log renders by type and never by text.
 func (a *HTTPAdmission) Admit(r *http.Request, principal sk.Principal, requestedTenant string) (sk.AdmissionDecision, error) {
 	if !principal.Verified || principal.Subject == "" {
-		return sk.AdmissionDecision{}, errors.New("admission needs a verified principal")
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionUnverified, nil)
 	}
 
 	target := *a.endpoint
@@ -87,25 +93,25 @@ func (a *HTTPAdmission) Admit(r *http.Request, principal sk.Principal, requested
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
 	if err != nil {
-		return sk.AdmissionDecision{}, err
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionUnavailable, err)
 	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return sk.AdmissionDecision{}, fmt.Errorf("admission request failed: %w", err)
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Deny by default: anything but a clear yes is a no.
-		return sk.AdmissionDecision{}, fmt.Errorf("admission answered %d", resp.StatusCode)
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionRefused, nil)
 	}
 
 	dec := json.NewDecoder(io.LimitReader(resp.Body, a.maxBytes))
 	dec.DisallowUnknownFields()
 	var body admissionBody
 	if err := dec.Decode(&body); err != nil {
-		return sk.AdmissionDecision{}, fmt.Errorf("admission response did not match the v1 contract: %w", err)
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionMalformed, err)
 	}
 	return toAdmissionDecision(body)
 }
@@ -113,11 +119,11 @@ func (a *HTTPAdmission) Admit(r *http.Request, principal sk.Principal, requested
 func toAdmissionDecision(body admissionBody) (sk.AdmissionDecision, error) {
 	tenant, err := sk.ParseTenantId(body.TenantId)
 	if err != nil {
-		return sk.AdmissionDecision{}, err
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionMalformed, err)
 	}
 	decidedAt, err := time.Parse(time.RFC3339Nano, body.DecidedAt)
 	if err != nil {
-		return sk.AdmissionDecision{}, errors.New("admission decidedAt is not RFC 3339")
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionMalformed, err)
 	}
 	grantNames := make([]sk.Grant, 0, len(body.Grants))
 	for _, name := range body.Grants {
@@ -127,7 +133,7 @@ func toAdmissionDecision(body admissionBody) (sk.AdmissionDecision, error) {
 	if err != nil {
 		// A malformed grant name is a malformed decision. Dropping it would
 		// silently widen or narrow authority depending on which name it was.
-		return sk.AdmissionDecision{}, errors.New("admission carries a malformed grant name")
+		return sk.AdmissionDecision{}, application.PortError(application.CodeAdmissionMalformed, err)
 	}
 
 	return sk.AdmissionDecision{

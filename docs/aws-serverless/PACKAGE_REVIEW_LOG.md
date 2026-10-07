@@ -3259,62 +3259,67 @@ its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
 
-## 2026-10-07 — Feed entries reach Content (ADR-0035)
+## 2026-10-07 — N-67, step 1: Content's admission client reports by code
 
-The owner asked for the known gap recorded in the entry above to be closed.
-Items the feed connector collected were refused at Content because they were
-the raw inner XML of an RSS item or Atom entry, not the `{headline, body,
-locale}` document the normalizer read, so they stayed pending on the relay.
+The first of N-67's per-context pull requests. Content's admission client
+(`internal/content/adapters/outbound/admission.go`) returned untyped errors
+for every way Tenant Management can fail to admit, and the editorial refusal
+line logged them as `not_admitted <- *fmt.wrapError <- …`: the code of the
+refusal, and only the Go type of what went wrong behind it.
 
-**Where the translation lives.** In Content's raw item adapter, after the hash
-check (`internal/content/adapters/inbound/feedentry.go`). The connector still
-stores exactly the bytes it read, so the receipt hash stays evidence of what
-the source served (ADR-0026 decision 4, NEWS-005). The reader is
-`encoding/xml` in non-strict mode with HTML entities and no auto-close: auto-
-closing made `<link>` void and refused every real RSS item, which the first
-pipeline test caught. Markup is reduced to text; `script`, `style`, frames and
-embedded documents are dropped with their content; `<` opens a tag only before
-a letter, `/`, `!` or `?`, so prose such as `5 < 6` survives.
+**The shape, recorded as N-67 asks of its first pull request.** Each context
+declares its own port error in `application`; `sharedkernel.Error` is not
+extended. Content already has one, `application.Error`, which its inbound
+`typedCause` renders by code and detail, so no new type is introduced: four
+codes join its closed set, and `application.PortError(code, cause)` is the
+only constructor an outbound adapter uses. The detail is looked up from the
+code, so an adapter cannot write one, and the cause is kept for `errors.Is`
+and `errors.As` without its text entering the message.
 
-**Where the language comes from.** A source policy or platform definition may
-declare a BCP 47 language; a subscription inherits the definition's; a run
-snapshots it; EVT-ACQ-001 carries it as an additive, omitted-when-empty
-`locale`, so the contract stays `v1`. Content takes the item's own language
-first (`xml:lang`, `dc:language`, the JSON `locale`), then the source's, and
-otherwise refuses. There is no default: one deployment serves tenants that
-collect in different languages, and a default would mislabel one of them.
+| Code | Detail (fixed) | Was |
+| --- | --- | --- |
+| `editorial_admission_principal_unverified` | admission was asked for an unverified principal | `errors.New` |
+| `editorial_admission_unavailable` | tenant management did not answer | `fmt.Errorf` over the transport error, whose text quotes the URL with the subject and tenant in its query; a refused redirect is this code too |
+| `editorial_admission_refused` | tenant management answered other than 200 | `fmt.Errorf` with the status |
+| `editorial_admission_malformed` | the admission answer is outside the v1 contract | `fmt.Errorf` over the decoder's refusal, the bare `sk.ParseTenantId` error, and two `errors.New` |
 
-This is one change across two contexts' authority, which `AGENTS.md` asks a
-pull request not to be. It is split into one commit per context (Acquisition
-and the contract; Content and the pipeline test; the console and documents)
-so each owner reviews only their own, and ADR-0035 is Proposed for both owners
-at G0.
+**What did not change.** The caller's answer: every admission failure is still
+the one 403 `not_admitted` from `httpauth.TenantContextFor`, and the new test
+compares it byte for byte with a stubbed denial. The admission port is still
+`httpauth.AdmissionSource`; only what the Content adapter returns through it
+changed. `NewHTTPAdmission`'s own errors are configuration refusals at
+composition time, not failures through the port, and are out of scope.
+
+**Retryable is not carried.** N-67 says retryability is the adapter's
+judgement, as in `FetchError`. No caller retries admission: anything but a
+clear yes is a no within the request. A `Retryable` field would have no
+reader, so it is added when one exists, not before.
+
+**The fixtures, and one deviation from N-67's wording.** N-67 asks each of
+Tenant A, Tenant B and platform scope to assert its own scope on the line.
+An admission refusal happens before any scope is admitted, so the line has
+none to assert, and logging the asserted tenant would log the caller's
+input. `TestTenantIsolationAnAdmissionFailureIsLoggedByCodeAlone`
+(`test/editorial/admission_log_test.go`) instead drives the real client
+against a real far side for each fixture — Tenant A against a 503, Tenant B
+against an answer naming Tenant A, the platform path against an answer naming
+the magic tenant `global` — and asserts the stable code and detail are on the
+line while neither tenant's id, `global`, the subject, the far side's URL or
+its text is. `TestAnUnreachableAdmissionIsLoggedByCodeAlone` does the same
+for a far side that is not there. Both fail on the code at `5de2786` and
+pass on this change.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Acquisition's raw item store, Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, the `KeyError` decision, and HJ-20's and HJ-26's assertions | Still open. N-67 delivers one pull request per bounded context, and this one is Content's admission client only. Content's other outbound constructions (`integration.go`, `outbox.go`, `readings.go`) were not traced to the port boundary here |
 
 ### Verification performed
 
-`TestTenantIsolationTheDeclaredLanguageTravelsFromRegistrationToTheFact`
-(Tenant A declares `TR-tr`, stored `tr-TR`; Tenant B declares nothing and its
-fact carries nothing). `test/pipeline/feed_test.go` reads a served TLS feed
-through the real connector and turns two Turkish RSS items into drafts with
-recorded origins; Tenant B's Atom entry normalizes in its own `xml:lang` and
-is invisible to Tenant A; a source with no language is refused for both
-entries. The console's register form, inventory and catalogue carry the
-language, with a Tenant B negative. `FuzzTranslateFeedEntry` ran about
-405,000 inputs without a failure; it is not added to the `make verify` fuzz
-list in this change. `python3 scripts/verify_artifacts.py --write-manifest`
-was run **last**.
-
-## 2026-10-07 — The feed entry fuzz target joins `make verify`
-
-The entry above left `FuzzTranslateFeedEntry` out of the `make verify` fuzz
-list. It is now in `test-fuzz`, ten seconds like the others, so the gate runs
-the translation of untrusted feed bytes on every pull request instead of only
-when someone remembers to (repeated-failure rule). The target's comment
-claimed it checked for tags left in a headline; it never did, and a headline
-may rightly hold a literal `<` decoded from `&lt;`, so the comment now states
-what is asserted: no panic, a headline and a body, valid UTF-8. A local
-10-second run made about 316,000 executions without a failure.
-`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+`go test ./internal/content/... ./test/editorial/...`, with the new tests also
+run against the unchanged adapter to confirm they fail there. `make verify`,
+and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
 
 ## 2026-10-07 — N-67, step 2: Acquisition's raw item store fails in its own words
 
