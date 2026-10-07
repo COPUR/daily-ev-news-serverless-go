@@ -1,0 +1,20 @@
+{
+  "PK": "PLATFORM#SOURCE#psd_3n8r5y2k7c4wp6jshqt92a",
+  "SK": "OUTBOX#V#00000000000000000001#000",
+  "schemaVersion": 2,
+  "bucketScheme": 1,
+  "timeBucketScheme": 1,
+  "aggregateType": "PlatformSourceDefinition",
+  "aggregateId": "psd_3n8r5y2k7c4wp6jshqt92a",
+  "aggregateVersion": 1,
+  "ordinal": 0,
+  "eventId": "evt_ys9f5kry8qx4kz7vefb95x",
+  "eventName": "acquisition.platform_source.defined.v1",
+  "occurredAt": "2026-09-12T08:00:30Z",
+  "event": {
+    "name": "acquisition.platform_source.defined.v1",
+    "key": "register",
+    "method": "api",
+    "sourceType": "official"
+  }
+}

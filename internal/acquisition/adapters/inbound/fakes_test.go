@@ -115,7 +115,7 @@ func (p fakePolicies) Load(_ context.Context, scope sk.DataScope, id domain.Sour
 	return clonePolicy(row.policy)
 }
 
-func (p fakePolicies) Create(_ context.Context, scope sk.DataScope, policy *domain.SourcePolicy, events []domain.Event) error {
+func (p fakePolicies) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, policy *domain.SourcePolicy, events []domain.Event) error {
 	s := p.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -138,7 +138,7 @@ func (p fakePolicies) Create(_ context.Context, scope sk.DataScope, policy *doma
 	return nil
 }
 
-func (p fakePolicies) Save(_ context.Context, scope sk.DataScope, policy *domain.SourcePolicy, expected uint64, events []domain.Event) error {
+func (p fakePolicies) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, policy *domain.SourcePolicy, expected uint64, events []domain.Event) error {
 	s := p.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,7 +294,7 @@ func (r fakeRuns) Load(_ context.Context, scope sk.DataScope, id domain.RunId) (
 	return cloneRun(row.run)
 }
 
-func (r fakeRuns) Create(_ context.Context, scope sk.DataScope, run *domain.AcquisitionRun, events []domain.Event) error {
+func (r fakeRuns) Create(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.AcquisitionRun, events []domain.Event) error {
 	s := r.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -317,7 +317,7 @@ func (r fakeRuns) Create(_ context.Context, scope sk.DataScope, run *domain.Acqu
 	return nil
 }
 
-func (r fakeRuns) Save(_ context.Context, scope sk.DataScope, run *domain.AcquisitionRun, expected uint64, events []domain.Event) error {
+func (r fakeRuns) Save(_ context.Context, scope sk.DataScope, _ sk.Epochs, run *domain.AcquisitionRun, expected uint64, events []domain.Event) error {
 	s := r.s
 	s.mu.Lock()
 	defer s.mu.Unlock()

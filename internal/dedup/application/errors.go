@@ -28,6 +28,10 @@ const (
 	// not that the caller lacks a capability; it is that no capability exists
 	// which lets a machine answer this question.
 	CodeModelMayNotDecide Code = "dedup_model_may_not_decide"
+	// CodeAlreadyConsumed: an inbox claim for this consumer and message
+	// already exists in this scope, so the delivery is a redelivery and
+	// nothing was written.
+	CodeAlreadyConsumed Code = "dedup_message_already_consumed"
 )
 
 // Error is a typed refusal carrying the cause without exposing it to a caller.
@@ -71,6 +75,7 @@ var (
 	ErrMisconfigured     = &Error{Code: CodeMisconfigured}
 	ErrRefused           = &Error{Code: CodeRefused}
 	ErrModelMayNotDecide = &Error{Code: CodeModelMayNotDecide}
+	ErrAlreadyConsumed   = &Error{Code: CodeAlreadyConsumed}
 )
 
 func asError(err error, target **Error) bool { return errors.As(err, target) }

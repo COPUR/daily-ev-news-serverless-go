@@ -1,12 +1,35 @@
 {
-  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#OUTBOX",
-  "sk": "SEQ#00000000000000000001#content.article.drafted.v1",
-  "schemaVersion": 1,
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ARTICLE#art_2m9q4x7k3b8vn5htgpr61z",
+  "sk": "OUTBOX#V#00000000000000000001#000",
+  "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "invsk": "ARTICLE#art_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ARTICLE#art_2m9q4x7k3b8vn5htgpr61z#OUTBOX#V#00000000000000000001#000",
+  "opspk": "CELL#cell-01#OUTBOX#2026-09-12#000",
+  "opssk": "2026-09-12T08:00:00.000000000Z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#evt_84m6tktjhrvrqw0efzq7ry",
+  "schemaVersion": 2,
+  "bucketScheme": 1,
+  "timeBucketScheme": 1,
   "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
-  "eventName": "content.article.drafted.v1",
-  "aggregateId": "art_2m9q4x7k3b8vn5htgpr61z",
+  "articleId": "art_2m9q4x7k3b8vn5htgpr61z",
   "aggregateVersion": 1,
+  "ordinal": 0,
+  "eventId": "evt_84m6tktjhrvrqw0efzq7ry",
+  "eventName": "content.article.drafted.v1",
   "occurredAt": "2026-09-12T08:00:00Z",
-  "sequence": 1,
-  "delivered": false
+  "event": {
+    "name": "content.article.drafted.v1",
+    "revision": 1,
+    "locale": "en",
+    "contentHash": "121a4c027297f5595c3f6b05c014d07707166e3d27789213e13fdbdb69f0b54b",
+    "provenance": {
+      "kind": "service",
+      "actor": "svc_content_normalizer"
+    },
+    "origin": {
+      "rawItemId": "raw_2m9q4x7k3b8vn5htgpr61z",
+      "sourcePolicyId": "src_2m9q4x7k3b8vn5htgpr61z",
+      "sourceHash": "sha256:5f1582b0b76d04795bec339dd0d9a7e23aafff28efe12b7b378a665b6ee6c9d8"
+    }
+  },
+  "message": "{\"eventId\":\"evt_84m6tktjhrvrqw0efzq7ry\",\"eventType\":\"article.normalized.v1\",\"schemaVersion\":1,\"scope\":{\"kind\":\"tenant\",\"tenantId\":\"tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H\",\"tenantEpoch\":2},\"authority\":{\"context\":\"content\",\"epoch\":5},\"routing\":{\"producerCellId\":\"cell-01\"},\"aggregateType\":\"Article\",\"aggregateId\":\"art_2m9q4x7k3b8vn5htgpr61z\",\"aggregateVersion\":1,\"occurredAt\":\"2026-09-12T08:00:00Z\",\"producer\":\"content\",\"correlationId\":\"\",\"causation\":{\"kind\":\"\",\"id\":\"\"},\"idempotencyKey\":\"raw_2m9q4x7k3b8vn5htgpr61z\",\"dataClassification\":\"internal\",\"payload\":{\"articleId\":\"art_2m9q4x7k3b8vn5htgpr61z\",\"revision\":1,\"rawItemId\":\"raw_2m9q4x7k3b8vn5htgpr61z\",\"sourceHash\":\"sha256:5f1582b0b76d04795bec339dd0d9a7e23aafff28efe12b7b378a665b6ee6c9d8\",\"normalizedHash\":\"121a4c027297f5595c3f6b05c014d07707166e3d27789213e13fdbdb69f0b54b\",\"locale\":\"en\"}}",
+  "nextAttemptAt": "2026-09-12T08:00:00Z"
 }

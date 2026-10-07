@@ -50,9 +50,20 @@ func NewArticleProjector(pool application.CandidatePool, texts ArticleTexts, clo
 }
 
 // Handle offers one normalized article to this tenant's candidate pool.
+//
+// The envelope's eventId is the message id the delivery is claimed under
+// (ADR-0004 clause 6): the claim commits with the candidate, so a redelivered
+// fact returns an error satisfying errors.Is(err,
+// application.ErrAlreadyConsumed) and writes nothing. That error is a recorded
+// no-op, not a failure: a caller acknowledges the message rather than
+// retrying it. The same event id in another tenant is another tenant's claim.
 func (p *ArticleProjector) Handle(ctx context.Context, tctx sk.TenantContext, envelope events.Envelope, payload events.ArticleNormalizedV1) error {
 	if envelope.EventType != events.ArticleNormalized {
 		return fmt.Errorf("dedup: %w: this handler accepts only %s", events.ErrInvalidEnvelope, events.ArticleNormalized)
+	}
+	claim, err := application.NewInboxClaim(application.ConsumerArticleProjector, envelope.EventId)
+	if err != nil {
+		return fmt.Errorf("dedup: %w: the fact carries no event id to claim it by", events.ErrInvalidEnvelope)
 	}
 	// The envelope names the tenant the fact belongs to. It is checked against
 	// the admitted context rather than used to select one: a fact is data, and
@@ -96,5 +107,5 @@ func (p *ArticleProjector) Handle(ctx context.Context, tctx sk.TenantContext, en
 	if err != nil {
 		return fmt.Errorf("dedup: the article offers nothing to compare: %w", err)
 	}
-	return p.pool.Offer(ctx, scope, candidate)
+	return p.pool.Offer(ctx, scope, claim, candidate)
 }

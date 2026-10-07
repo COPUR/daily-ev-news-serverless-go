@@ -24,8 +24,8 @@ while reconciling the sources. Regenerate both files with
 `python3 scripts/api_catalogue/generate.py` after editing the inventory under
 `scripts/api_catalogue/`.
 
-Inventory size: 139 operations (43 from the domain operation BOM,
-29 from the Media architecture revision 2, 67 proposed expansions
+Inventory size: 147 operations (43 from the domain operation BOM,
+29 from the Media architecture revision 2, 75 proposed expansions
 for WP-0.1/WP-1.3 review) in 16 catalogue groups, mapped to
 128 current-platform routes and capabilities in section 10.
 
@@ -219,9 +219,25 @@ OpenAPI path items: `contracts/paths/content.yaml`
 | `article-variants.list` | `GET /v1/article-variants` | query: `locale`?, `cursor`?, `limit`? · → `200` `VariantPage` | SP-TR | `news:read` | n/a | FN-API-01 `query-api` | M5 / G5 | — | NEW |
 | `article-variants.get` | `GET /v1/article-variants/{variantId}` | → `200` `Variant` | SP-TR | `news:read` | n/a | FN-API-01 `query-api` | M5 / G5 | — | NEW |
 | `dedup-runs.request` | `POST /v1/dedup-runs` | body: `DedupRunRequest` · → `202` `CommandAccepted` | SP-TC | `editorial:admin` | Idempotency-Key required; scoped to (tenant, subject, operation); 24 h dedupe window | FN-API-03 `content-api` → Q-04 | M5 / G5 | CMD-DED-001, EVT-DED-001 | NEW |
+| `article-readings.create` | `POST /v1/articles/{articleId}/readings` | body: `ReadingCreate` · → `201` `Reading`; `409` `Problem` | SP-TC | `editorial:review` | Server-minted reading ID | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.list` | `GET /v1/articles/{articleId}/readings` | → `200` `ReadingList` | SP-TR | `news:read` | n/a | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.get` | `GET /v1/articles/{articleId}/readings/{readingId}` | → `200` `Reading` | SP-TR | `news:read` | n/a | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.script` | `POST /v1/articles/{articleId}/readings/{readingId}/script` | body: `ReadingScript` · → `200` `Reading`; `409` `Problem` | SP-TC | `editorial:review` | expectedVersion in body; 409 on stale version | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.synthesize` | `POST /v1/articles/{articleId}/readings/{readingId}/synthesis` | body: `ReadingVersion` · → `200` `Reading`; `503` `Problem` | SP-TC | `editorial:review` | expectedVersion in body; 409 on stale version | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.accept` | `POST /v1/articles/{articleId}/readings/{readingId}/acceptance` | body: `ReadingAcceptance` · → `200` `Reading`; `409` `Problem` | SP-TCX | `editorial:review` | expectedVersion in body; 409 on stale version | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.reject` | `POST /v1/articles/{articleId}/readings/{readingId}/rejection` | body: `ReadingRejection` · → `200` `Reading` | SP-TC | `editorial:review` | expectedVersion in body; 409 on stale version | FN-API-16 `content-editorial-api` | M5 / G5 | — | NEW |
+| `article-readings.audio` | `GET /v1/articles/{articleId}/readings/{readingId}/audio` | → `200` `AudioBytes` | SP-TR | `news:read` | n/a | harness only | M5 / G5 | — | NEW |
 
 - `articles.review`: Replaces the current PATCH status route; transition table is an explicit state machine.
 - `dedup-runs.request`: Duplicate resolution has no HTTP surface of its own; Content owns the command.
+- `article-readings.create`: Harness route shape is /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3).
+- `article-readings.list`: Harness route shape is /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3).
+- `article-readings.get`: Harness route shape is /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3).
+- `article-readings.script`: Harness route shape is /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3).
+- `article-readings.synthesize`: Target shape is 202 CommandAccepted (UX-001); one call, one deadline, no retry, development-only adapter (ADR-0034 decisions 5 and 8).
+- `article-readings.accept`: A service principal is refused; no body names its actor.
+- `article-readings.reject`: Harness route shape is /v1/tenants/{tenantId}/articles/... (ADR-0022 decision 3).
+- `article-readings.audio`: FN-API-16 serves no bytes; the target reads a rendering through FN-API-14 `object-read-api-<context>` (ADR-0017).
 
 ### 4.8 Duplicate resolution (read model)
 

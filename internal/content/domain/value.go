@@ -15,6 +15,31 @@ const (
 	MaxBodyBytes     = 200_000
 	MaxActorIdBytes  = 200
 
+	// Model provenance is stored beside the body in the revision's own item,
+	// and ADR-0003 clause 11.2 keeps the body inline only because every other
+	// attribute of that item is bounded in bytes. These three bounds were fixed
+	// before the maximum-size fixture that relies on them was written (P-04):
+	// with them, a revision item's attributes other than the body stay within
+	// a few kilobytes, far inside the 62,144 bytes the 262,144-byte item budget
+	// leaves beside a maximum body (NFR-CAP-001). Raising one is a clause 11.2
+	// question, not a local edit.
+	MaxModelProviderBytes = 64
+	MaxModelNameBytes     = 128
+	MaxModelModeBytes     = 64
+
+	// MaxProposalBytes bounds one advisory enrichment proposal. The proposal
+	// is model output, and it is stored in the outbox row its
+	// EnrichmentProposed event commits, beside that row's keys and rendered
+	// facts (ADR-0003 clause 11.5, ADR-0026 decision 8). 32,768 bytes was
+	// fixed on 2026-09-24 for data key design slice DKP-10, before the
+	// maximum-size outbox fixture that relies on it was written (P-04). As a
+	// stored attribute a row at the bound stays inside the 262,144-byte item
+	// budget even beside the largest, 65,536-byte, integration message a row
+	// may carry (NFR-CAP-001); rendered as JSON with every byte escaped
+	// sixfold it still fits on its own. Raising it is a clause 7 budget
+	// question, not a local edit.
+	MaxProposalBytes = 32_768
+
 	idAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 	idBodyLen  = 22
 )
@@ -197,13 +222,18 @@ type Version uint64
 func (v Version) Uint() uint64  { return uint64(v) }
 func (v Version) Next() Version { return v + 1 }
 
-// ProvenanceKind distinguishes a human decision from a model proposal.
+// ProvenanceKind distinguishes a person's work, a model's output and a
+// platform service's translation from one another.
 type ProvenanceKind uint8
 
 const (
 	provenanceUnset ProvenanceKind = iota
 	ProvenanceHuman
 	ProvenanceModel
+	// ProvenanceService is text a platform service produced without a person
+	// writing it and without a model generating it, such as the normalization
+	// of a collected item. It names the service, never a person.
+	ProvenanceService
 )
 
 // Provenance records where content came from.
@@ -227,9 +257,35 @@ func HumanProvenance(actor ActorId) (Provenance, error) {
 	return Provenance{kind: ProvenanceHuman, actor: actor}, nil
 }
 
+// ServiceProvenance records that a named platform service produced the text.
+// It is not a person's authorship, so it can never be read as one (P-23).
+func ServiceProvenance(service ActorId) (Provenance, error) {
+	if service.IsZero() {
+		return Provenance{}, newError(CodeInvalidActor, "service provenance needs the service's identity")
+	}
+	return Provenance{kind: ProvenanceService, actor: service}, nil
+}
+
+// ModelProvenance records that a model produced the text. The provider, model
+// and mode are each non-empty and bounded in bytes (MaxModelProviderBytes,
+// MaxModelNameBytes, MaxModelModeBytes); the error names the field and the
+// bound, never the rejected value.
 func ModelProvenance(provider, model, mode string) (Provenance, error) {
 	if provider == "" || model == "" || mode == "" {
 		return Provenance{}, newError(CodeInvalidActor, "model provenance needs a provider, a model and a mode")
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		max   int
+	}{
+		{"provider", provider, MaxModelProviderBytes},
+		{"model", model, MaxModelNameBytes},
+		{"mode", mode, MaxModelModeBytes},
+	} {
+		if len(field.value) > field.max {
+			return Provenance{}, newError(CodeInvalidActor, "model provenance %s is %d bytes, maximum %d", field.name, len(field.value), field.max)
+		}
 	}
 	return Provenance{kind: ProvenanceModel, provider: provider, model: model, mode: mode}, nil
 }
@@ -237,6 +293,7 @@ func ModelProvenance(provider, model, mode string) (Provenance, error) {
 func (p Provenance) Kind() ProvenanceKind { return p.kind }
 func (p Provenance) IsHuman() bool        { return p.kind == ProvenanceHuman }
 func (p Provenance) IsModel() bool        { return p.kind == ProvenanceModel }
+func (p Provenance) IsService() bool      { return p.kind == ProvenanceService }
 func (p Provenance) Actor() ActorId       { return p.actor }
 func (p Provenance) Provider() string     { return p.provider }
 func (p Provenance) Model() string        { return p.model }

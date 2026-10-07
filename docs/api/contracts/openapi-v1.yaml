@@ -102,6 +102,20 @@ paths:
     $ref: paths/content.yaml#/~1v1~1dedup-runs~1latest
   /v1/dedup-runs:
     $ref: paths/content.yaml#/~1v1~1dedup-runs
+  /v1/articles/{articleId}/readings:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings
+  /v1/articles/{articleId}/readings/{readingId}:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings~1%7BreadingId%7D
+  /v1/articles/{articleId}/readings/{readingId}/script:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings~1%7BreadingId%7D~1script
+  /v1/articles/{articleId}/readings/{readingId}/synthesis:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings~1%7BreadingId%7D~1synthesis
+  /v1/articles/{articleId}/readings/{readingId}/acceptance:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings~1%7BreadingId%7D~1acceptance
+  /v1/articles/{articleId}/readings/{readingId}/rejection:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings~1%7BreadingId%7D~1rejection
+  /v1/articles/{articleId}/readings/{readingId}/audio:
+    $ref: paths/content.yaml#/~1v1~1articles~1%7BarticleId%7D~1readings~1%7BreadingId%7D~1audio
   /v1/runs/preflight:
     $ref: paths/workflow.yaml#/~1v1~1runs~1preflight
   /v1/runs:
@@ -457,6 +471,10 @@ components:
           type: string
         freshness:
           $ref: '#/components/schemas/Freshness'
+    AudioBytes:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
     AuthorizationRequest:
       type: object
       required:
@@ -1303,6 +1321,39 @@ components:
           - x
         locale:
           type: string
+    Reading:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
+    ReadingAcceptance:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
+    ReadingCreate:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
+    ReadingList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+    ReadingRejection:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
+    ReadingScript:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
+    ReadingVersion:
+      type: object
+      x-todo: define in WP-1.3
+      additionalProperties: true
     Reclassification:
       type: object
       required:

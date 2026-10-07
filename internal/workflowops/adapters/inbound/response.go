@@ -47,8 +47,9 @@ type runSummaryResponse struct {
 	Version        uint64 `json:"version"`
 }
 
-// runListResponse is one page. The cursor is the port's and is passed back
-// verbatim; it is absent on the last page.
+// runListResponse is one page. The cursor is the sealed token (DKP-17), never
+// the store's sort key; a client passes it back verbatim. It is absent on the
+// last page.
 type runListResponse struct {
 	Items      []runSummaryResponse `json:"items"`
 	NextCursor string               `json:"nextCursor,omitempty"`
@@ -82,9 +83,10 @@ func toRunSummaryResponse(item application.RunSummary) runSummaryResponse {
 }
 
 // toRunListResponse renders a page. An empty page is an empty array, never
-// null, so a client's loop over it needs no special case.
-func toRunListResponse(page application.RunPage) runListResponse {
-	out := runListResponse{Items: make([]runSummaryResponse, 0, len(page.Items)), NextCursor: page.NextCursor}
+// null, so a client's loop over it needs no special case. nextCursor is the
+// sealed token, never the store's cursor.
+func toRunListResponse(page application.RunPage, nextCursor string) runListResponse {
+	out := runListResponse{Items: make([]runSummaryResponse, 0, len(page.Items)), NextCursor: nextCursor}
 	for _, item := range page.Items {
 		out.Items = append(out.Items, toRunSummaryResponse(item))
 	}

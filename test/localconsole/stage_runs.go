@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/outbound"
@@ -39,16 +41,26 @@ type runsStage struct {
 
 // newRunsStage builds Workflow operations' real adapter over its in-memory
 // store, the way the adapter's own tests and test/pipeline construct the
-// service. It needs nothing beyond the admission source for its own bounded
-// context ("workflowops"), the clock and a logger.
-func newRunsStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger) (*runsStage, error) {
+// service. It needs the admission source for its own bounded context
+// ("workflowops"), the clock, a logger, and the console's placement, which is
+// the cell the run store commits in and every fact it renders names. cursors
+// signs runs.list's page cursors (DKP-17).
+func newRunsStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, cursors cursor.KeyRing) (*runsStage, error) {
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		return nil, err
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		return nil, err
+	}
 	ids := sk.RandomIdGenerator{}
-	svc, err := application.NewService(outbound.NewStore(), clock, ids)
+	svc, err := application.NewService(store, clock, ids)
 	if err != nil {
 		return nil, err
 	}
 	handler, err := inbound.NewHandler(svc, httpauth.RequestContextPrincipals{}, admission, clock, inbound.Options{
-		MaxStaleness: admissionStaleness, Logger: log,
+		MaxStaleness: admissionStaleness, Logger: log, CursorKeys: cursors,
 	})
 	if err != nil {
 		return nil, err
@@ -316,10 +328,10 @@ func (s *runsStage) list(w http.ResponseWriter, r *http.Request, c *Console) {
 		return
 	}
 	query := "?limit=50"
-	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
-		// The cursor is the port's and goes back verbatim; the page never
-		// reads it.
-		query += "&cursor=" + url.QueryEscape(cursor)
+	if next := r.URL.Query().Get("cursor"); next != "" {
+		// The cursor is the route's sealed token (DKP-17) and goes back
+		// verbatim; the page never reads it.
+		query += "&cursor=" + url.QueryEscape(next)
 	}
 	rep := c.call(r, http.MethodGet, base+query, nil)
 	if !rep.OK() {

@@ -1,0 +1,214 @@
+{
+  "Outbox": [
+    {
+      "SchemaVersion": 2,
+      "BucketScheme": 1,
+      "TimeBucketScheme": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "AggregateType": "DedupRun",
+      "AggregateId": "drn_4k7m2q9x3b8vn5htgpr61z",
+      "AggregateVersion": 1,
+      "Ordinal": 0,
+      "EventId": "evt_gdf0gktg47z419z5wrjhb6",
+      "EventName": "dedup.run.accepted.v1",
+      "OccurredAt": "2026-03-01T09:00:00Z",
+      "Event": {
+        "Name": "dedup.run.accepted.v1",
+        "ThresholdBits": 3,
+        "CandidateCount": 0,
+        "ClusterCount": 0,
+        "DuplicateCount": 0,
+        "Reason": "",
+        "RunId": "",
+        "Primary": null,
+        "Members": null,
+        "Model": "",
+        "Rationale": "",
+        "Left": null,
+        "Right": null,
+        "Confirmed": false,
+        "DecidedBy": ""
+      },
+      "Message": "",
+      "NextAttemptAt": "0001-01-01T00:00:00Z"
+    },
+    {
+      "SchemaVersion": 2,
+      "BucketScheme": 1,
+      "TimeBucketScheme": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "AggregateType": "DedupRun",
+      "AggregateId": "drn_4k7m2q9x3b8vn5htgpr61z",
+      "AggregateVersion": 2,
+      "Ordinal": 0,
+      "EventId": "evt_1a3mdpbh8bdk0cy6pgeqh4",
+      "EventName": "dedup.run.started.v1",
+      "OccurredAt": "2026-03-01T09:00:00Z",
+      "Event": {
+        "Name": "dedup.run.started.v1",
+        "ThresholdBits": 0,
+        "CandidateCount": 0,
+        "ClusterCount": 0,
+        "DuplicateCount": 0,
+        "Reason": "",
+        "RunId": "",
+        "Primary": null,
+        "Members": null,
+        "Model": "",
+        "Rationale": "",
+        "Left": null,
+        "Right": null,
+        "Confirmed": false,
+        "DecidedBy": ""
+      },
+      "Message": "",
+      "NextAttemptAt": "0001-01-01T00:00:00Z"
+    },
+    {
+      "SchemaVersion": 2,
+      "BucketScheme": 1,
+      "TimeBucketScheme": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "AggregateType": "DedupRun",
+      "AggregateId": "drn_4k7m2q9x3b8vn5htgpr61z",
+      "AggregateVersion": 3,
+      "Ordinal": 0,
+      "EventId": "evt_azq7vjj95qvejgjgvydtnz",
+      "EventName": "dedup.run.completed.v1",
+      "OccurredAt": "2026-03-01T09:00:00Z",
+      "Event": {
+        "Name": "dedup.run.completed.v1",
+        "ThresholdBits": 3,
+        "CandidateCount": 2,
+        "ClusterCount": 1,
+        "DuplicateCount": 1,
+        "Reason": "",
+        "RunId": "",
+        "Primary": null,
+        "Members": null,
+        "Model": "",
+        "Rationale": "",
+        "Left": null,
+        "Right": null,
+        "Confirmed": false,
+        "DecidedBy": ""
+      },
+      "Message": "{\"eventId\":\"evt_azq7vjj95qvejgjgvydtnz\",\"eventType\":\"dedup.run.completed.v1\",\"schemaVersion\":1,\"scope\":{\"kind\":\"tenant\",\"tenantId\":\"tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H\",\"tenantEpoch\":2},\"authority\":{\"context\":\"dedup\",\"epoch\":5},\"routing\":{\"producerCellId\":\"cell-01\"},\"aggregateType\":\"DedupRun\",\"aggregateId\":\"drn_4k7m2q9x3b8vn5htgpr61z\",\"aggregateVersion\":3,\"occurredAt\":\"2026-03-01T09:00:00Z\",\"producer\":\"dedup\",\"correlationId\":\"\",\"causation\":{\"kind\":\"\",\"id\":\"\"},\"idempotencyKey\":\"drn_4k7m2q9x3b8vn5htgpr61z\",\"dataClassification\":\"internal\",\"payload\":{\"runId\":\"drn_4k7m2q9x3b8vn5htgpr61z\",\"thresholdBits\":3,\"candidateCount\":2,\"clusterCount\":1,\"duplicateCount\":1,\"outcome\":\"COMPLETED\"}}",
+      "NextAttemptAt": "2026-03-01T09:00:00Z"
+    },
+    {
+      "SchemaVersion": 2,
+      "BucketScheme": 1,
+      "TimeBucketScheme": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "AggregateType": "DuplicateCluster",
+      "AggregateId": "dcl_9za76m8epepqck0hh276tn",
+      "AggregateVersion": 1,
+      "Ordinal": 0,
+      "EventId": "evt_nw08k435tmy22zhaa8vznv",
+      "EventName": "dedup.cluster.formed.v1",
+      "OccurredAt": "2026-03-01T09:00:00Z",
+      "Event": {
+        "Name": "dedup.cluster.formed.v1",
+        "ThresholdBits": 0,
+        "CandidateCount": 0,
+        "ClusterCount": 0,
+        "DuplicateCount": 0,
+        "Reason": "",
+        "RunId": "drn_4k7m2q9x3b8vn5htgpr61z",
+        "Primary": {
+          "ArticleId": "art_0000000000000000000001",
+          "Revision": 1
+        },
+        "Members": [
+          {
+            "ArticleId": "art_0000000000000000000001",
+            "Revision": 1
+          },
+          {
+            "ArticleId": "art_0000000000000000000002",
+            "Revision": 1
+          }
+        ],
+        "Model": "",
+        "Rationale": "",
+        "Left": null,
+        "Right": null,
+        "Confirmed": false,
+        "DecidedBy": ""
+      },
+      "Message": "",
+      "NextAttemptAt": "0001-01-01T00:00:00Z"
+    },
+    {
+      "SchemaVersion": 2,
+      "BucketScheme": 1,
+      "TimeBucketScheme": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "AggregateType": "MergeProposal",
+      "AggregateId": "dcl_2m9q4x7k3b8vn5htgpr61z",
+      "AggregateVersion": 1,
+      "Ordinal": 0,
+      "EventId": "evt_47k6ad45fnnx7kezfbswwn",
+      "EventName": "dedup.merge.proposed.v1",
+      "OccurredAt": "2026-03-01T09:00:00Z",
+      "Event": {
+        "Name": "dedup.merge.proposed.v1",
+        "ThresholdBits": 0,
+        "CandidateCount": 0,
+        "ClusterCount": 0,
+        "DuplicateCount": 0,
+        "Reason": "",
+        "RunId": "",
+        "Primary": null,
+        "Members": null,
+        "Model": "local/qwen",
+        "Rationale": "the same corridor",
+        "Left": {
+          "ArticleId": "art_0000000000000000000001",
+          "Revision": 1
+        },
+        "Right": {
+          "ArticleId": "art_0000000000000000000002",
+          "Revision": 1
+        },
+        "Confirmed": false,
+        "DecidedBy": ""
+      },
+      "Message": "",
+      "NextAttemptAt": "0001-01-01T00:00:00Z"
+    }
+  ],
+  "Claims": [
+    {
+      "SchemaVersion": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "Consumer": "DEDUP_PROJECTOR",
+      "Kind": "FACT",
+      "MessageId": "evt_0000000000000000000001_1",
+      "ArticleId": "art_0000000000000000000001",
+      "Revision": 1,
+      "Outcome": "offered"
+    },
+    {
+      "SchemaVersion": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "Consumer": "DEDUP_PROJECTOR",
+      "Kind": "FACT",
+      "MessageId": "evt_0000000000000000000001_2",
+      "ArticleId": "art_0000000000000000000001",
+      "Revision": 2,
+      "Outcome": "offered"
+    },
+    {
+      "SchemaVersion": 1,
+      "TenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "Consumer": "DEDUP_PROJECTOR",
+      "Kind": "FACT",
+      "MessageId": "evt_0000000000000000000002_1",
+      "ArticleId": "art_0000000000000000000002",
+      "Revision": 1,
+      "Outcome": "offered"
+    }
+  ]
+}

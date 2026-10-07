@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/outbound"
@@ -15,6 +16,20 @@ import (
 )
 
 var at = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+// newStore is a store committing in tenanttest's primary cell.
+func newStore(t *testing.T) *outbound.Store {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatalf("ParseCellId: %v", err)
+	}
+	store, err := outbound.NewStore(cell)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return store
+}
 
 func service(t *testing.T, store *outbound.Store) *application.Service {
 	t.Helper()
@@ -29,7 +44,7 @@ func service(t *testing.T, store *outbound.Store) *application.Service {
 // catalogued facts.
 func TestARunWalksThePipelineAndAnnouncesItself(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -76,58 +91,64 @@ func TestARunWalksThePipelineAndAnnouncesItself(t *testing.T) {
 		t.Fatalf("the run completed at %s", current.Stage)
 	}
 
-	// The facts: several progressions and exactly one termination.
-	pending, err := store.PendingFacts(p.A.Scope)
+	// Every event of the run has a row in the run's own partition. Acceptance
+	// stays local: a run that has done nothing is not yet news, so its row
+	// carries no message and is not pending.
+	rows, err := store.OutboxOf(ctx, p.A.Scope, mustRunId(t, run.RunId))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(rows) == 0 || uint64(len(rows)) != current.Version {
+		t.Fatalf("the run holds %d outbox rows at version %d", len(rows), current.Version)
+	}
+	for _, row := range rows {
+		if row.TenantId != p.A.Tenant.String() {
+			t.Errorf("a row in tenant A's run names %s", row.TenantId)
+		}
+		if row.EventName == domain.EventRunAccepted && (row.Pending() || row.Message != "") {
+			t.Error("the acceptance fact crossed the context boundary")
+		}
+	}
+
+	// The facts the relay sends: several progressions and exactly one
+	// termination, each rendered at commit.
 	var progressed, terminated int
-	for _, record := range pending {
-		if record.TenantId != p.A.Tenant.String() {
-			t.Errorf("a fact in tenant A's outbox names %s", record.TenantId)
+	fences := p.A.Context.Epochs()
+	for _, msg := range relayAll(t, store, p.A.Tenant, at) {
+		// The use case passed the fences it was admitted under, and the
+		// commit, not the relay, wrote them into the message.
+		if msg.Envelope.Authority.Epoch != fences.Authority || msg.Envelope.Scope.TenantEpoch != fences.Lifecycle ||
+			msg.Envelope.Routing.ProducerCellId != tenanttest.CellPrimary {
+			t.Errorf("a fact names fences %d/%d and cell %q, not the admitted %d/%d in %q",
+				msg.Envelope.Authority.Epoch, msg.Envelope.Scope.TenantEpoch, msg.Envelope.Routing.ProducerCellId,
+				fences.Authority, fences.Lifecycle, tenanttest.CellPrimary)
 		}
-		publication, ok, err := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("ToIntegrationEvent: %v", err)
-		}
-		if !ok {
-			continue
-		}
-		switch publication.Envelope.EventType {
+		switch msg.Envelope.EventType {
 		case events.PipelineRunProgressed:
 			progressed++
-			payload := publication.Payload.(events.PipelineRunProgressedV1)
-			if payload.RunId != run.RunId || payload.To == "" {
-				t.Errorf("a progress payload is %+v", payload)
+			payload, err := events.DecodePayload[events.PipelineRunProgressedV1](msg.Envelope)
+			if err != nil || payload.RunId != run.RunId || payload.To == "" {
+				t.Errorf("a progress payload is %+v, %v", payload, err)
 			}
 		case events.PipelineRunTerminated:
 			terminated++
-			payload := publication.Payload.(events.PipelineRunTerminatedV1)
-			if payload.Outcome != domain.StateCompleted.String() || payload.LastStage != domain.StageAssemble.String() {
-				t.Errorf("the termination payload is %+v", payload)
+			payload, err := events.DecodePayload[events.PipelineRunTerminatedV1](msg.Envelope)
+			if err != nil || payload.Outcome != domain.StateCompleted.String() || payload.LastStage != domain.StageAssemble.String() {
+				t.Errorf("the termination payload is %+v, %v", payload, err)
 			}
+		default:
+			t.Errorf("an unexpected fact %s was sent", msg.Envelope.EventType)
 		}
 	}
 	if progressed == 0 || terminated != 1 {
 		t.Errorf("%d progress facts and %d terminations", progressed, terminated)
-	}
-	// Acceptance stays local: a run that has done nothing is not yet news.
-	for _, record := range pending {
-		if record.EventName != domain.EventRunAccepted {
-			continue
-		}
-		if _, crosses, _ := outbound.ToIntegrationEvent(p.A.Scope,
-			outbound.Origin{Placement: "eu-west-1a"}, "evt_1", record.Event); crosses {
-			t.Error("the acceptance fact crossed the context boundary")
-		}
 	}
 }
 
 // The same idempotency key is the same run, however many times it is sent.
 func TestTheSameIdempotencyKeyIsTheSameRun(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	cmd := application.StartRunCommand{IdempotencyKey: "nightly-2026-03-01"}
@@ -174,7 +195,7 @@ func TestTheSameIdempotencyKeyIsTheSameRun(t *testing.T) {
 // tenant, and keeps one tenant's runs out of the other's reach.
 func TestTenantIsolationTwoTenantsMayUseTheSameIdempotencyKey(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 	cmd := application.StartRunCommand{IdempotencyKey: "nightly-2026-03-01"}
@@ -215,7 +236,7 @@ func TestTenantIsolationTwoTenantsMayUseTheSameIdempotencyKey(t *testing.T) {
 // a service principal cannot make the decisions a person is being waited on for.
 func TestRecoveryIsAnOperatorsDecisionAndNotAWorkers(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -275,7 +296,7 @@ func TestRecoveryIsAnOperatorsDecisionAndNotAWorkers(t *testing.T) {
 // recorded as a decision rather than an incident.
 func TestAStalledRunIsRetriedThenEnded(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -331,7 +352,7 @@ func TestAStalledRunIsRetriedThenEnded(t *testing.T) {
 // A stale caller is refused rather than overwriting a change they did not see.
 func TestAStaleCallerIsRefused(t *testing.T) {
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
+	store := newStore(t)
 	svc := service(t, store)
 	ctx := context.Background()
 
@@ -354,7 +375,7 @@ func TestAStaleCallerIsRefused(t *testing.T) {
 
 // A half-wired service refuses to exist.
 func TestAHalfWiredServiceRefusesToExist(t *testing.T) {
-	store := outbound.NewStore()
+	store := newStore(t)
 	clock, ids := sk.NewFixedClock(at), sk.NewSequentialIdGenerator()
 	for name, build := range map[string]func() (*application.Service, error){
 		"no runs":  func() (*application.Service, error) { return application.NewService(nil, clock, ids) },

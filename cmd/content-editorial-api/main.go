@@ -21,6 +21,8 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
 
@@ -45,7 +47,24 @@ type config struct {
 	localPrincipalKey  []byte
 	localPlacement     string
 	localCoverAssets   []string
+	// cell is the cell this process commits in. Every fact the article store
+	// renders at commit names it as its producer, and it keys the worker-only
+	// pending outbox index (ADR-0003 clause 11.5), so the store cannot be
+	// composed without it.
+	cell keygrammar.CellId
+	// cursorKeys sign and verify the listing's page cursors (NFR-CAP-009,
+	// DKP-17). There is no default: a process without a key does not start.
+	cursorKeys *cursor.StaticKeyRing
 }
+
+// The cursor key variables. The first holds the signing key and the second
+// the previous keys that still verify during a rotation, each written
+// <keyId>:<hex material> with at least 32 bytes of material. Their values are
+// never committed and never logged; only key ids are.
+const (
+	cursorKeyVariable         = "CONTENT_API_CURSOR_KEY"
+	cursorPreviousKeyVariable = "CONTENT_API_CURSOR_PREVIOUS_KEYS"
+)
 
 // localPrincipalEnabled is the exact and only spelling that turns the local
 // development principal source on. It is compared literally: "1", "true",
@@ -76,6 +95,11 @@ func loadConfig() (config, error) {
 	if cfg.admissionEndpoint == "" {
 		return config{}, errors.New("TENANT_ADMISSION_ENDPOINT is required: there is no local fallback for tenant admission")
 	}
+	cell, err := keygrammar.ParseCellId(os.Getenv("CONTENT_API_CELL_ID"))
+	if err != nil {
+		return config{}, errors.New("CONTENT_API_CELL_ID is required: a committed fact names the cell that produced it, and this process cannot infer one")
+	}
+	cfg.cell = cell
 	// An admission decision may be reused for minutes, never for a session.
 	if cfg.admissionStaleness <= 0 || cfg.admissionStaleness > 5*time.Minute {
 		return config{}, errors.New("TENANT_ADMISSION_MAX_STALENESS must be positive and at most 5m")
@@ -118,6 +142,17 @@ func loadConfig() (config, error) {
 			return config{}, errors.New("CONTENT_API_LOCAL_COVER_ASSETS is set but names no cover asset")
 		}
 	}
+
+	// The page-cursor keys. The environment is the development key source,
+	// and it refuses to run in a deployed runtime: a deployed function reads
+	// its keys from a secret store, and that key ring is not written yet, so
+	// in a deployed runtime this process does not start. Locally a missing,
+	// short or malformed key is a startup failure, never a default key.
+	keys, err := cursor.LoadDevelopmentKeyRing(os.Getenv, cursorKeyVariable, cursorPreviousKeyVariable)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.cursorKeys = keys
 	return cfg, nil
 }
 
@@ -130,7 +165,10 @@ func run(log *slog.Logger) error {
 	// Ports. The repository here is the in-memory implementation, which is the
 	// one this work package owns; the table-backed implementation arrives with
 	// its own IaC, execution role and access-pattern fixtures.
-	articles := outbound.NewMemoryArticleRepository()
+	articles, err := outbound.NewMemoryArticleRepository(cfg.cell)
+	if err != nil {
+		return err
+	}
 
 	// The cover-asset port. Media and Documents does not exist yet, so the
 	// default is the empty gateway that validates nothing and therefore refuses
@@ -160,10 +198,13 @@ func run(log *slog.Logger) error {
 		MaxStaleness: cfg.admissionStaleness,
 		MaxBodyBytes: cfg.maxBodyBytes,
 		Logger:       log,
+		CursorKeys:   cfg.cursorKeys,
 	})
 	if err != nil {
 		return err
 	}
+	log.Warn("content-editorial-api: page cursors are signed with keys from the environment; this is the development key source, not a secret store",
+		slog.Any("cursorKeyIds", cfg.cursorKeys.KeyIds()))
 
 	// The routes are wrapped only when the local development principal source
 	// is enabled. Unwrapped, the handler finds no principal and refuses every

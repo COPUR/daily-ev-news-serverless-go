@@ -36,12 +36,41 @@ type Service struct {
 	media    MediaGateway
 	clock    sk.Clock
 	ids      sk.IdGenerator
+
+	// The reading ports (ADR-0034) are optional: a composition root that
+	// wires none serves articles exactly as before, and every reading
+	// command answers misconfigured. speech may be nil even when readings
+	// are wired; synthesis then answers unavailable, and the rest of the
+	// reading's lifecycle — its script, its listing — still works.
+	readings ReadingRepository
+	audio    AudioObjectStore
+	speech   SpeechSynthesizer
+}
+
+// Option configures a Service beyond its required ports.
+type Option func(*Service) error
+
+// WithReadings wires the article-reading ports (ADR-0034 decisions 5 and 9).
+// The repository and the audio store are required together; the synthesizer
+// may be nil, in which case a synthesis request answers ErrSpeechUnavailable
+// and nothing else about readings changes.
+func WithReadings(readings ReadingRepository, audio AudioObjectStore, speech SpeechSynthesizer) Option {
+	return func(s *Service) error {
+		switch {
+		case readings == nil:
+			return newError(CodeMisconfigured, "the reading repository port is not wired")
+		case audio == nil:
+			return newError(CodeMisconfigured, "the audio object store port is not wired")
+		}
+		s.readings, s.audio, s.speech = readings, audio, speech
+		return nil
+	}
 }
 
 // NewService wires the ports. Nothing request-, user-, tenant- or
 // secret-specific is held here: one Service serves every tenant, and the scope
 // arrives with each call.
-func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, ids sk.IdGenerator) (*Service, error) {
+func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, ids sk.IdGenerator, opts ...Option) (*Service, error) {
 	switch {
 	case articles == nil:
 		return nil, newError(CodeMisconfigured, "the article repository port is not wired")
@@ -52,7 +81,16 @@ func NewService(articles ArticleRepository, media MediaGateway, clock sk.Clock, 
 	case ids == nil:
 		return nil, newError(CodeMisconfigured, "no id generator was injected")
 	}
-	return &Service{articles: articles, media: media, clock: clock, ids: ids}, nil
+	s := &Service{articles: articles, media: media, clock: clock, ids: ids}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, newError(CodeMisconfigured, "a nil option was passed")
+		}
+		if err := opt(s); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // scopeFor derives the scope for one call and checks the grant it needs. It is
@@ -88,21 +126,43 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.G
 	return scope, nil
 }
 
-func provenanceFor(actorId string, model ModelAttribution) (domain.Provenance, error) {
+// provenanceFor records who wrote a draft or a revision.
+//
+// A model attribution records model provenance. Otherwise the author is the
+// admitted subject, and whether that subject is a person or a platform service
+// is read from the context, never declared by the caller: a service principal
+// is recorded as a service, so its text can never be mistaken for a person's
+// (P-23).
+func provenanceFor(tctx sk.TenantContext, model ModelAttribution) (domain.Provenance, error) {
 	if model.IsSet() {
-		p, err := domain.ModelProvenance(model.Provider, model.Model, model.Mode)
-		if err != nil {
-			return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "model attribution is incomplete")
-		}
-		return p, nil
+		return modelProvenance(model)
 	}
-	actor, err := domain.ParseActorId(actorId)
+	actor, err := domain.ParseActorId(tctx.Subject())
 	if err != nil {
-		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the command names no valid actor")
+		return domain.Provenance{}, wrapError(CodeNotAdmitted, err, "the admitted context names no author")
+	}
+	if tctx.IsSystem() {
+		return serviceProvenance(actor)
 	}
 	p, err := domain.HumanProvenance(actor)
 	if err != nil {
-		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the command names no valid actor")
+		return domain.Provenance{}, wrapError(CodeNotAdmitted, err, "the admitted context names no author")
+	}
+	return p, nil
+}
+
+func modelProvenance(model ModelAttribution) (domain.Provenance, error) {
+	p, err := domain.ModelProvenance(model.Provider, model.Model, model.Mode)
+	if err != nil {
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "model attribution is incomplete")
+	}
+	return p, nil
+}
+
+func serviceProvenance(service domain.ActorId) (domain.Provenance, error) {
+	p, err := domain.ServiceProvenance(service)
+	if err != nil {
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the service identity is not a valid actor")
 	}
 	return p, nil
 }
@@ -139,7 +199,7 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+	provenance, err := provenanceFor(tctx, cmd.Model)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -148,7 +208,7 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	if err := s.articles.Create(ctx, scope, article, events); err != nil {
+	if err := s.articles.Create(ctx, scope, tctx.Epochs(), article, events); err != nil {
 		return ArticleResult{}, err
 	}
 	return result(article), nil
@@ -156,13 +216,24 @@ func (s *Service) Draft(ctx context.Context, tctx sk.TenantContext, cmd DraftCom
 
 // NormalizeRawItem turns one collected raw item into an article.
 //
-// It is idempotent on the raw item: delivery of the collection fact is at least
-// once, and an article per delivery would give a tenant three copies of one
-// story. Rather than a de-duplication table, the article's identity is derived
-// from the raw item's, so the second attempt collides on a key that already
-// exists and the existing article is returned.
+// It is idempotent twice over, because delivery of the collection fact is at
+// least once and an article per delivery would give a tenant three copies of
+// one story:
+//
+//   - The message. The inbox claim of the fact that delivered the item commits
+//     in the same transaction as the article (ADR-0003 clause 7, ADR-0004
+//     clause 6). A redelivery of that message loses the claim's conditional
+//     write, writes nothing, and is answered with the article it produced.
+//   - The item. The article's identity is derived from the raw item's
+//     (ADR-0026 decision 3), so the same item arriving in a different message
+//     collides on a key that already exists, and the existing article is
+//     returned if it came from the same place.
 func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, cmd NormalizeRawItemCommand) (ArticleResult, error) {
 	scope, err := s.scopeFor(tctx, cmd.AssertedTenant, GrantEditorial)
+	if err != nil {
+		return ArticleResult{}, err
+	}
+	claim, err := NewInboxClaim(ConsumerRawItemNormalizer, cmd.MessageId)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -182,7 +253,11 @@ func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, c
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+	// Normalization is a platform service translating what was collected; no
+	// person wrote the result, whoever's context the run was admitted under. So
+	// the provenance is the service's by construction of this use case, not by
+	// what the caller declares.
+	provenance, err := normalizationProvenance(cmd)
 	if err != nil {
 		return ArticleResult{}, err
 	}
@@ -191,15 +266,17 @@ func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, c
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	err = s.articles.Create(ctx, scope, article, events)
-	if err == nil {
+	err = s.articles.CreateWithClaim(ctx, scope, tctx.Epochs(), claim, article, events)
+	switch {
+	case err == nil:
 		return result(article), nil
-	}
-	if !errors.Is(err, ErrAlreadyExists) {
+	case errors.Is(err, ErrAlreadyConsumed), errors.Is(err, ErrAlreadyExists):
+		// Either this message was applied before, or this item was normalized
+		// under another message. Nothing was written; the caller asked for
+		// this raw item to be an article, and it is.
+	default:
 		return ArticleResult{}, err
 	}
-	// The item was already normalized. Return what exists rather than a
-	// refusal: the caller asked for this raw item to be an article, and it is.
 	existing, loadErr := s.articles.Load(ctx, scope, id)
 	if loadErr != nil {
 		return ArticleResult{}, loadErr
@@ -212,6 +289,17 @@ func (s *Service) NormalizeRawItem(ctx context.Context, tctx sk.TenantContext, c
 			"an article already exists at the identity this raw item derives, with a different origin")
 	}
 	return result(existing), nil
+}
+
+func normalizationProvenance(cmd NormalizeRawItemCommand) (domain.Provenance, error) {
+	if cmd.Model.IsSet() {
+		return modelProvenance(cmd.Model)
+	}
+	service, err := domain.ParseActorId(cmd.NormalizedBy)
+	if err != nil {
+		return domain.Provenance{}, wrapError(CodeInvalidCommand, err, "the command names no normalizing service")
+	}
+	return serviceProvenance(service)
 }
 
 // articleIdFor derives an article identity from a raw item identity.
@@ -279,16 +367,32 @@ func (s *Service) mutate(
 	if err != nil {
 		return ArticleResult{}, err
 	}
-	if err := s.articles.Save(ctx, scope, article, domain.Version(expected), events); err != nil {
+	if err := s.articles.Save(ctx, scope, tctx.Epochs(), article, domain.Version(expected), events); err != nil {
 		return ArticleResult{}, err
 	}
 	return result(article), nil
 }
 
-func actorOf(rawActor string) (domain.ActorId, error) {
-	actor, err := domain.ParseActorId(rawActor)
+// person returns the admitted subject as the actor of an editorial decision,
+// refusing a service principal.
+//
+// The actor is never a command field. A command that named its own actor would
+// let one member record a decision as another, and the approval and its fact
+// would name someone who never made it (P-07, P-21; ADR-0025 decision 7 states
+// the same rule for Newsletter). Submission, rejection, approval, withdrawal,
+// publication and archival are decisions about what readers receive, so a
+// machine may draft here but may not decide (P-23).
+//
+// A service principal is refused exactly like a failed admission, for the same
+// reason scopeFor collapses its refusals.
+func person(tctx sk.TenantContext) (domain.ActorId, error) {
+	if tctx.IsSystem() {
+		return domain.ActorId{}, newError(CodeNotAdmitted,
+			"an editorial decision is a person's; a service principal cannot make it")
+	}
+	actor, err := domain.ParseActorId(tctx.Subject())
 	if err != nil {
-		return domain.ActorId{}, wrapError(CodeInvalidCommand, err, "the command names no valid actor")
+		return domain.ActorId{}, wrapError(CodeNotAdmitted, err, "the admitted context names nobody who could make this decision")
 	}
 	return actor, nil
 }
@@ -301,7 +405,7 @@ func (s *Service) Revise(ctx context.Context, tctx sk.TenantContext, cmd ReviseC
 			if err != nil {
 				return nil, err
 			}
-			provenance, err := provenanceFor(cmd.ActorId, cmd.Model)
+			provenance, err := provenanceFor(tctx, cmd.Model)
 			if err != nil {
 				return nil, err
 			}
@@ -313,7 +417,7 @@ func (s *Service) Revise(ctx context.Context, tctx sk.TenantContext, cmd ReviseC
 func (s *Service) SubmitForReview(ctx context.Context, tctx sk.TenantContext, cmd SubmitForReviewCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -325,7 +429,7 @@ func (s *Service) SubmitForReview(ctx context.Context, tctx sk.TenantContext, cm
 func (s *Service) Reject(ctx context.Context, tctx sk.TenantContext, cmd RejectCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -339,7 +443,7 @@ func (s *Service) Reject(ctx context.Context, tctx sk.TenantContext, cmd RejectC
 func (s *Service) Approve(ctx context.Context, tctx sk.TenantContext, cmd ApproveCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, scope sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -371,7 +475,7 @@ func (s *Service) Approve(ctx context.Context, tctx sk.TenantContext, cmd Approv
 func (s *Service) WithdrawApproval(ctx context.Context, tctx sk.TenantContext, cmd WithdrawApprovalCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -383,7 +487,7 @@ func (s *Service) WithdrawApproval(ctx context.Context, tctx sk.TenantContext, c
 func (s *Service) Publish(ctx context.Context, tctx sk.TenantContext, cmd PublishCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -395,7 +499,7 @@ func (s *Service) Publish(ctx context.Context, tctx sk.TenantContext, cmd Publis
 func (s *Service) Archive(ctx context.Context, tctx sk.TenantContext, cmd ArchiveCommand) (ArticleResult, error) {
 	return s.mutate(ctx, tctx, cmd.AssertedTenant, cmd.ArticleId, cmd.ExpectedVersion,
 		func(a *domain.Article, _ sk.DataScope) ([]domain.Event, error) {
-			actor, err := actorOf(cmd.ActorId)
+			actor, err := person(tctx)
 			if err != nil {
 				return nil, err
 			}
@@ -461,7 +565,8 @@ func (s *Service) GetArticle(ctx context.Context, tctx sk.TenantContext, asserte
 }
 
 // ListByState is the listing query. The limit is clamped here, not trusted from
-// the caller.
+// the caller, and an unset window becomes the ListWindowDays days ending on the
+// day the injected clock reads.
 func (s *Service) ListByState(ctx context.Context, tctx sk.TenantContext, assertedTenant, rawState string, page PageRequest) (SummaryPage, error) {
 	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
 	if err != nil {
@@ -476,6 +581,15 @@ func (s *Service) ListByState(ctx context.Context, tctx sk.TenantContext, assert
 	}
 	if page.Limit > MaxPageLimit {
 		page.Limit = MaxPageLimit
+	}
+	if page.Until.IsZero() {
+		page.Until = s.clock.Now()
+	}
+	if page.Since.IsZero() {
+		page.Since = page.Until.AddDate(0, 0, -(ListWindowDays - 1))
+	}
+	if _, err := page.Days(); err != nil {
+		return SummaryPage{}, err
 	}
 	return s.articles.ListByState(ctx, scope, state, page)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -25,19 +26,43 @@ type rig struct {
 	t     *testing.T
 	pair  tenanttest.Pair
 	store *outbound.Store
+	refs  *outbound.ReferenceStore
 	svc   *application.Service
 	now   time.Time
+}
+
+// testCell is the cell every store in these tests commits in.
+func testCell(t *testing.T) keygrammar.CellId {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatalf("ParseCellId: %v", err)
+	}
+	return cell
+}
+
+func newStores(t *testing.T) (*outbound.Store, *outbound.ReferenceStore) {
+	t.Helper()
+	store, err := outbound.NewStore(testCell(t))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	refs, err := outbound.NewReferenceStore(testCell(t))
+	if err != nil {
+		t.Fatalf("NewReferenceStore: %v", err)
+	}
+	return store, refs
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
-	svc, err := application.NewService(store.Policies(), store.Definitions(), store.Runs(), p.Clock, p.Ids)
+	store, refs := newStores(t)
+	svc, err := application.NewService(store.Policies(), refs.Definitions(), store.Runs(), p.Clock, p.Ids)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	return &rig{t: t, pair: p, store: store, svc: svc, now: p.Now}
+	return &rig{t: t, pair: p, store: store, refs: refs, svc: svc, now: p.Now}
 }
 
 func (r *rig) compliance() application.ComplianceInput {
@@ -114,87 +139,53 @@ func TestTheSliceCollectsAndAnnouncesWhatItCollected(t *testing.T) {
 		t.Fatalf("final state = %s", done.State)
 	}
 
-	// The outbox holds every fact in order, and exactly two of them are in the
-	// integration catalogue.
-	pending, err := r.store.PendingOutbox(r.pair.A.Scope)
+	// Every event is a row in its own aggregate's partition, in version and
+	// ordinal order, and exactly the two catalogued facts pend.
+	policyRows, err := r.store.PolicyOutbox(ctx, r.pair.A.Scope, mustPolicyId(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) < 5 {
-		t.Fatalf("outbox holds %d facts, want the policy, run and item facts", len(pending))
+	runRows, err := r.store.RunOutbox(ctx, r.pair.A.Scope, mustRunId(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i := 1; i < len(pending); i++ {
-		if pending[i-1].Sequence >= pending[i].Sequence {
-			t.Fatal("the outbox is not in order, so a replay would reorder the facts")
-		}
+	var names []string
+	for _, row := range append(policyRows, runRows...) {
+		names = append(names, row.SK+" "+row.EventName)
+	}
+	want := []string{
+		"OUTBOX#V#00000000000000000001#000 " + domain.EventSourcePolicyRegistered,
+		"OUTBOX#V#00000000000000000002#000 " + domain.EventSourcePolicyEnabled,
+		"OUTBOX#V#00000000000000000001#000 " + domain.EventRunAccepted,
+		"OUTBOX#V#00000000000000000002#000 " + domain.EventRunStarted,
+		"OUTBOX#V#00000000000000000003#000 " + domain.EventRawItemAccepted,
+		"OUTBOX#V#00000000000000000004#000 " + domain.EventRunCompleted,
+	}
+	if strings.Join(names, ";") != strings.Join(want, ";") {
+		t.Fatalf("outbox rows = %v, want %v", names, want)
 	}
 
-	origin := outbound.Origin{Placement: tenanttest.CellPrimary, AuthorityEpoch: 5, TenantEpoch: 2}
 	exported := map[string]int{}
-	for _, e := range r.replayEvents(ctx, tctx, tenant) {
-		pub, ok, err := outbound.ToIntegrationEvent(r.pair.A.Scope, origin, "evt_0000000000000001", e)
+	fences := tctx.Epochs()
+	for _, fact := range allPending(t, r.store, r.now) {
+		msg, err := r.store.LoadPending(ctx, fact.Scope(), fact.Key)
 		if err != nil {
-			t.Fatalf("%s: %v", e.EventName(), err)
+			t.Fatalf("LoadPending %s: %v", fact.EventId, err)
 		}
-		if !ok {
-			continue
+		env := msg.Envelope
+		exported[env.EventType]++
+		if env.Scope.TenantId != tenant || env.Authority.Context != "acquisition" ||
+			env.Authority.Epoch != fences.Authority || env.Scope.TenantEpoch != fences.Lifecycle ||
+			env.Routing.ProducerCellId != tenanttest.CellPrimary {
+			t.Errorf("%s was not rendered from the commit's scope, fences and cell: %+v", env.EventType, env)
 		}
-		exported[pub.Envelope.EventType]++
-		raw, err := events.Encode(pub.Envelope, pub.Payload)
-		if err != nil {
-			t.Fatalf("encoding %s: %v", pub.Envelope.EventType, err)
-		}
-		decoded, err := events.Decode(raw)
-		if err != nil {
-			t.Fatalf("decoding %s: %v", pub.Envelope.EventType, err)
-		}
-		if decoded.Scope.TenantId != tenant || decoded.Authority.Context != "acquisition" {
-			t.Errorf("%s carries the wrong provenance: %+v", pub.Envelope.EventType, decoded.Scope)
+		if want, err := outbound.EventIdFor(fact.Key); err != nil || env.EventId != want || fact.EventId != want {
+			t.Errorf("%s carries event id %s, want the derived %s (%v)", env.EventType, env.EventId, want, err)
 		}
 	}
-	if exported[events.RawItemAccepted] != 1 || exported[events.AcquisitionRunCompleted] != 1 {
+	if exported[events.RawItemAccepted] != 1 || exported[events.AcquisitionRunCompleted] != 1 || len(exported) != 2 {
 		t.Errorf("exported facts = %v, want one of each catalogued fact", exported)
 	}
-}
-
-// replayEvents drives the aggregate again to get the domain events, because the
-// outbox stores records rather than the events themselves.
-func (r *rig) replayEvents(ctx context.Context, tctx sk.TenantContext, tenant string) []domain.Event {
-	r.t.Helper()
-	policy, err := r.store.LoadPolicy(ctx, r.pair.A.Scope, mustPolicyId(r.t))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	runId, err := domain.ParseRunId(runIdRaw)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	run, err := r.store.LoadRun(ctx, r.pair.A.Scope, runId)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	itemId, err := domain.ParseRawItemId(itemIdRaw)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	// Rebuild an equivalent run so the events can be observed directly.
-	fresh, accepted, err := domain.AcceptRun(runId, policy, nil, run.BatchLimit(), r.now)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	started, err := fresh.Start(fresh.Version(), r.now)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	item, err := fresh.AcceptItem(itemId, "item-1", sk.ContentHashOf([]byte("the bytes that were read")), "raw", r.now, fresh.Version(), r.now)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	finished, err := fresh.Complete(fresh.Version(), r.now)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return append(append(append(accepted, started...), item...), finished...)
 }
 
 func mustPolicyId(t *testing.T) domain.SourcePolicyId {

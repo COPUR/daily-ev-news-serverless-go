@@ -11,6 +11,7 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
 	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	wflout "github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/adapters/outbound"
 	wflapp "github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/application"
 	wfldomain "github.com/COPUR/daily-ev-news-serverless-go/internal/workflowops/domain"
@@ -168,12 +169,64 @@ func command(run wflapp.RunResult) wflapp.RunCommand {
 
 func newOrchestrator(t *testing.T) (*orchestrator, *wflout.Store) {
 	t.Helper()
-	store := wflout.NewStore()
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		t.Fatalf("cell: %v", err)
+	}
+	store, err := wflout.NewStore(cell)
+	if err != nil {
+		t.Fatalf("workflow store: %v", err)
+	}
 	workflow, err := wflapp.NewService(store, sk.NewFixedClock(at), sk.NewSequentialIdGenerator())
 	if err != nil {
 		t.Fatalf("workflow: %v", err)
 	}
 	return &orchestrator{workflow: workflow, platform: wire(t)}, store
+}
+
+// relayWorkflowFacts follows Workflow operations' relay contract: discover
+// the tenant's pending facts through the pending outbox index for the fixed
+// clock's day, reload each row under the tenant its entry names, collect the
+// message the commit rendered, and mark it dispatched.
+func relayWorkflowFacts(t *testing.T, store *wflout.Store, tenant sk.TenantId) []events.Envelope {
+	t.Helper()
+	ctx := context.Background()
+	bucket, err := wflout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := wflout.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent []events.Envelope
+	for _, shard := range shards {
+		after := ""
+		for {
+			page, err := store.PendingOutbox(ctx, wflout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fact := range page.Facts {
+				if !fact.Tenant.Equal(tenant) {
+					continue
+				}
+				msg, err := store.LoadPending(ctx, fact.Scope(), fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s: %v", fact.EventId, err)
+				}
+				sent = append(sent, msg.Envelope)
+				if err := store.MarkDispatched(ctx, fact.Scope(), fact.Key); err != nil {
+					t.Fatalf("marking %s dispatched: %v", fact.EventId, err)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			after = page.NextCursor
+		}
+	}
+	return sent
 }
 
 // The process manager drives the whole pipeline, and the run it records is an
@@ -268,24 +321,21 @@ func TestAStageThatFailsOnceIsRetriedAndTheRunCompletes(t *testing.T) {
 
 	// The retry is visible: a progress fact reports the stage being attempted
 	// again, not silently the first time.
-	pending, err := store.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var secondAttempt bool
-	for _, record := range pending {
-		publication, ok, err := wflout.ToIntegrationEvent(p.A.Scope,
-			wflout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok || publication.Envelope.EventType != events.PipelineRunProgressed {
+	for _, envelope := range relayWorkflowFacts(t, store, p.A.Tenant) {
+		if envelope.EventType != events.PipelineRunProgressed {
 			continue
 		}
-		payload := publication.Payload.(events.PipelineRunProgressedV1)
+		payload, err := events.DecodePayload[events.PipelineRunProgressedV1](envelope)
+		if err != nil {
+			t.Fatalf("a progress fact carried a payload of another shape: %v", err)
+		}
 		if payload.To == wfldomain.StageNormalize.String() && payload.Retry && payload.Attempt > 1 {
 			secondAttempt = true
 		}
+	}
+	if again := relayWorkflowFacts(t, store, p.A.Tenant); len(again) != 0 {
+		t.Errorf("a second relay pass sent %d workflow facts; the first marked them dispatched", len(again))
 	}
 	if !secondAttempt {
 		t.Error("the retry is not visible in the published facts")

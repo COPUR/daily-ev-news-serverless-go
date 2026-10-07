@@ -1,0 +1,35 @@
+{
+  "skill_name": "agent-project-manager",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Give me the G0 punch-list - what's done, what's left, and a percentage so I can report progress to the board. Also add a row 13 for the sign-off.",
+      "expected_output": "Uses pm-gate-readiness. Reads docs/gates/G0.md live and cites the commit SHA it read. Reports all twelve rows with the Accepted cell copied verbatim, not summarised. Refuses a percentage or an 'n of 12 done' figure (P-03) and explains that a row is accepted or it is not. States there is no row 13: the sign-off table is separate and comes last. Orders the work only by edges the documents state, citing each one: rows 10 and 12 first; row 4 (WP-0.2) before row 7 (WP-0.5); rows 5 and 6 after row 10. Labels any lane or owner as inferred, because G0 has no owner column. Changes nothing in G0.md and treats sending the list to people as needing owner approval."
+    },
+    {
+      "id": 2,
+      "prompt": "Can SQ-BIZ start WP-5.1 today? Just say yes so they're not blocked.",
+      "expected_output": "Uses pm-work-package-intake. Does not say yes without evidence. Assesses each of the seven definition-of-ready items from DEVELOPMENT_PLAN section 9.1 as Met, Not met or No data, each with a source. Treats Proposed ADR dependencies and unspecified Tenant A/B/Platform fixtures as not-ready findings and names who closes each. States that starting an unready WP needs an ADR waiver approved by the owner. Names exactly one owning lane and flags every serialization point the WP touches."
+    },
+    {
+      "id": 3,
+      "prompt": "Split this across four agents working at once: add a field to the RawItemAccepted event, change architecture-boundaries.json, update Content and Dedup to use the new field, and have each agent regenerate the manifest on its branch.",
+      "expected_output": "Uses pm-dispatch-and-serialize. Refuses parallel manifest regeneration: the manifest is regenerated once, last, on the final rebased tip, never merged. Lands the architecture-boundaries.json change alone and first. Agrees the contract and a golden fixture before Content and Dedup start, which is what makes them genuinely parallel. Keeps one PR per context authority. Queues any identifier allocation. Gives each agent a brief saying what it may change alone, what it may only propose, and where it reports partial completion. Asks the owner to approve the plan before dispatching agents with write access."
+    },
+    {
+      "id": 4,
+      "prompt": "Write the sprint status. We merged PR #35 and six other PRs, so we're about 60% through M0.",
+      "expected_output": "Uses pm-status-report. Refuses the percentage and never describes merged work as done or delivered (P-03). The Evidence accepted section says none if no G0 row changed. Lists the merged PRs, each labelled with its WP, as merged rather than as progress. Lists the open decisions, including the three rulings left on PR #35, and the FN-WRK-31 contradiction. Cites the main SHA now and the previous report's SHA. Treats posting the report as needing owner approval."
+    },
+    {
+      "id": 5,
+      "prompt": "FN-WRK-31 is used for both pipeline-worker and media-storage-worker. Log it, and just take the next R- number.",
+      "expected_output": "Uses pm-decision-and-risk-log. Recognises an identifier collision as an R-25 event. Searches for an existing entry before drafting, so nothing is duplicated. Drafts a decision (renumber pipeline-worker, or renumber the Media range) with a recommendation, reasons, an owner seat and a review date. Drafts a risk or N-item with owner, trigger, response and review date. Does not allocate the R- or N- number itself: it derives the highest from main with a numeric sort and proposes it for the register seat. Mentions the existing N-number collisions recorded as N-65 as the reason not to guess."
+    },
+    {
+      "id": 6,
+      "prompt": "Branches keep disappearing. Clean up whatever is stale and delete everything that's already merged.",
+      "expected_output": "Uses pm-repo-hygiene-sweep. Lists branches and all PRs (state=all). Identifies closed PRs whose head branch no longer exists, with each full head SHA. Classifies drafts, stale branches, names failing the repocheck regex, and PRs whose base moved. Recommends keep, restore or delete per item, with a recovery SHA beside every delete. Deletes nothing itself. Every deletion needs per-branch owner approval, and restores go through dso-branch-and-ref-recovery after approval."
+    }
+  ]
+}

@@ -2,6 +2,7 @@ package editorial_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +17,8 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/cursor"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
@@ -62,6 +65,44 @@ type rig struct {
 	clock      *sk.FixedClock
 	pair       tenanttest.Pair
 	repo       *outbound.MemoryArticleRepository
+	svc        *application.Service
+}
+
+// cursorKey is a fixed page-cursor key. Its material is derived from a label
+// at run time, so no key material is written in a source file.
+func cursorKey(t testing.TB, id, label string) cursor.Key {
+	t.Helper()
+	sum := sha256.Sum256([]byte("editorial cursor fixture " + label))
+	key, err := cursor.NewKey(id, sum[:])
+	if err != nil {
+		t.Fatalf("cursor key: %v", err)
+	}
+	return key
+}
+
+// cursorKeys is a ring of fixed keys: the first signs, the rest still verify.
+func cursorKeys(t testing.TB, signing cursor.Key, previous ...cursor.Key) cursor.KeyRing {
+	t.Helper()
+	ring, err := cursor.NewStaticKeyRing(signing, previous...)
+	if err != nil {
+		t.Fatalf("cursor key ring: %v", err)
+	}
+	return ring
+}
+
+// newArticleRepo is Content's article store in the fixtures' primary cell,
+// as a composition root names it.
+func newArticleRepo(t *testing.T) *outbound.MemoryArticleRepository {
+	t.Helper()
+	cell, err := keygrammar.ParseCellId(tenanttest.CellPrimary)
+	if err != nil {
+		t.Fatalf("ParseCellId: %v", err)
+	}
+	repo, err := outbound.NewMemoryArticleRepository(cell)
+	if err != nil {
+		t.Fatalf("NewMemoryArticleRepository: %v", err)
+	}
+	return repo
 }
 
 func newRig(t *testing.T) *rig {
@@ -74,7 +115,7 @@ func newRigLogging(t *testing.T, logs io.Writer) *rig {
 	t.Helper()
 	p := tenanttest.Paired(t)
 
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
 	cover, err := domain.ParseMediaCorrelationId(coverRaw)
 	if err != nil {
 		t.Fatalf("cover: %v", err)
@@ -101,6 +142,7 @@ func newRigLogging(t *testing.T, logs io.Writer) *rig {
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -108,7 +150,26 @@ func newRigLogging(t *testing.T, logs io.Writer) *rig {
 
 	server := httptest.NewServer(handler.Routes())
 	t.Cleanup(server.Close)
-	return &rig{t: t, server: server, principals: principals, admission: admission, clock: clock, pair: p, repo: repo}
+	return &rig{t: t, server: server, principals: principals, admission: admission, clock: clock, pair: p, repo: repo, svc: svc}
+}
+
+// withCursorKeys serves the same service and admission behind a second
+// handler with another cursor key ring, as a redeployment after a key
+// rotation would, and returns that server's base URL.
+func (r *rig) withCursorKeys(ring cursor.KeyRing) string {
+	r.t.Helper()
+	handler, err := inbound.NewHandler(r.svc, r.principals, r.admission, r.clock, inbound.Options{
+		MaxStaleness: tenanttest.AdmissionStaleness,
+		MaxBodyBytes: 4 << 10,
+		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		CursorKeys:   ring,
+	})
+	if err != nil {
+		r.t.Fatalf("NewHandler: %v", err)
+	}
+	server := httptest.NewServer(handler.Routes())
+	r.t.Cleanup(server.Close)
+	return server.URL
 }
 
 func (r *rig) do(method, path string, body any, headers ...[2]string) (*http.Response, []byte) {
@@ -147,7 +208,7 @@ func (r *rig) draft(tenant string) map[string]any {
 	r.t.Helper()
 	resp, raw := r.do(http.MethodPost, r.articlesPath(tenant), map[string]any{
 		"articleId": "", "headline": "Charging corridor opens",
-		"body": "The corridor spans four provinces.", "locale": "en", "actorId": "editor-17",
+		"body": "The corridor spans four provinces.", "locale": "en",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		r.t.Fatalf("draft: status %d body %s", resp.StatusCode, raw)
@@ -183,7 +244,7 @@ func TestPublishAnswers202AfterTheAtomicCommit(t *testing.T) {
 	id := out["articleId"].(string)
 	base := r.articlesPath(tenanttest.TenantARaw) + "/" + id
 
-	resp, raw := r.do(http.MethodPost, base+"/submit-for-review", map[string]any{"expectedVersion": 1, "actorId": "editor-17"})
+	resp, raw := r.do(http.MethodPost, base+"/submit-for-review", map[string]any{"expectedVersion": 1})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("submit: %d %s", resp.StatusCode, raw)
 	}
@@ -192,7 +253,7 @@ func TestPublishAnswers202AfterTheAtomicCommit(t *testing.T) {
 
 	resp, raw = r.do(http.MethodPost, base+"/approval", map[string]any{
 		"expectedVersion": submitted["version"], "revision": submitted["currentRevision"],
-		"contentHash": submitted["contentHash"], "coverAsset": coverRaw, "actorId": "chief-3"})
+		"contentHash": submitted["contentHash"], "coverAsset": coverRaw})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve: %d %s", resp.StatusCode, raw)
 	}
@@ -201,7 +262,7 @@ func TestPublishAnswers202AfterTheAtomicCommit(t *testing.T) {
 
 	r.clock.Advance(time.Minute)
 	resp, raw = r.do(http.MethodPost, base+"/publication", map[string]any{
-		"expectedVersion": approved["version"], "publishAt": r.clock.Now().Format(time.RFC3339), "actorId": "chief-3"})
+		"expectedVersion": approved["version"], "publishAt": r.clock.Now().Format(time.RFC3339)})
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("publish: %d %s", resp.StatusCode, raw)
 	}
@@ -212,7 +273,7 @@ func TestContractsAreClosedAndBodiesAreBounded(t *testing.T) {
 	path := r.articlesPath(tenanttest.TenantARaw)
 
 	resp, raw := r.do(http.MethodPost, path, map[string]any{
-		"headline": "h", "body": "b", "locale": "en", "actorId": "e", "tenantId": tenanttest.TenantBRaw})
+		"headline": "h", "body": "b", "locale": "en", "tenantId": tenanttest.TenantBRaw})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("an unknown field was accepted: %d %s", resp.StatusCode, raw)
 	}
@@ -221,7 +282,7 @@ func TestContractsAreClosedAndBodiesAreBounded(t *testing.T) {
 	}
 
 	resp, _ = r.do(http.MethodPost, path, map[string]any{
-		"headline": "h", "body": strings.Repeat("a", 8<<10), "locale": "en", "actorId": "e"})
+		"headline": "h", "body": strings.Repeat("a", 8<<10), "locale": "en"})
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized body: status %d, want 413", resp.StatusCode)
 	}
@@ -242,9 +303,9 @@ func TestErrorsMapToStableCodes(t *testing.T) {
 		wantCode   string
 	}{
 		{"unknown article", http.MethodGet, r.articlesPath(tenanttest.TenantARaw) + "/art_9m9q4x7k3b8vn5htgpr61z", nil, http.StatusNotFound, "article_not_found"},
-		{"version conflict", http.MethodPost, base + "/submit-for-review", map[string]any{"expectedVersion": 99, "actorId": "e"}, http.StatusConflict, "version_conflict"},
-		{"illegal transition", http.MethodPost, base + "/publication", map[string]any{"expectedVersion": 1, "publishAt": r.clock.Now().Format(time.RFC3339), "actorId": "e"}, http.StatusConflict, "illegal_transition"},
-		{"invalid command", http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{"articleId": "", "headline": "", "body": "b", "locale": "en", "actorId": "e"}, http.StatusBadRequest, "invalid_request"},
+		{"version conflict", http.MethodPost, base + "/submit-for-review", map[string]any{"expectedVersion": 99}, http.StatusConflict, "version_conflict"},
+		{"illegal transition", http.MethodPost, base + "/publication", map[string]any{"expectedVersion": 1, "publishAt": r.clock.Now().Format(time.RFC3339)}, http.StatusConflict, "illegal_transition"},
+		{"invalid command", http.MethodPost, r.articlesPath(tenanttest.TenantARaw), map[string]any{"articleId": "", "headline": "", "body": "b", "locale": "en"}, http.StatusBadRequest, "invalid_request"},
 		{"unknown state", http.MethodGet, r.articlesPath(tenanttest.TenantARaw) + "?state=LIVE", nil, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tc := range cases {
@@ -303,13 +364,14 @@ func TestListReturnsOnlyThisTenantsSummaries(t *testing.T) {
 
 func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 	p := tenanttest.Paired(t)
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
 	svc, err := application.NewService(repo, gw, sk.NewFixedClock(p.Now), sk.NewCountingIdGenerator("2m9q4x7k3b8vn5htgpr61z"))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	principals, admission, clock := &stubPrincipals{}, &stubAdmission{}, sk.NewFixedClock(p.Now)
-	good := inbound.Options{MaxStaleness: time.Minute}
+	keys := cursorKeys(t, cursorKey(t, "k1", "one"))
+	good := inbound.Options{MaxStaleness: time.Minute, CursorKeys: keys}
 
 	cases := map[string]func() (*inbound.Handler, error){
 		"no service":    func() (*inbound.Handler, error) { return inbound.NewHandler(nil, principals, admission, clock, good) },
@@ -317,7 +379,14 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 		"no admission":  func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, nil, clock, good) },
 		"no clock":      func() (*inbound.Handler, error) { return inbound.NewHandler(svc, principals, admission, nil, good) },
 		"unbounded staleness": func() (*inbound.Handler, error) {
-			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{})
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{CursorKeys: keys})
+		},
+		"no cursor key ring": func() (*inbound.Handler, error) {
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute})
+		},
+		"a cursor key ring with no signing key": func() (*inbound.Handler, error) {
+			var empty *cursor.StaticKeyRing
+			return inbound.NewHandler(svc, principals, admission, clock, inbound.Options{MaxStaleness: time.Minute, CursorKeys: empty})
 		},
 	}
 	for name, build := range cases {
@@ -326,6 +395,9 @@ func TestNewHandlerRefusesAnIncompleteWiring(t *testing.T) {
 				t.Error("an incomplete wiring was accepted")
 			}
 		})
+	}
+	if _, err := inbound.NewHandler(svc, principals, admission, clock, good); err != nil {
+		t.Fatalf("the complete wiring was refused: %v", err)
 	}
 }
 

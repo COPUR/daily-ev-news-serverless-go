@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"strconv"
 	"time"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -34,6 +36,49 @@ func ParseClusterId(raw string) (ClusterId, error) {
 
 func (c ClusterId) String() string { return c.value }
 func (c ClusterId) IsZero() bool   { return c.value == "" }
+
+// clusterIdAlphabet is the opaque-id alphabet the shared kernel validates:
+// Crockford base32 in lower case without i, l, o and u. It has 32 symbols, so a
+// byte modulo its length is uniform.
+const clusterIdAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+
+// ClusterIdFor derives the id of the ordinal-th cluster (from one) that a pass
+// forms.
+//
+// Deriving rather than minting makes a pass a function of its identity and its
+// inputs: the same run over the same candidates names the same clusters. A
+// completion committed twice, because the answer to the first attempt was lost,
+// can then only name the decisions the first attempt named, and the member
+// reservation recognises them as its own instead of recording a second primary
+// decision for the same article. Nothing about the tenant enters the hash: the
+// id is stored under a tenant-leading key, so two tenants that happen to use one
+// run id derive identical cluster ids and are separated by scope alone, as
+// every other identifier here is.
+func ClusterIdFor(run RunId, ordinal int) (ClusterId, error) {
+	if run.IsZero() {
+		return ClusterId{}, newError(CodeInvalidId, "a cluster id is derived from the run that formed it")
+	}
+	if ordinal < 1 {
+		return ClusterId{}, newError(CodeInvalidId, "a pass numbers its clusters from one")
+	}
+	digest := sha256.Sum256([]byte("dedup-cluster:" + run.String() + "#" + strconv.Itoa(ordinal)))
+	body := make([]byte, sk.OpaqueIdBodyLength)
+	for i := range body {
+		body[i] = clusterIdAlphabet[int(digest[i])%len(clusterIdAlphabet)]
+	}
+	return ParseClusterId("dcl_" + string(body))
+}
+
+// ClusterIdsFor supplies [Cluster] with the ids [ClusterIdFor] derives for one
+// run, in call order. Each call to ClusterIdsFor starts again from the first,
+// so clustering the same inputs twice for one run names the same clusters.
+func ClusterIdsFor(run RunId) func() (ClusterId, error) {
+	ordinal := 0
+	return func() (ClusterId, error) {
+		ordinal++
+		return ClusterIdFor(run, ordinal)
+	}
+}
 
 // NewCluster records a decision over at least two members.
 //

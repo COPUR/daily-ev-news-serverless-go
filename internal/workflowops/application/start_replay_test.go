@@ -38,15 +38,18 @@ type sequencedRuns struct {
 	creates      int
 }
 
-func (s *sequencedRuns) LoadByKey(context.Context, sk.DataScope, domain.IdempotencyKey) (*domain.PipelineRun, error) {
+// The winner's claim carries the fingerprint of a request that named the
+// winner's id; the replay rule does not read it, so any stored fingerprint
+// gives the same answers.
+func (s *sequencedRuns) LoadByKey(context.Context, sk.DataScope, domain.IdempotencyKey) (application.KeyClaim, error) {
 	s.lookups++
 	if s.lookups <= s.missesBefore {
-		return nil, application.ErrNotFound
+		return application.KeyClaim{}, application.ErrNotFound
 	}
-	return s.winner, nil
+	return application.KeyClaim{Run: s.winner, Fingerprint: domain.StartRunFingerprint(s.winner.Id())}, nil
 }
 
-func (s *sequencedRuns) Create(context.Context, sk.DataScope, *domain.PipelineRun, []domain.Event) error {
+func (s *sequencedRuns) Create(context.Context, sk.DataScope, sk.Epochs, *domain.PipelineRun, domain.RequestFingerprint, []domain.Event) error {
 	s.creates++
 	return application.ErrAlreadyExists
 }

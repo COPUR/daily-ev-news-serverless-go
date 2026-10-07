@@ -1,218 +1,215 @@
 package outbound_test
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel/tenanttest"
 )
 
-// Every key this context builds leads with the tenant, and no key can be built
-// without one. That is what makes a cross-tenant query unwritable rather than
-// merely discouraged.
-func TestEveryKeyLeadsWithTheTenantAndNoneCanBeBuiltWithoutOne(t *testing.T) {
-	p := tenanttest.Paired(t)
-	prefix := p.A.Scope.String()
+const (
+	someRun     = "drn_4k7m2q9x3b8vn5htgpr61z"
+	someCluster = "dcl_2m9q4x7k3b8vn5htgpr61z"
+)
 
-	pk, err := outbound.PartitionKey(p.A.Scope)
-	if err != nil {
-		t.Fatalf("PartitionKey: %v", err)
-	}
-	outboxPk, err := outbound.OutboxPartitionKey(p.A.Scope)
-	if err != nil {
-		t.Fatalf("OutboxPartitionKey: %v", err)
-	}
-	for name, key := range map[string]string{"base": pk, "outbox": outboxPk} {
-		if !strings.HasPrefix(key, prefix) {
-			t.Errorf("the %s partition %q does not lead with the tenant", name, key)
-		}
-	}
-	if pk == outboxPk {
-		t.Error("the outbox shares a partition with the decisions")
-	}
-
-	// Tenant B builds different keys from the same call.
-	otherPk, err := outbound.PartitionKey(p.B.Scope)
+// partitionBuilders is every partition key builder this context has, each
+// called with the same identity whatever the scope, so only the scope can
+// separate what two tenants render.
+func partitionBuilders(t *testing.T) map[string]func(sk.DataScope) (string, error) {
+	t.Helper()
+	runId := runIdOf(t, someRun)
+	clusterId, err := domain.ParseClusterId(someCluster)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if otherPk == pk {
-		t.Error("two tenants build the same partition key")
-	}
-
-	// No scope, and the platform scope, build nothing.
-	for name, scope := range map[string]sk.DataScope{"unset": {}, "platform": sk.PlatformScope()} {
-		if _, err := outbound.PartitionKey(scope); err == nil {
-			t.Errorf("the %s scope built a partition key", name)
-		}
-		if _, err := outbound.OutboxPartitionKey(scope); err == nil {
-			t.Errorf("the %s scope built an outbox partition key", name)
-		}
-	}
-	if _, err := outbound.PartitionKey(sk.DataScope{}); !errors.Is(err, outbound.ErrUnscoped) {
-		t.Error("an unset scope did not report itself as unscoped")
-	}
-	unscoped := outbound.ErrUnscoped.Error()
-	if !strings.Contains(unscoped, "dedup_key_unscoped") {
-		t.Errorf("the key error does not name its code: %q", unscoped)
+	articleId := article(t, 1)
+	str := func(k keygrammar.PartitionKey, err error) (string, error) { return k.String(), err }
+	return map[string]func(sk.DataScope) (string, error){
+		"run":      func(s sk.DataScope) (string, error) { return str(outbound.RunKey(s, runId)) },
+		"cluster":  func(s sk.DataScope) (string, error) { return str(outbound.ClusterKey(s, clusterId)) },
+		"proposal": func(s sk.DataScope) (string, error) { return str(outbound.ProposalKey(s, clusterId)) },
+		"member":   func(s sk.DataScope) (string, error) { return str(outbound.MemberKey(s, articleId)) },
+		"article":  func(s sk.DataScope) (string, error) { return str(outbound.ArticleKey(s, articleId)) },
+		"inbox": func(s sk.DataScope) (string, error) {
+			return str(outbound.InboxPartitionKey(s, mustClaim(t, someEvent)))
+		},
 	}
 }
 
-// A sort key needs the identity it names, in the grammar it was defined with.
-func TestASortKeyNeedsTheIdentityItNames(t *testing.T) {
-	runId, err := domain.ParseRunId("drn_4k7m2q9x3b8vn5htgpr61z")
-	if err != nil {
-		t.Fatal(err)
-	}
-	clusterId, err := domain.ParseClusterId("dcl_2m9q4x7k3b8vn5htgpr61z")
-	if err != nil {
-		t.Fatal(err)
-	}
+const someEvent = "evt_2m9q4x7k3b8vn5htgpr61z"
 
-	for name, build := range map[string]func() (string, error){
-		"run":      func() (string, error) { return outbound.RunSortKey(runId) },
-		"cluster":  func() (string, error) { return outbound.ClusterSortKey(clusterId) },
-		"proposal": func() (string, error) { return outbound.ProposalSortKey(clusterId) },
-		"member":   func() (string, error) { return outbound.MemberSortKey(article(t, 1)) },
-		"outbox":   func() (string, error) { return outbound.OutboxSortKey(3, "dedup.run.completed.v1") },
-	} {
-		key, err := build()
-		if err != nil || key == "" {
-			t.Errorf("the %s sort key was not built: %q %v", name, key, err)
+// Every partition is the aggregate's own, in the ADR-0003 clause 2 grammar,
+// and leads with the tenant. The shapes are pinned here so a change to one is
+// a reviewed change to this test, not a side effect.
+func TestEveryPartitionIsTheAggregatesOwnAndLeadsWithTheTenant(t *testing.T) {
+	p := tenanttest.Paired(t)
+	tenant := "TENANT#" + tenanttest.TenantARaw
+	want := map[string]string{
+		"run":      tenant + "#RUN#" + someRun,
+		"cluster":  tenant + "#CLUSTER#" + someCluster,
+		"proposal": tenant + "#PROPOSAL#" + someCluster,
+		"member":   tenant + "#MEMBER#" + article(t, 1),
+		"article":  tenant + "#ARTICLE#" + article(t, 1),
+		// An inbox claim is a partition of its own (ADR-0004 clause 6); outbox
+		// rows are children of the run, cluster and proposal partitions above.
+		"inbox": tenant + "#INBOX#DEDUP_PROJECTOR#FACT#" + someEvent,
+	}
+	seen := map[string]string{}
+	for name, build := range partitionBuilders(t) {
+		got, err := build(p.A.Scope)
+		if err != nil {
+			t.Fatalf("the %s partition: %v", name, err)
+		}
+		if got != want[name] {
+			t.Errorf("the %s partition is %q, want %q", name, got, want[name])
+		}
+		if other, twice := seen[got]; twice {
+			t.Errorf("the %s and %s partitions are the same key %q", name, other, got)
+		}
+		seen[got] = name
+	}
+}
+
+// TestTenantIsolationIdenticalIdsRenderDistinctKeysForTenantAAndB builds every
+// key from identical identities for Tenant A and Tenant B. Only the scope
+// differs, and every key differs with it.
+func TestTenantIsolationIdenticalIdsRenderDistinctKeysForTenantAAndB(t *testing.T) {
+	p := tenanttest.Paired(t)
+	for name, build := range partitionBuilders(t) {
+		a, errA := build(p.A.Scope)
+		b, errB := build(p.B.Scope)
+		if errA != nil || errB != nil {
+			t.Fatalf("the %s partition: %v %v", name, errA, errB)
+		}
+		if a == b {
+			t.Errorf("tenants A and B render the same %s partition %q", name, a)
+		}
+		if !strings.HasPrefix(a, "TENANT#"+tenanttest.TenantARaw+"#") || !strings.HasPrefix(b, "TENANT#"+tenanttest.TenantBRaw+"#") {
+			t.Errorf("the %s partitions do not lead with their own tenant: %q %q", name, a, b)
 		}
 	}
+}
 
-	for name, build := range map[string]func() (string, error){
-		"run with no id":      func() (string, error) { return outbound.RunSortKey(domain.RunId{}) },
-		"cluster with no id":  func() (string, error) { return outbound.ClusterSortKey(domain.ClusterId{}) },
-		"proposal with no id": func() (string, error) { return outbound.ProposalSortKey(domain.ClusterId{}) },
-		"member with no id":   func() (string, error) { return outbound.MemberSortKey("") },
-		"member not an article": func() (string, error) {
-			return outbound.MemberSortKey("dcl_2m9q4x7k3b8vn5htgpr61z")
+// TestTenantIsolationEveryKeyBuilderRefusesThePlatformScope: duplicate
+// decisions are tenant-owned. The platform scope, and no scope at all, build
+// no key, so no platform or unscoped item can exist in this table.
+func TestTenantIsolationEveryKeyBuilderRefusesThePlatformScope(t *testing.T) {
+	p := tenanttest.Paired(t)
+	for name, build := range partitionBuilders(t) {
+		for scopeName, scope := range map[string]sk.DataScope{"platform": p.Platform.Scope, "unset": {}} {
+			key, err := build(scope)
+			if err == nil || key != "" {
+				t.Errorf("the %s scope built a %s partition %q", scopeName, name, key)
+				continue
+			}
+			if !errors.Is(err, outbound.ErrUnscoped) {
+				t.Errorf("the %s scope refused a %s key with an untyped error: %v", scopeName, name, err)
+			}
+			if scopeName == "platform" && !errors.Is(err, keygrammar.ErrScopeWrong) {
+				t.Errorf("the platform scope refusal of a %s key does not come from the key grammar: %v", name, err)
+			}
+		}
+	}
+	if !strings.Contains(outbound.ErrUnscoped.Error(), "dedup_key_unscoped") {
+		t.Errorf("the key error does not name its code: %q", outbound.ErrUnscoped.Error())
+	}
+}
+
+// A key needs the identity it names, in the grammar it was defined with.
+func TestAKeyNeedsTheIdentityItNames(t *testing.T) {
+	p := tenanttest.Paired(t)
+	scope := p.A.Scope
+	for name, build := range map[string]func() error{
+		"run with no id": func() error { _, err := outbound.RunKey(scope, domain.RunId{}); return err },
+		"cluster with no id": func() error {
+			_, err := outbound.ClusterKey(scope, domain.ClusterId{})
+			return err
 		},
-		"outbox with no event": func() (string, error) { return outbound.OutboxSortKey(1, "") },
+		"proposal with no id": func() error {
+			_, err := outbound.ProposalKey(scope, domain.ClusterId{})
+			return err
+		},
+		"member with no id":       func() error { _, err := outbound.MemberKey(scope, ""); return err },
+		"member not an article":   func() error { _, err := outbound.MemberKey(scope, someCluster); return err },
+		"article not an article":  func() error { _, err := outbound.ArticleKey(scope, someRun); return err },
+		"candidate at revision 0": func() error { _, err := outbound.CandidateSortKey(0); return err },
+		"candidate with no article": func() error {
+			_, err := outbound.CandidateIndexSortKey(domain.Candidate{})
+			return err
+		},
+		"cluster listing with no id": func() error {
+			_, err := outbound.ClusterIndexSortKey(domain.ClusterId{})
+			return err
+		},
+		"proposal listing with no id": func() error {
+			_, err := outbound.ProposalIndexSortKey(domain.ClusterId{})
+			return err
+		},
+		"outbox at version 0": func() error { _, err := outbound.OutboxSortKey(0, 0); return err },
+		"outbox ordinal 1000": func() error { _, err := outbound.OutboxSortKey(1, 1000); return err },
+		"inbox with no claim": func() error {
+			_, err := outbound.InboxPartitionKey(scope, application.InboxClaim{})
+			return err
+		},
 	} {
-		if _, err := build(); err == nil {
+		if err := build(); err == nil {
 			t.Errorf("a %s was accepted", name)
 		} else if !errors.Is(err, &outbound.KeyError{}) {
 			t.Errorf("a %s failed with an untyped error: %v", name, err)
 		}
 	}
 
-	// The sequence is zero-padded so lexical order is chronological order.
-	ninth, _ := outbound.OutboxSortKey(9, "e")
-	tenth, _ := outbound.OutboxSortKey(10, "e")
-	if !(ninth < tenth) {
-		t.Errorf("the outbox does not order chronologically: %q then %q", ninth, tenth)
+	// The outbox version is zero-padded so lexical order is version order.
+	ninth, _ := outbound.OutboxSortKey(9, 0)
+	tenth, _ := outbound.OutboxSortKey(10, 0)
+	if !(ninth.String() < tenth.String()) || tenth.String() != "OUTBOX#V#00000000000000000010#000" {
+		t.Errorf("the outbox does not order by version: %q then %q", ninth, tenth)
 	}
 }
 
-// A cluster read back is rebuilt through the aggregate, so storage cannot hand
-// back a decision the domain would refuse to make.
-func TestAStoredClusterIsReadBackThroughTheAggregate(t *testing.T) {
-	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
-	first := candidate(t, 1, "https://news.example/corridor", "Corridor opens", "One.", at)
-	second := candidate(t, 2, "https://news.example/corridor?ref=x", "Corridor opens", "Two.", at.Add(1))
-
-	id, err := domain.ParseClusterId("dcl_2m9q4x7k3b8vn5htgpr61z")
+// The sort keys: a candidate is a revision-ordinal child, and the candidate
+// listing orders by the fixed-width key time, so a whole second sorts before
+// the half second after it (the defect time.RFC3339Nano would introduce).
+func TestTheSortKeysUseTheChildFormAndTheFixedWidthKeyTime(t *testing.T) {
+	child, err := outbound.CandidateSortKey(7)
+	if err != nil || child.String() != "CANDIDATE#00000000000000000007" {
+		t.Errorf("the candidate child key is %q %v", child, err)
+	}
+	whole := candidate(t, 1, "https://news.example/a", "A", "One.", at)
+	half := candidate(t, 1, "https://news.example/a", "A", "One.", at.Add(500*time.Millisecond))
+	wholeKey, err := outbound.CandidateIndexSortKey(whole)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster, err := domain.NewCluster(p.A.Scope, id, []domain.Candidate{first, second}, at)
+	halfKey, err := outbound.CandidateIndexSortKey(half)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Clusters().SaveAll(context.Background(), p.A.Scope, []domain.DuplicateCluster{cluster}); err != nil {
-		t.Fatalf("SaveAll: %v", err)
+	if want := "LEARNED#2026-03-01T09:00:00.000000000Z#ARTICLE#" + article(t, 1); wholeKey.String() != want {
+		t.Errorf("the candidate listing key is %q, want %q", wholeKey, want)
 	}
-
-	back, err := store.Clusters().Load(context.Background(), p.A.Scope, id)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
+	if !(wholeKey.String() < halfKey.String()) {
+		t.Errorf("the candidate listing does not sort as time: %q then %q", wholeKey, halfKey)
 	}
-	if back.Size() != 2 || !back.Primary().Equal(cluster.Primary()) || !back.Scope().Equal(p.A.Scope) {
-		t.Errorf("the stored decision came back as %+v", back)
-	}
-
-	// Tenant B knows the id and still finds nothing.
-	if _, err := store.Clusters().Load(context.Background(), p.B.Scope, id); !application.IsNotFound(err) {
-		t.Errorf("tenant B loaded tenant A's cluster: %v", err)
-	}
-
-	// An article already spoken for cannot be claimed by a second cluster.
-	otherId, err := domain.ParseClusterId("dcl_7h3k9m2q4x8vn5btgpr61z")
+	clusterId, err := domain.ParseClusterId(someCluster)
 	if err != nil {
 		t.Fatal(err)
 	}
-	third := candidate(t, 3, "https://news.example/corridor?utm_id=y", "Corridor opens", "Three.", at.Add(2))
-	overlapping, err := domain.NewCluster(p.A.Scope, otherId, []domain.Candidate{second, third}, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Clusters().SaveAll(context.Background(), p.A.Scope, []domain.DuplicateCluster{overlapping}); !errors.Is(err, application.ErrAlreadyExists) {
-		t.Errorf("an article was claimed by a second cluster: %v", err)
-	}
-
-	// A cluster from another scope cannot be written here even by a direct call.
-	theirs, err := domain.NewCluster(p.B.Scope, otherId, []domain.Candidate{first, second}, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Clusters().SaveAll(context.Background(), p.A.Scope, []domain.DuplicateCluster{theirs}); err == nil {
-		t.Error("tenant B's cluster was written into tenant A's partition")
-	}
-}
-
-// A run that was never created cannot be saved, and one saved against a stale
-// version is a conflict rather than a silent overwrite.
-func TestAStoredRunIsWrittenOnlyAgainstTheVersionItWasRead(t *testing.T) {
-	p := tenanttest.Paired(t)
-	store := outbound.NewStore()
-	id, err := domain.ParseRunId("drn_4k7m2q9x3b8vn5htgpr61z")
-	if err != nil {
-		t.Fatal(err)
-	}
-	threshold, err := domain.NewThreshold(domain.DefaultThresholdBits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, accepted, err := domain.AcceptRun(p.A.Scope, id, threshold, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := store.Runs().Save(context.Background(), p.A.Scope, run, 1, accepted); !application.IsNotFound(err) {
-		t.Errorf("a run that was never created was saved: %v", err)
-	}
-	if err := store.Runs().Create(context.Background(), p.A.Scope, run, accepted); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if err := store.Runs().Create(context.Background(), p.A.Scope, run, accepted); !errors.Is(err, application.ErrAlreadyExists) {
-		t.Errorf("the same run was created twice: %v", err)
-	}
-
-	started, err := run.Start(2, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Runs().Save(context.Background(), p.A.Scope, run, 99, started); !errors.Is(err, application.ErrVersionConflict) {
-		t.Errorf("a stale write was accepted: %v", err)
-	}
-	if err := store.Runs().Save(context.Background(), p.A.Scope, run, run.Version()-1, started); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	back, err := store.Runs().Load(context.Background(), p.A.Scope, id)
-	if err != nil || back.State() != domain.StateClustering {
-		t.Fatalf("the stored run came back as %+v %v", back, err)
-	}
-	if _, err := store.Runs().Load(context.Background(), p.B.Scope, id); !application.IsNotFound(err) {
-		t.Errorf("tenant B loaded tenant A's run: %v", err)
+	for name, got := range map[string]func() (keygrammar.SortKey, error){
+		"CLUSTER#" + someCluster:  func() (keygrammar.SortKey, error) { return outbound.ClusterIndexSortKey(clusterId) },
+		"PROPOSAL#" + someCluster: func() (keygrammar.SortKey, error) { return outbound.ProposalIndexSortKey(clusterId) },
+	} {
+		// These are also the listing cursors the inbound adapter passes
+		// through verbatim, so they must not move.
+		if key, err := got(); err != nil || key.String() != name {
+			t.Errorf("a listing sort key is %q %v, want %q", key, err, name)
+		}
 	}
 }

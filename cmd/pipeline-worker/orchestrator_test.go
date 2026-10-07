@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/contracts/events"
+
+	cntout "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/outbound"
 	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	nwsapp "github.com/COPUR/daily-ev-news-serverless-go/internal/newsletter/application"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -76,6 +79,54 @@ func failsTimes(count int, wrapped stageWork) stageWork {
 	}
 }
 
+// personApproves is the decision the worker does not make: the admitted person
+// submits the article and approves its current revision through Content.
+func personApproves(t *testing.T, ctx context.Context, plat *platform, tctx sk.TenantContext, articleId string) {
+	t.Helper()
+	article, err := plat.content.GetArticle(ctx, tctx, "", articleId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := plat.content.SubmitForReview(ctx, tctx, cntapp.SubmitForReviewCommand{
+		ArticleId: articleId, ExpectedVersion: article.Version,
+	})
+	if err != nil {
+		t.Fatalf("the person submitting the article: %v", err)
+	}
+	if _, err := plat.content.Approve(ctx, tctx, cntapp.ApproveCommand{
+		ArticleId: articleId, ExpectedVersion: submitted.Version,
+		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash, CoverAsset: testCoverAsset,
+	}); err != nil {
+		t.Fatalf("the person approving the article: %v", err)
+	}
+}
+
+// driveThroughReview starts a run, which rests at REVIEW; the person approves
+// the article and resumes the run through their own commands; the worker then
+// continues it to a terminal state.
+func driveThroughReview(
+	t *testing.T, ctx context.Context, o *orchestrator, plat *platform, tctx sk.TenantContext, cmd wflapp.StartRunCommand,
+) (wflapp.RunResult, *pipelineState) {
+	t.Helper()
+	rested, state, err := o.startAndDrive(ctx, tctx, cmd)
+	if err != nil {
+		t.Fatalf("driving the run: %v", err)
+	}
+	if rested.State != wflapp.StateAwaitingReview {
+		t.Fatalf("the run ended its first drive as %s at %s, not resting for a person: %s", rested.State, rested.Stage, rested.Reason)
+	}
+	personApproves(t, ctx, plat, tctx, state.articleId)
+	resumed, err := plat.workflow.ResumeRun(ctx, tctx, runCommandFor(rested))
+	if err != nil {
+		t.Fatalf("the person resuming the run: %v", err)
+	}
+	final, err := o.continueRun(ctx, tctx, resumed.RunId, state)
+	if err != nil {
+		t.Fatalf("continuing the run: %v", err)
+	}
+	return final, state
+}
+
 // The process manager drives the whole pipeline, and the run it records is an
 // account of what actually happened.
 func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
@@ -84,12 +135,9 @@ func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
 	plat := newTestPlatform(t)
 	o := newTestOrchestrator(t, plat, nil)
 
-	final, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{
+	final, state := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{
 		AssertedTenant: p.A.Tenant.String(), IdempotencyKey: "nightly-2026-03-01",
 	})
-	if err != nil {
-		t.Fatalf("driving the run: %v", err)
-	}
 	if final.State != wflapp.StateCompleted {
 		t.Fatalf("the run ended as %s at %s: %s", final.State, final.Stage, final.Reason)
 	}
@@ -97,12 +145,13 @@ func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
 		t.Fatalf("the run completed without producing an issue: %+v", state)
 	}
 
-	// The issue exists, names one article, and was approved by a person.
+	// The issue exists and names one article. Nobody has approved it: that is
+	// a person's own decision through Newsletter, not the run's.
 	issue, err := plat.newsletter.GetNewsletter(ctx, p.A.Context, "", state.issueId)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if issue.ApprovedBy != p.A.Context.Subject() || issue.LatestVersion != 1 {
+	if issue.ApprovedBy != "" || issue.ApprovedVersion != 0 || issue.LatestVersion != 1 {
 		t.Errorf("the issue is %+v", issue)
 	}
 
@@ -115,6 +164,75 @@ func TestTheProcessManagerDrivesTheWholePipeline(t *testing.T) {
 		back.Stage != wflapp.StageAssemble ||
 		back.IdempotencyKey != "nightly-2026-03-01" {
 		t.Errorf("the recorded run is %+v", back)
+	}
+}
+
+// The worker drives to the review rest and stops there. Starting a run approves
+// nothing: the article is still a draft nobody decided on, no issue exists, and
+// the run waits for a person even though the driver's context is one.
+func TestTenantIsolationTheWorkerStopsForAPersonAndApprovesNothing(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+	o := newTestOrchestrator(t, plat, nil)
+
+	for _, who := range []tenanttest.Fixture{p.A, p.B} {
+		rested, state, err := o.startAndDrive(ctx, who.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
+		if err != nil {
+			t.Fatalf("driving %s's run: %v", who.Name, err)
+		}
+		if rested.State != wflapp.StateAwaitingReview || rested.Stage != wflapp.StageReview {
+			t.Fatalf("%s's run ended its drive as %s at %s, not resting for a person", who.Name, rested.State, rested.Stage)
+		}
+		article, err := plat.content.GetArticle(ctx, who.Context, "", state.articleId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if article.Approved || article.State != "DRAFT" {
+			t.Errorf("%s's article is %s (approved %v) after a drive nobody reviewed", who.Name, article.State, article.Approved)
+		}
+		issues, err := plat.newsletter.ListNewsletters(ctx, who.Context, "", nwsapp.PageRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(issues.Items) != 0 || state.issueId != "" {
+			t.Errorf("%s has an issue before anyone reviewed the article", who.Name)
+		}
+	}
+}
+
+// Resuming a run is not approving its article. A person who resumes without
+// approving gets a run that fails at REVIEW, and no issue is assembled.
+func TestAResumedRunWhoseArticleNobodyApprovedFailsAtReview(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+	o := newTestOrchestrator(t, plat, nil)
+
+	rested, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
+	if err != nil || rested.State != wflapp.StateAwaitingReview {
+		t.Fatalf("driving the run: %v (%s)", err, rested.State)
+	}
+	resumed, err := plat.workflow.ResumeRun(ctx, p.A.Context, runCommandFor(rested))
+	if err != nil {
+		t.Fatalf("resuming the run: %v", err)
+	}
+	final, err := o.continueRun(ctx, p.A.Context, resumed.RunId, state)
+	if err != nil {
+		t.Fatalf("continuing the run: %v", err)
+	}
+	if final.State != wflapp.StateFailed || final.Stage != wflapp.StageReview {
+		t.Fatalf("a run whose article nobody approved ended as %s at %s", final.State, final.Stage)
+	}
+	if state.issueId != "" {
+		t.Error("an issue was assembled around an article nobody approved")
+	}
+	article, err := plat.content.GetArticle(ctx, p.A.Context, "", state.articleId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if article.Approved {
+		t.Error("the worker approved the article itself")
 	}
 }
 
@@ -159,10 +277,7 @@ func TestAStageThatFailsOnceIsRetriedAndTheRunCompletes(t *testing.T) {
 		wflapp.StageNormalize: failsTimes(1, plat.normalize),
 	})
 
-	final, _, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
-	if err != nil {
-		t.Fatalf("driving the run: %v", err)
-	}
+	final, _ := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
 	if final.State != wflapp.StateCompleted {
 		t.Fatalf("a run that recovered from one failure ended as %s: %s", final.State, final.Reason)
 	}
@@ -172,27 +287,24 @@ func TestAStageThatFailsOnceIsRetriedAndTheRunCompletes(t *testing.T) {
 
 	// The retry is visible: a progress fact reports the stage being attempted
 	// again, not silently the first time.
-	pending, err := plat.wflStore.PendingFacts(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var secondAttempt bool
-	for _, record := range pending {
-		publication, ok, err := wflout.ToIntegrationEvent(p.A.Scope,
-			wflout.Origin{Placement: testPlacement, AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok || publication.Envelope.EventType != events.PipelineRunProgressed {
+	for _, envelope := range relayWorkflowFacts(t, plat.wflStore, p.A.Tenant) {
+		if envelope.EventType != events.PipelineRunProgressed {
 			continue
 		}
-		payload, isProgress := publication.Payload.(events.PipelineRunProgressedV1)
-		if !isProgress {
-			t.Fatalf("a progress fact carried a payload of another shape: %T", publication.Payload)
+		if envelope.Routing.ProducerCellId != testPlacement {
+			t.Errorf("a progress fact names cell %q, not the one its commit ran in", envelope.Routing.ProducerCellId)
+		}
+		payload, err := events.DecodePayload[events.PipelineRunProgressedV1](envelope)
+		if err != nil {
+			t.Fatalf("a progress fact carried a payload of another shape: %v", err)
 		}
 		if payload.To == wflapp.StageNormalize && payload.Retry && payload.Attempt > 1 {
 			secondAttempt = true
 		}
+	}
+	if again := relayWorkflowFacts(t, plat.wflStore, p.A.Tenant); len(again) != 0 {
+		t.Errorf("a second relay pass sent %d workflow facts; the first marked them dispatched", len(again))
 	}
 	if !secondAttempt {
 		t.Error("the retry is not visible in the published facts")
@@ -209,12 +321,16 @@ func TestTenantIsolationARunDrivesOnlyItsOwnTenantsPipeline(t *testing.T) {
 	plat := newTestPlatform(t)
 	o := newTestOrchestrator(t, plat, nil)
 
-	final, _, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
-	if err != nil {
-		t.Fatalf("driving the run: %v", err)
-	}
+	final, state := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{IdempotencyKey: "k1"})
 	if final.State != wflapp.StateCompleted {
 		t.Fatalf("the run ended as %s: %s", final.State, final.Reason)
+	}
+	// Neither tenant B nor the platform can pick up tenant A's run.
+	if _, err := o.continueRun(ctx, p.B.Context, final.RunId, state); !wflapp.IsNotFound(err) {
+		t.Errorf("tenant B continued tenant A's run: %v", err)
+	}
+	if _, err := o.continueRun(ctx, p.Platform.Context, final.RunId, state); err == nil {
+		t.Error("the platform context continued tenant A's run")
 	}
 
 	// Tenant B has an empty platform: no articles, no clusters, no issues, and
@@ -411,11 +527,11 @@ func TestArticleTextsRefusesARevisionThatIsNotCurrent(t *testing.T) {
 	plat := newTestPlatform(t)
 	o := newTestOrchestrator(t, plat, nil)
 
-	final, state, err := o.startAndDrive(ctx, p.A.Context, wflapp.StartRunCommand{
+	final, state := driveThroughReview(t, ctx, o, plat, p.A.Context, wflapp.StartRunCommand{
 		AssertedTenant: p.A.Tenant.String(), IdempotencyKey: "texts-revision",
 	})
-	if err != nil || final.State != wflapp.StateCompleted {
-		t.Fatalf("driving the run: %v (%s)", err, final.State)
+	if final.State != wflapp.StateCompleted {
+		t.Fatalf("driving the run: %s", final.State)
 	}
 	texts := &articleTexts{content: plat.content}
 
@@ -440,5 +556,182 @@ func TestArticleTextsRefusesARevisionThatIsNotCurrent(t *testing.T) {
 	// Nor is it readable under the platform scope.
 	if _, _, _, err := texts.Text(ctx, sk.PlatformScope(), state.articleId, state.revision); err == nil {
 		t.Error("the platform scope read tenant A's article text")
+	}
+}
+
+// relayWorkflowFacts is Workflow operations' relay contract, as a test
+// follows it: discover the tenant's pending facts through the pending outbox
+// index for the test clock's day, reload each row under the tenant its entry
+// names, collect the message the commit rendered, and mark it dispatched.
+func relayWorkflowFacts(t *testing.T, store *wflout.Store, tenant sk.TenantId) []events.Envelope {
+	t.Helper()
+	ctx := context.Background()
+	bucket, err := wflout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := wflout.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent []events.Envelope
+	for _, shard := range shards {
+		after := ""
+		for {
+			page, err := store.PendingOutbox(ctx, wflout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fact := range page.Facts {
+				if !fact.Tenant.Equal(tenant) {
+					continue
+				}
+				msg, err := store.LoadPending(ctx, fact.Scope(), fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s: %v", fact.EventId, err)
+				}
+				sent = append(sent, msg.Envelope)
+				if err := store.MarkDispatched(ctx, fact.Scope(), fact.Key); err != nil {
+					t.Fatalf("marking %s dispatched: %v", fact.EventId, err)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			after = page.NextCursor
+		}
+	}
+	return sent
+}
+
+// pendingContentFacts counts the pending content facts of each tenant in the
+// cell's index for the test clock's day.
+func pendingContentFacts(t *testing.T, plat *platform) map[string]int {
+	t.Helper()
+	bucket, err := cntout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := cntout.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, shard := range shards {
+		page, err := plat.contentRepo.PendingOutbox(context.Background(), cntout.PendingPageRequest{Bucket: bucket, Shard: shard, Limit: cntapp.MaxPageLimit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.NextCursor != "" {
+			t.Fatal("the fixture outgrew one page")
+		}
+		for _, fact := range page.Facts {
+			out[fact.Tenant.String()]++
+		}
+	}
+	return out
+}
+
+// The inline content relay marks what it delivered, so a second pass sends
+// nothing and reads no row; and it relays only the admitted tenant's facts,
+// leaving another tenant's pending entry in the same cell to that tenant's
+// relay. It used to re-project every historical fact on every run.
+func TestTenantIsolationTheContentRelayMarksWhatItDeliveredAndOnlyItsOwnTenants(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+
+	stateB := &pipelineState{}
+	if err := plat.acquire(ctx, p.B.Context, stateB); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.normalize(ctx, p.B.Context, stateB); err != nil {
+		t.Fatal(err)
+	}
+	stateA := &pipelineState{}
+	if err := plat.acquire(ctx, p.A.Context, stateA); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.normalize(ctx, p.A.Context, stateA); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingContentFacts(t, plat); got[p.A.Tenant.String()] != 1 || got[p.B.Tenant.String()] != 1 {
+		t.Fatalf("pending before the relay = %v", got)
+	}
+
+	if err := plat.deduplicate(ctx, p.A.Context, stateA); err != nil {
+		t.Fatalf("deduplicate: %v", err)
+	}
+	got := pendingContentFacts(t, plat)
+	if got[p.A.Tenant.String()] != 0 {
+		t.Errorf("tenant A's delivered fact is still pending: %v", got)
+	}
+	if got[p.B.Tenant.String()] != 1 {
+		t.Errorf("tenant A's relay touched tenant B's pending fact: %v", got)
+	}
+
+	plat.contentRepo.ResetReads()
+	if err := plat.relayContent(ctx, p.A.Context, stateA.normalizedAt); err != nil {
+		t.Fatalf("a second relay pass: %v", err)
+	}
+	for _, read := range plat.contentRepo.Reads() {
+		if !read.Index {
+			t.Errorf("a second relay pass reloaded %s; nothing was pending", read)
+		}
+	}
+	candidates, err := plat.dedStore.Candidates().Candidates(ctx, p.B.Scope, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 {
+		t.Errorf("tenant B holds %d candidates it never relayed", len(candidates))
+	}
+}
+
+// The inline acquisition relay (DKP-13) delivers the message Acquisition's
+// commit rendered, from the commit's cell and fences, and marks what it
+// relayed, so a second relay pass for the run finds nothing left to send. It
+// used to re-map the fact under a freshly minted event id on every read, so
+// Content's inbox could not tell a redelivery from a new fact; the event id
+// is now the outbox row's own (test/pipeline pins it against EventIdFor).
+// Delivering the relayed fact twice yields one article and one inbox claim.
+func TestTheAcquisitionRelayDeliversTheCommittedEventIdAndMarksIt(t *testing.T) {
+	p := tenanttest.Paired(t)
+	ctx := context.Background()
+	plat := newTestPlatform(t)
+
+	state := &pipelineState{}
+	if err := plat.acquire(ctx, p.A.Context, state); err != nil {
+		t.Fatal(err)
+	}
+	if state.envelope.EventType != events.RawItemAccepted || state.envelope.Scope.TenantId != p.A.Tenant.String() ||
+		state.envelope.Routing.ProducerCellId != testPlacement || state.envelope.Authority.Epoch != p.A.Context.Epochs().Authority {
+		t.Fatalf("the relayed fact is not the one the commit rendered: %+v", state.envelope)
+	}
+	if rows := plat.acqStore.PendingIndexRows(); len(rows) != 0 {
+		t.Fatalf("the relay left acquisition facts pending: %v", rows)
+	}
+	if _, _, err := plat.relayCollection(ctx, p.A.Context, state.payload.RunId, at); err == nil {
+		t.Fatal("a second relay pass found a collection fact to send again")
+	}
+
+	var articles []string
+	for delivery := 0; delivery < 2; delivery++ {
+		if err := plat.normalize(ctx, p.A.Context, state); err != nil {
+			t.Fatalf("delivery %d: %v", delivery+1, err)
+		}
+		articles = append(articles, state.articleId)
+	}
+	if articles[0] != articles[1] {
+		t.Fatalf("two deliveries of one fact produced two articles: %v", articles)
+	}
+	claims := 0
+	for _, row := range plat.contentRepo.Rows() {
+		if strings.Contains(row, "#INBOX#") {
+			claims++
+		}
+	}
+	if claims != 1 {
+		t.Fatalf("two deliveries of one fact left %d inbox claims", claims)
 	}
 }

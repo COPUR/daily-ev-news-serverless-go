@@ -31,6 +31,7 @@ type registry struct {
 	profiles    map[string]domain.EntitlementProfile
 	authorities map[string]domain.TenantAuthorityBinding
 	allowed     map[string]bool
+	standings   map[string]domain.TenantIdStanding
 	err         error
 }
 
@@ -42,6 +43,7 @@ func newRegistry() *registry {
 		profiles:    map[string]domain.EntitlementProfile{},
 		authorities: map[string]domain.TenantAuthorityBinding{},
 		allowed:     map[string]bool{},
+		standings:   map[string]domain.TenantIdStanding{},
 	}
 }
 
@@ -107,6 +109,18 @@ func (r *registry) Allows(_ context.Context, scope sk.DataScope, service sk.Syst
 	return r.allowed[scope.String()+"|"+string(service)+"|"+commandFamily], nil
 }
 
+// Standing is the ledger port: an identifier the fake holds no standing for
+// is one the ledger has never seen.
+func (r *registry) Standing(_ context.Context, scope sk.DataScope) (domain.TenantIdStanding, error) {
+	if r.err != nil {
+		return domain.TenantIdStanding{}, r.err
+	}
+	if standing, ok := r.standings[scope.String()]; ok {
+		return standing, nil
+	}
+	return domain.NewTenantIdStanding(scope, false, false)
+}
+
 // Adapters onto the four repository ports, so the service sees separate ports
 // over one registry.
 type accounts struct{ *registry }
@@ -142,7 +156,7 @@ var admissionNow = time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC)
 func newService(t *testing.T) (*AdmissionService, *registry) {
 	t.Helper()
 	reg := newRegistry()
-	service, err := NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, sk.NewFixedClock(admissionNow))
+	service, err := NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, reg, sk.NewFixedClock(admissionNow))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +252,11 @@ func seed(t *testing.T, reg *registry, tenant sk.TenantId, subject string) sk.Da
 	reg.profiles[scope.String()] = profile
 	reg.authorities[scope.String()+"|acquisition"] = binding
 	reg.allowed[scope.String()+"|"+string(serviceName)+"|"+family] = true
+	standing, err := domain.NewTenantIdStanding(scope, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.standings[scope.String()] = standing
 	return scope
 }
 
@@ -267,25 +286,28 @@ func TestAdmissionServiceRejectsMissingPorts(t *testing.T) {
 	reg := newRegistry()
 	cases := map[string]func() (*AdmissionService, error){
 		"accounts": func() (*AdmissionService, error) {
-			return NewAdmissionService(nil, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, sk.NewFixedClock(admissionNow))
+			return NewAdmissionService(nil, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, reg, sk.NewFixedClock(admissionNow))
 		},
 		"memberships": func() (*AdmissionService, error) {
-			return NewAdmissionService(accounts{reg}, nil, placements{reg}, entitlements{reg}, authorities{reg}, reg, sk.NewFixedClock(admissionNow))
+			return NewAdmissionService(accounts{reg}, nil, placements{reg}, entitlements{reg}, authorities{reg}, reg, reg, sk.NewFixedClock(admissionNow))
 		},
 		"placements": func() (*AdmissionService, error) {
-			return NewAdmissionService(accounts{reg}, memberships{reg}, nil, entitlements{reg}, authorities{reg}, reg, sk.NewFixedClock(admissionNow))
+			return NewAdmissionService(accounts{reg}, memberships{reg}, nil, entitlements{reg}, authorities{reg}, reg, reg, sk.NewFixedClock(admissionNow))
 		},
 		"entitlements": func() (*AdmissionService, error) {
-			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, nil, authorities{reg}, reg, sk.NewFixedClock(admissionNow))
+			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, nil, authorities{reg}, reg, reg, sk.NewFixedClock(admissionNow))
 		},
 		"authorities": func() (*AdmissionService, error) {
-			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, nil, reg, sk.NewFixedClock(admissionNow))
+			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, nil, reg, reg, sk.NewFixedClock(admissionNow))
 		},
 		"allowlist": func() (*AdmissionService, error) {
-			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, nil, sk.NewFixedClock(admissionNow))
+			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, nil, reg, sk.NewFixedClock(admissionNow))
+		},
+		"ledger": func() (*AdmissionService, error) {
+			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, nil, sk.NewFixedClock(admissionNow))
 		},
 		"clock": func() (*AdmissionService, error) {
-			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, nil)
+			return NewAdmissionService(accounts{reg}, memberships{reg}, placements{reg}, entitlements{reg}, authorities{reg}, reg, reg, nil)
 		},
 	}
 	for name, build := range cases {
@@ -698,4 +720,53 @@ func mustSuspend(t *testing.T, active domain.TenantAccount) (domain.TenantAccoun
 		return domain.TenantAccount{}, err
 	}
 	return pending.ApplyLifecycleStartFence(receipt)
+}
+
+// Admission reads the DATA-16 ledger beside the account. An account that is
+// active under an identifier the ledger tombstoned, or never reserved, admits
+// nobody, as an actor or as a service; a ledger that cannot answer refuses;
+// and a ledger that answers for another tenant is a cross-tenant read. Tenant
+// B, reserved and live, is admitted throughout.
+func TestTenantIsolationAdmissionReadsTheLedger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, arrange := range map[string]func(t *testing.T, reg *registry, a, b sk.DataScope) error{
+		"tombstoned": func(t *testing.T, reg *registry, a, _ sk.DataScope) error {
+			standing, err := domain.NewTenantIdStanding(a, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg.standings[a.String()] = standing
+			return ErrTenantNotAdmissible
+		},
+		"never reserved": func(_ *testing.T, reg *registry, a, _ sk.DataScope) error {
+			delete(reg.standings, a.String())
+			return ErrTenantNotAdmissible
+		},
+		"another tenant's standing": func(_ *testing.T, reg *registry, a, b sk.DataScope) error {
+			reg.standings[a.String()] = reg.standings[b.String()]
+			return ErrScopeMismatch
+		},
+		"a zero standing": func(_ *testing.T, reg *registry, a, _ sk.DataScope) error {
+			reg.standings[a.String()] = domain.TenantIdStanding{}
+			return ErrNotFound
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			svc, reg := newService(t)
+			scopeA := seed(t, reg, tt.TenantA(), "sub-a")
+			scopeB := seed(t, reg, tt.TenantB(), "sub-b")
+			want := arrange(t, reg, scopeA, scopeB)
+			if _, err := svc.AdmitActor(ctx, actorRequest(t, tt.TenantA(), "sub-a")); !errors.Is(err, want) {
+				t.Errorf("actor: want %v, got %v", want, err)
+			}
+			if _, err := svc.AdmitService(ctx, serviceRequest(t, tt.TenantA())); !errors.Is(err, want) {
+				t.Errorf("service: want %v, got %v", want, err)
+			}
+			if _, err := svc.AdmitActor(ctx, actorRequest(t, tt.TenantB(), "sub-b")); err != nil {
+				t.Errorf("tenant B: %v", err)
+			}
+		})
+	}
 }

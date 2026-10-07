@@ -36,7 +36,7 @@ func newLocalRig(t *testing.T, withLocal bool) *localRig {
 	t.Helper()
 	p := tenanttest.Paired(t)
 
-	repo, gw := outbound.NewMemoryArticleRepository(), outbound.NewStaticMediaGateway()
+	repo, gw := newArticleRepo(t), outbound.NewStaticMediaGateway()
 	clock := sk.NewFixedClock(p.Now)
 	svc, err := application.NewService(repo, gw, clock, sk.NewCountingIdGenerator("2m9q4x7k3b8vn5htgpr61z"))
 	if err != nil {
@@ -52,6 +52,7 @@ func newLocalRig(t *testing.T, withLocal bool) *localRig {
 		MaxStaleness: tenanttest.AdmissionStaleness,
 		MaxBodyBytes: 4 << 10,
 		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		CursorKeys:   cursorKeys(t, cursorKey(t, "k1", "one")),
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -125,7 +126,6 @@ func draftBody() map[string]any {
 		"headline": "Charging corridor opens",
 		"body":     "The corridor went live with forty-two fast chargers this morning.",
 		"locale":   "en",
-		"actorId":  "editor-17",
 	}
 }
 

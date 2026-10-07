@@ -1,0 +1,25 @@
+{
+  "leadingKeyPrefixes": {
+    "tenantErasure": "TENANT#{tenantId}#ERASURE#"
+  },
+  "tenantA": {
+    "erasure.reservation": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ERASURE#RESERVATION#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "sk": "META"
+    },
+    "erasure.tombstone": {
+      "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#ERASURE#TOMBSTONE#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+      "sk": "META"
+    }
+  },
+  "tenantB": {
+    "erasure.reservation": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#ERASURE#RESERVATION#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H",
+      "sk": "META"
+    },
+    "erasure.tombstone": {
+      "pk": "TENANT#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H#ERASURE#TOMBSTONE#tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H",
+      "sk": "META"
+    }
+  }
+}

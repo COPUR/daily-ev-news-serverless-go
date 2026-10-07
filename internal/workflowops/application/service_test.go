@@ -156,6 +156,11 @@ type stubRuns struct {
 	run          *domain.PipelineRun
 	createErr    error
 	loadByKeyErr error
+	// claim, when set, is what LoadByKey answers; claimAfterCreate is what it
+	// answers only once Create has lost a race, so the race branch is reached.
+	claim            *application.KeyClaim
+	claimAfterCreate *application.KeyClaim
+	created          *bool
 }
 
 func (s stubRuns) Load(context.Context, sk.DataScope, domain.RunId) (*domain.PipelineRun, error) {
@@ -164,16 +169,25 @@ func (s stubRuns) Load(context.Context, sk.DataScope, domain.RunId) (*domain.Pip
 	}
 	return s.run, nil
 }
-func (s stubRuns) LoadByKey(context.Context, sk.DataScope, domain.IdempotencyKey) (*domain.PipelineRun, error) {
+func (s stubRuns) LoadByKey(context.Context, sk.DataScope, domain.IdempotencyKey) (application.KeyClaim, error) {
 	if s.loadByKeyErr != nil {
-		return nil, s.loadByKeyErr
+		return application.KeyClaim{}, s.loadByKeyErr
 	}
-	return nil, application.ErrNotFound
+	if s.claim != nil {
+		return *s.claim, nil
+	}
+	if s.claimAfterCreate != nil && s.created != nil && *s.created {
+		return *s.claimAfterCreate, nil
+	}
+	return application.KeyClaim{}, application.ErrNotFound
 }
-func (s stubRuns) Create(context.Context, sk.DataScope, *domain.PipelineRun, []domain.Event) error {
+func (s stubRuns) Create(context.Context, sk.DataScope, sk.Epochs, *domain.PipelineRun, domain.RequestFingerprint, []domain.Event) error {
+	if s.created != nil {
+		*s.created = true
+	}
 	return s.createErr
 }
-func (s stubRuns) Save(context.Context, sk.DataScope, *domain.PipelineRun, uint64, []domain.Event) error {
+func (s stubRuns) Save(context.Context, sk.DataScope, sk.Epochs, *domain.PipelineRun, uint64, []domain.Event) error {
 	return nil
 }
 func (s stubRuns) List(context.Context, sk.DataScope, application.PageRequest) (application.RunPage, error) {

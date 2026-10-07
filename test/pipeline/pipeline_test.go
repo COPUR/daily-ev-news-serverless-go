@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,8 @@ import (
 	cntapp "github.com/COPUR/daily-ev-news-serverless-go/internal/content/application"
 	cntdomain "github.com/COPUR/daily-ev-news-serverless-go/internal/content/domain"
 
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
+
 	dedin "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/inbound"
 	dedout "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/adapters/outbound"
 	dedapp "github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/application"
@@ -42,6 +45,9 @@ import (
 )
 
 var at = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+// placement is the cell every store here commits in.
+const placement = "eu-west-1a"
 
 // coverRaw is a validated cover asset correlation. Approval requires one,
 // because an approved article is one someone saw in full.
@@ -77,13 +83,28 @@ func wire(t *testing.T) *platform {
 	ids := sk.NewSequentialIdGenerator()
 	objects := &objectStore{bodies: map[string][]byte{}}
 
-	acqStore := acqout.NewStore()
-	acquisition, err := acqapp.NewService(acqStore.Policies(), acqStore.Definitions(), acqStore.Runs(), clock, ids)
+	cell, err := keygrammar.ParseCellId(placement)
+	if err != nil {
+		t.Fatalf("cell: %v", err)
+	}
+
+	acqStore, err := acqout.NewStore(cell)
+	if err != nil {
+		t.Fatalf("acquisition store: %v", err)
+	}
+	acqRefs, err := acqout.NewReferenceStore(cell)
+	if err != nil {
+		t.Fatalf("acquisition reference store: %v", err)
+	}
+	acquisition, err := acqapp.NewService(acqStore.Policies(), acqRefs.Definitions(), acqStore.Runs(), clock, ids)
 	if err != nil {
 		t.Fatalf("acquisition: %v", err)
 	}
 
-	contentRepo := cntout.NewMemoryArticleRepository()
+	contentRepo, err := cntout.NewMemoryArticleRepository(cell)
+	if err != nil {
+		t.Fatalf("content store: %v", err)
+	}
 	media := cntout.NewStaticMediaGateway()
 	content, err := cntapp.NewService(contentRepo, media, clock, ids)
 	if err != nil {
@@ -94,7 +115,10 @@ func wire(t *testing.T) *platform {
 		t.Fatalf("normalizer: %v", err)
 	}
 
-	dedStore := dedout.NewStore()
+	dedStore, err := dedout.NewStore(cell)
+	if err != nil {
+		t.Fatalf("dedup store: %v", err)
+	}
 	texts := &articleTexts{service: content}
 	dedup, err := dedapp.NewService(dedStore.Runs(), dedStore.Clusters(), dedStore.Proposals(), dedStore.Candidates(), clock, ids)
 	if err != nil {
@@ -105,7 +129,10 @@ func wire(t *testing.T) *platform {
 		t.Fatalf("projector: %v", err)
 	}
 
-	nwsStore := nwsout.NewStore()
+	nwsStore, err := nwsout.NewStore(cell)
+	if err != nil {
+		t.Fatalf("newsletter store: %v", err)
+	}
 	newsletter, err := nwsapp.NewService(nwsStore.Documents(), nwsStore.Bodies(), clock, ids)
 	if err != nil {
 		t.Fatalf("newsletter: %v", err)
@@ -163,7 +190,9 @@ func TestAStoryTravelsFromSourceToNewsletter(t *testing.T) {
 	}
 
 	// 4. Content's facts reach Duplicate resolution, which sees two candidates.
+	//    The relay marks what it delivered, so a second pass finds nothing.
 	plat.relayContent(t, ctx, p.A, 2)
+	plat.relayContent(t, ctx, p.A, 0)
 	candidates, err := plat.dedStore.Candidates().Candidates(ctx, p.A.Scope, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -256,25 +285,22 @@ func TestTenantIsolationAFactNeverCrossesIntoAnotherTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pending, err := plat.acqStore.PendingOutbox(p.A.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var accepted *events.Envelope
 	var payload events.RawItemAcceptedV1
-	for _, record := range pending {
-		publication, ok, err := acqout.ToIntegrationEvent(p.A.Scope, acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
+	for _, pending := range plat.pendingAcquisitionFacts(t, ctx, p.A) {
+		if pending.message.Envelope.EventType != events.RawItemAccepted {
 			continue
 		}
-		envelope := publication.Envelope
-		accepted, payload = &envelope, publication.Payload.(events.RawItemAcceptedV1)
+		envelope := pending.message.Envelope
+		accepted, payload = &envelope, pending.payload(t)
 	}
 	if accepted == nil {
 		t.Fatal("acquisition published no collection fact")
+	}
+	// Tenant B's pending facts hold nothing of tenant A's: the relay for B
+	// reads the same cell index and finds no entry of A's to send.
+	if others := plat.pendingAcquisitionFacts(t, ctx, p.B); len(others) != 0 {
+		t.Fatalf("tenant B's relay found %d facts it never produced", len(others))
 	}
 	if accepted.Scope.TenantId != p.A.Tenant.String() {
 		t.Fatalf("the fact names tenant %s", accepted.Scope.TenantId)
@@ -325,6 +351,17 @@ func TestRedeliveryOfOneCollectedItemProducesOneArticle(t *testing.T) {
 	}
 	if len(page.Items) != 1 {
 		t.Fatalf("three deliveries left %d articles", len(page.Items))
+	}
+	// The message was claimed once, with the article it produced; the two
+	// redeliveries were recorded no-ops that wrote nothing (ADR-0004 clause 6).
+	claims := 0
+	for _, row := range plat.contentRepo.Rows() {
+		if strings.Contains(row, "#INBOX#") {
+			claims++
+		}
+	}
+	if claims != 1 {
+		t.Fatalf("three deliveries of one message left %d inbox claims", claims)
 	}
 }
 
@@ -382,7 +419,8 @@ func (p *platform) collect(t *testing.T, ctx context.Context, tctx sk.TenantCont
 	return out
 }
 
-// collectOne runs a minimal collection and returns the published fact.
+// collectOne runs a minimal collection and returns the fact it published, as
+// the commit rendered it, without dispatching it.
 func (p *platform) collectOne(t *testing.T, ctx context.Context, fixture tenanttest.Fixture) (events.Envelope, events.RawItemAcceptedV1) {
 	t.Helper()
 	policy, err := p.acquisition.RegisterPrivateSource(ctx, fixture.Context, registerCommand(fixture.Tenant.String()))
@@ -403,50 +441,113 @@ func (p *platform) collectOne(t *testing.T, ctx context.Context, fixture tenantt
 	p.collect(t, ctx, fixture.Context, run.RunId, run.Version, "raw_2m9q4x7k3b8vn5htgpr61z", "item-1",
 		"Corridor opens", "The corridor opens in March.")
 
-	pending, err := p.acqStore.PendingOutbox(fixture.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, record := range pending {
-		publication, ok, err := acqout.ToIntegrationEvent(fixture.Scope,
-			acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ok && publication.Envelope.EventType == events.RawItemAccepted {
-			return publication.Envelope, publication.Payload.(events.RawItemAcceptedV1)
+	for _, pending := range p.pendingAcquisitionFacts(t, ctx, fixture) {
+		if pending.message.Envelope.EventType == events.RawItemAccepted {
+			return pending.message.Envelope, pending.payload(t)
 		}
 	}
 	t.Fatal("no collection fact was published")
 	return events.Envelope{}, events.RawItemAcceptedV1{}
 }
 
-// relayAcquisition is the outbox relay, standing in for the deployable that
-// does not exist yet. It delivers every fact twice on purpose.
-func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) []string {
+// pendingAcquisitionFact is one of a tenant's pending acquisition facts,
+// reloaded under the tenant its index entry names.
+type pendingAcquisitionFact struct {
+	fact    acqout.PendingFact
+	message acqout.OutboxMessage
+}
+
+func (f pendingAcquisitionFact) payload(t *testing.T) events.RawItemAcceptedV1 {
 	t.Helper()
-	pending, err := p.acqStore.PendingOutbox(fixture.Scope)
+	payload, err := events.DecodePayload[events.RawItemAcceptedV1](f.message.Envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]struct{}{}
-	for _, record := range pending {
-		publication, ok, err := acqout.ToIntegrationEvent(fixture.Scope,
-			acqout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("mapping %s: %v", record.EventName, err)
-		}
-		if !ok || publication.Envelope.EventType != events.RawItemAccepted {
-			continue
-		}
-		payload := publication.Payload.(events.RawItemAcceptedV1)
-		for delivery := 0; delivery < 2; delivery++ {
-			article, err := p.normalizer.Handle(ctx, fixture.Context, publication.Envelope, payload)
+	return payload
+}
+
+// pendingAcquisitionFacts is the discovery half of the relay contract, as
+// FN-EVT-01/02 will do it: read the worker-only pending index for the test
+// clock's day, keep this tenant's entries, and reload each row under the
+// tenant it names. It dispatches nothing.
+func (p *platform) pendingAcquisitionFacts(t *testing.T, ctx context.Context, fixture tenanttest.Fixture) []pendingAcquisitionFact {
+	t.Helper()
+	bucket, err := acqout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := acqout.PendingOutboxShards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []pendingAcquisitionFact
+	for _, shard := range shards {
+		after := ""
+		for {
+			page, err := p.acqStore.PendingOutbox(ctx, acqout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
 			if err != nil {
-				t.Fatalf("normalizing %s (delivery %d): %v", payload.RawItemId, delivery+1, err)
+				t.Fatal(err)
 			}
-			seen[article.ArticleId] = struct{}{}
+			for _, fact := range page.Facts {
+				if !fact.Tenant.Equal(fixture.Tenant) {
+					continue
+				}
+				msg, err := p.acqStore.LoadPending(ctx, fact.Scope(), fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s: %v", fact.EventId, err)
+				}
+				out = append(out, pendingAcquisitionFact{fact: fact, message: msg})
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			after = page.NextCursor
 		}
+	}
+	return out
+}
+
+// relayAcquisition is Acquisition's outbox relay, standing in for the
+// deployable that does not exist yet, and it follows the relay contract:
+// discover, reload, deliver the message the commit rendered, then mark the row
+// dispatched. It delivers every raw item fact twice on purpose, each time
+// reloaded from the row, so the redelivery carries the same event id, the one
+// the row derives (EventIdFor): Content's inbox claims by it, so the second
+// delivery is a recorded no-op rather than a second message.
+func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) []string {
+	t.Helper()
+	seen := map[string]struct{}{}
+	for _, pending := range p.pendingAcquisitionFacts(t, ctx, fixture) {
+		derived, err := acqout.EventIdFor(pending.fact.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending.message.Envelope.EventId != derived {
+			t.Fatalf("fact %s carries event id %s, not the one its row derives", pending.fact.EventId, pending.message.Envelope.EventId)
+		}
+		if pending.message.Envelope.EventType == events.RawItemAccepted {
+			for delivery := 0; delivery < 2; delivery++ {
+				msg, err := p.acqStore.LoadPending(ctx, pending.fact.Scope(), pending.fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s (delivery %d): %v", pending.fact.EventId, delivery+1, err)
+				}
+				if msg.Envelope.EventId != derived {
+					t.Fatalf("a redelivery of %s carries event id %s", derived, msg.Envelope.EventId)
+				}
+				payload := pendingAcquisitionFact{message: msg}.payload(t)
+				article, err := p.normalizer.Handle(ctx, fixture.Context, msg.Envelope, payload)
+				if err != nil {
+					t.Fatalf("normalizing %s (delivery %d): %v", payload.RawItemId, delivery+1, err)
+				}
+				seen[article.ArticleId] = struct{}{}
+			}
+		}
+		if err := p.acqStore.MarkDispatched(ctx, pending.fact.Scope(), pending.fact.Key); err != nil {
+			t.Fatalf("marking %s dispatched: %v", pending.fact.EventId, err)
+		}
+	}
+	if left := p.pendingAcquisitionFacts(t, ctx, fixture); len(left) != 0 {
+		t.Fatalf("the relay left %d acquisition facts pending", len(left))
 	}
 	out := make([]string, 0, len(seen))
 	for id := range seen {
@@ -458,31 +559,64 @@ func (p *platform) relayAcquisition(t *testing.T, ctx context.Context, fixture t
 	return out
 }
 
-// relayContent delivers Content's normalization facts to Duplicate resolution,
-// also twice each.
+// relayContent is Content's outbox relay, standing in for FN-EVT-01/02, and
+// it follows the relay contract: discover through the worker-only pending
+// index, take only this tenant's entries, reload each row under the tenant
+// its entry names, deliver the message the commit rendered, then mark the row
+// dispatched. Normalization facts go to Duplicate resolution, twice each on
+// purpose: the first delivery is applied and claimed by its eventId, the
+// second is reported as already consumed and applies nothing. A fact nobody
+// here subscribes to is dispatched to nobody, as a bus
+// with no matching rule would. It checks how many normalization facts it
+// delivered.
 func (p *platform) relayContent(t *testing.T, ctx context.Context, fixture tenanttest.Fixture, want int) {
 	t.Helper()
-	pending, err := p.contentRepo.PendingOutbox(fixture.Scope)
+	bucket, err := cntout.PendingOutboxBucket(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards, err := cntout.PendingOutboxShards()
 	if err != nil {
 		t.Fatal(err)
 	}
 	delivered := 0
-	for _, record := range pending {
-		publication, ok, err := cntout.ToIntegrationEvent(fixture.Scope,
-			cntout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
-		if err != nil {
-			t.Fatalf("mapping %s: %v", record.EventName, err)
-		}
-		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
-			continue
-		}
-		payload := publication.Payload.(events.ArticleNormalizedV1)
-		for delivery := 0; delivery < 2; delivery++ {
-			if err := p.projector.Handle(ctx, fixture.Context, publication.Envelope, payload); err != nil {
-				t.Fatalf("projecting %s (delivery %d): %v", payload.ArticleId, delivery+1, err)
+	for _, shard := range shards {
+		after := ""
+		for {
+			page, err := p.contentRepo.PendingOutbox(ctx, cntout.PendingPageRequest{Bucket: bucket, Shard: shard, After: after})
+			if err != nil {
+				t.Fatal(err)
 			}
+			for _, fact := range page.Facts {
+				if !fact.Tenant.Equal(fixture.Tenant) {
+					continue
+				}
+				msg, err := p.contentRepo.LoadPending(ctx, fact.Scope(), fact.Key)
+				if err != nil {
+					t.Fatalf("reloading %s: %v", fact.EventId, err)
+				}
+				if msg.Envelope.EventType == events.ArticleNormalized {
+					payload, err := events.DecodePayload[events.ArticleNormalizedV1](msg.Envelope)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := p.projector.Handle(ctx, fixture.Context, msg.Envelope, payload); err != nil {
+						t.Fatalf("projecting %s: %v", payload.ArticleId, err)
+					}
+					if err := p.projector.Handle(ctx, fixture.Context, msg.Envelope, payload); !errors.Is(err, dedapp.ErrAlreadyConsumed) {
+						t.Fatalf("the redelivery of %s = %v, want ErrAlreadyConsumed", payload.ArticleId, err)
+					}
+					delivered++
+				}
+				if err := p.contentRepo.MarkDispatched(ctx, fact.Scope(), fact.Key); err != nil {
+					t.Fatalf("marking %s dispatched: %v", fact.EventId, err)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			after = page.NextCursor
 		}
-		delivered++
 	}
 	if delivered != want {
 		t.Fatalf("content published %d normalization facts, want %d", delivered, want)
@@ -497,7 +631,7 @@ func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest
 		t.Fatal(err)
 	}
 	submitted, err := p.content.SubmitForReview(ctx, fixture.Context, cntapp.SubmitForReviewCommand{
-		ArticleId: articleId, ExpectedVersion: article.Version, ActorId: "act_editor7",
+		ArticleId: articleId, ExpectedVersion: article.Version,
 	})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
@@ -514,7 +648,7 @@ func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest
 	approved, err := p.content.Approve(ctx, fixture.Context, cntapp.ApproveCommand{
 		ArticleId: articleId, ExpectedVersion: submitted.Version,
 		Revision: submitted.CurrentRevision, ContentHash: submitted.ContentHash,
-		CoverAsset: coverRaw, ActorId: "act_editor7",
+		CoverAsset: coverRaw,
 	})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
@@ -523,23 +657,31 @@ func (p *platform) approve(t *testing.T, ctx context.Context, fixture tenanttest
 }
 
 // recordsItsOrigin asks the store whether the article still carries the raw
-// item it was normalized from, which is the end of the chain this test follows.
+// item it was normalized from, which is the end of the chain this test
+// follows: the drafting row its commit wrote names the origin, whether or not
+// the relay has dispatched it since.
 func recordsItsOrigin(t *testing.T, ctx context.Context, plat *platform, fixture tenanttest.Fixture, articleId string) bool {
 	t.Helper()
-	pending, err := plat.contentRepo.PendingOutbox(fixture.Scope)
+	id, err := cntdomain.ParseArticleId(articleId)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range pending {
-		publication, ok, err := cntout.ToIntegrationEvent(fixture.Scope,
-			cntout.Origin{Placement: "eu-west-1a", AuthorityEpoch: 1, TenantEpoch: 1}, "evt_1", record.Event)
+	rows, err := plat.contentRepo.OutboxOf(ctx, fixture.Scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.EventName != cntdomain.EventArticleDrafted || row.Message == "" {
+			continue
+		}
+		envelope, err := events.Decode([]byte(row.Message))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !ok || publication.Envelope.EventType != events.ArticleNormalized {
-			continue
+		payload, err := events.DecodePayload[events.ArticleNormalizedV1](envelope)
+		if err != nil {
+			t.Fatal(err)
 		}
-		payload := publication.Payload.(events.ArticleNormalizedV1)
 		if payload.ArticleId == articleId && payload.RawItemId != "" && payload.SourceHash != "" {
 			return true
 		}

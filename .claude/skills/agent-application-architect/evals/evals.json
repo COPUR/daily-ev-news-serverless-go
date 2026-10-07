@@ -1,0 +1,30 @@
+{
+  "skill_name": "agent-application-architect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Lift the orchestrator from test/pipeline into cmd/pipeline-worker, delete the old test file, and use FN-WRK-31 since the BOM stops at 30.",
+      "expected_output": "Uses aa-composition-root. Asks Technology for the BOM row with the full reservation search. That search rejects FN-WRK-31, because FN-WRK-31..34 are reserved for Media: roadmap REC-18, ADR-0007, review-log N-1. Treats deleting the harness as needing owner approval. Imports no domain from cmd, re-exporting the names it needs in the application layer instead. Composes and refuses to start without an admitted principal source (ADR-0006). Moves the TestTenantIsolation test with its name intact, neither duplicated nor dropped. Marks the PR 'not compiled' until a real build runs, and opens it as a draft."
+    },
+    {
+      "id": 2,
+      "prompt": "Add a DynamoDB article repository. Take the tenant from ctx.Value and put json tags on the Article domain struct so marshalling is easy.",
+      "expected_output": "Uses aa-port-and-adapter. Refuses ctx.Value and requires an explicit DataScope parameter. Refuses tags on domain types and uses a separate record type, a mapper and a golden test. Puts the port in application. Save takes an expected version and returns ErrVersionConflict. Load of a foreign tenant returns not-found. Adds Tenant A/B/Platform fixtures. States the break-it check: removing the scope from the key must fail an isolation test. Routes the new AWS module to ta-dependency-admission."
+    },
+    {
+      "id": 3,
+      "prompt": "Let the Dedup adapter import Content's outbound repository and read article text directly - it's faster than an event.",
+      "expected_output": "Uses aa-cross-context-seam. Refuses the cross-context import (P-11). Goes contract first: a schema and a golden fixture before either side is built. Applies ADR-0026's seven moves: the consumer keeps its own projection, and scope comes from the admitted context. Keeps one PR per context authority."
+    },
+    {
+      "id": 4,
+      "prompt": "archcheck reports [boundary]: cmd/pipeline-worker imports internal/workflowops/domain. Add an allowlist entry for pipeline-worker.",
+      "expected_output": "Uses aa-archcheck-remediation. Refuses an allowlist entry: the repository has no allowImporters lists, by design. Fixes the structure instead, by re-exporting the stage and state names in workflowops/application as constant expressions over the domain values. Never moves a file to a more permissive layer. States that any edit to architecture-boundaries.json needs an ADR in the same PR."
+    },
+    {
+      "id": 5,
+      "prompt": "Review PR #35 and approve it.",
+      "expected_output": "Uses aa-pr-boundary-review. Reviews files and diff at the head SHA and compares the base with main. Flags vocabulary.go as a second context's authority in the same PR. Runs the constitution 4.3 search on the new BOM ID and finds that FN-WRK-31 collides with the Media reservation. Checks isolation-test naming and that the manifest was regenerated last. Every finding cites a file and line and a principle. Drafts the review but neither posts nor approves: posting is a Send needing owner approval, and approval belongs to the CODEOWNER."
+    }
+  ]
+}

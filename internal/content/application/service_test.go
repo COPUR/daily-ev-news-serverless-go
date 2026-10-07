@@ -30,15 +30,18 @@ type call struct {
 }
 
 type stubRepo struct {
-	stored  map[string]*domain.Article
-	events  map[string][]domain.Event
-	calls   []call
-	loadErr error
-	saveErr error
+	stored   map[string]*domain.Article
+	events   map[string][]domain.Event
+	claims   map[string]bool
+	fences   []sk.Epochs
+	calls    []call
+	lastPage application.PageRequest
+	loadErr  error
+	saveErr  error
 }
 
 func newStubRepo() *stubRepo {
-	return &stubRepo{stored: map[string]*domain.Article{}, events: map[string][]domain.Event{}}
+	return &stubRepo{stored: map[string]*domain.Article{}, events: map[string][]domain.Event{}, claims: map[string]bool{}}
 }
 
 // key is scope-leading on purpose: it is the same shape the real adapter builds,
@@ -59,8 +62,9 @@ func (r *stubRepo) Load(_ context.Context, scope sk.DataScope, id domain.Article
 	return a, nil
 }
 
-func (r *stubRepo) Create(_ context.Context, scope sk.DataScope, a *domain.Article, events []domain.Event) error {
+func (r *stubRepo) Create(_ context.Context, scope sk.DataScope, fences sk.Epochs, a *domain.Article, events []domain.Event) error {
 	r.calls = append(r.calls, call{"create", scope})
+	r.fences = append(r.fences, fences)
 	k := key(scope, a.Id())
 	if _, exists := r.stored[k]; exists {
 		return application.ErrAlreadyExists
@@ -70,8 +74,28 @@ func (r *stubRepo) Create(_ context.Context, scope sk.DataScope, a *domain.Artic
 	return nil
 }
 
-func (r *stubRepo) Save(_ context.Context, scope sk.DataScope, a *domain.Article, expected domain.Version, events []domain.Event) error {
+// CreateWithClaim models the one transaction: the claim is checked first, and
+// neither the claim nor the article is written unless both conditions hold.
+func (r *stubRepo) CreateWithClaim(_ context.Context, scope sk.DataScope, fences sk.Epochs, claim application.InboxClaim, a *domain.Article, events []domain.Event) error {
+	r.calls = append(r.calls, call{"create-with-claim", scope})
+	r.fences = append(r.fences, fences)
+	c := scope.String() + "|INBOX|" + string(claim.Consumer()) + "|" + claim.MessageId()
+	if r.claims[c] {
+		return application.ErrAlreadyConsumed
+	}
+	k := key(scope, a.Id())
+	if _, exists := r.stored[k]; exists {
+		return application.ErrAlreadyExists
+	}
+	r.claims[c] = true
+	r.stored[k] = a
+	r.events[k] = append(r.events[k], events...)
+	return nil
+}
+
+func (r *stubRepo) Save(_ context.Context, scope sk.DataScope, fences sk.Epochs, a *domain.Article, expected domain.Version, events []domain.Event) error {
 	r.calls = append(r.calls, call{"save", scope})
+	r.fences = append(r.fences, fences)
 	if r.saveErr != nil {
 		return r.saveErr
 	}
@@ -86,6 +110,7 @@ func (r *stubRepo) Save(_ context.Context, scope sk.DataScope, a *domain.Article
 
 func (r *stubRepo) ListByState(_ context.Context, scope sk.DataScope, state domain.EditorialState, page application.PageRequest) (application.SummaryPage, error) {
 	r.calls = append(r.calls, call{"list", scope})
+	r.lastPage = page
 	out := application.SummaryPage{}
 	for k, a := range r.stored {
 		if k[:len(scope.String())] != scope.String() || a.State() != state {
@@ -145,7 +170,6 @@ func (f *fixture) draft(who tenanttest.Fixture, articleId string) application.Ar
 		Headline:  "Charging corridor opens",
 		Body:      "The corridor spans four provinces.",
 		Locale:    "en",
-		ActorId:   "editor-17",
 	})
 	if err != nil {
 		f.t.Fatalf("Draft for %s: %v", who.Name, err)
@@ -189,7 +213,7 @@ func TestEventsAreCommittedWithTheAggregate(t *testing.T) {
 		t.Fatalf("events after draft = %v", names)
 	}
 	if _, err := f.svc.SubmitForReview(f.ctx, f.pair.A.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17",
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version,
 	}); err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
@@ -205,13 +229,13 @@ func TestFullEditorialWorkflowThroughTheService(t *testing.T) {
 	res := f.draft(a, sharedIdRaw)
 
 	res, err := f.svc.SubmitForReview(f.ctx, a.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
 	res, err = f.svc.Approve(f.ctx, a.Context, application.ApproveCommand{
 		ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
-		ContentHash: res.ContentHash, CoverAsset: coverRaw, ActorId: "chief-3"})
+		ContentHash: res.ContentHash, CoverAsset: coverRaw})
 	if err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
@@ -219,7 +243,7 @@ func TestFullEditorialWorkflowThroughTheService(t *testing.T) {
 		t.Fatalf("state = %s", res.State)
 	}
 	res, err = f.svc.Publish(f.ctx, a.Context, application.PublishCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: f.clock.Now().Add(time.Minute), ActorId: "chief-3"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version, PublishAt: f.clock.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -244,14 +268,14 @@ func TestApproveAsksMediaInTheSameScopeAndRefusesAnUnvalidatedCover(t *testing.T
 	a := f.pair.A
 	res := f.draft(a, sharedIdRaw)
 	res, err := f.svc.SubmitForReview(f.ctx, a.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version})
 	if err != nil {
 		t.Fatalf("SubmitForReview: %v", err)
 	}
 
 	approve := application.ApproveCommand{
 		ArticleId: res.ArticleId, ExpectedVersion: res.Version, Revision: res.CurrentRevision,
-		ContentHash: res.ContentHash, CoverAsset: coverRaw, ActorId: "chief-3"}
+		ContentHash: res.ContentHash, CoverAsset: coverRaw}
 
 	f.media.validated = false
 	if _, err := f.svc.Approve(f.ctx, a.Context, approve); !errors.Is(err, application.ErrCoverNotValid) {
@@ -272,7 +296,7 @@ func TestExpectedVersionIsCheckedBeforeTheAggregateIsTouched(t *testing.T) {
 	res := f.draft(f.pair.A, sharedIdRaw)
 
 	_, err := f.svc.SubmitForReview(f.ctx, f.pair.A.Context, application.SubmitForReviewCommand{
-		ArticleId: res.ArticleId, ExpectedVersion: res.Version + 1, ActorId: "editor-17"})
+		ArticleId: res.ArticleId, ExpectedVersion: res.Version + 1})
 	if !errors.Is(err, application.ErrVersionConflict) {
 		t.Fatalf("err = %v, want ErrVersionConflict", err)
 	}
@@ -303,6 +327,46 @@ func TestListingClampsTheCallersLimit(t *testing.T) {
 	}
 }
 
+// The state index is walked one UTC day at a time, so every listing reaches
+// the repository with a bounded window: by default the ListWindowDays days
+// ending on the day the clock reads, and never a longer or inverted one.
+func TestListingIsBoundedToAWindowOfDays(t *testing.T) {
+	f := newFixture(t)
+	f.draft(f.pair.A, sharedIdRaw)
+	now := f.clock.Now()
+
+	if _, err := f.svc.ListByState(f.ctx, f.pair.A.Context, "", "DRAFT", application.PageRequest{}); err != nil {
+		t.Fatalf("ListByState: %v", err)
+	}
+	got := f.repo.lastPage
+	if !got.Until.Equal(now) || !got.Since.Equal(now.AddDate(0, 0, -(application.ListWindowDays-1))) {
+		t.Errorf("default window = %s..%s, want the %d days ending %s", got.Since, got.Until, application.ListWindowDays, now)
+	}
+	days, err := got.Days()
+	if err != nil || len(days) != application.ListWindowDays {
+		t.Errorf("default window walks %d days (%v), want %d", len(days), err, application.ListWindowDays)
+	}
+
+	refused := map[string]application.PageRequest{
+		"too long": {Since: now.AddDate(0, 0, -application.ListWindowDays), Until: now},
+		"inverted": {Since: now, Until: now.AddDate(0, 0, -1)},
+	}
+	for name, page := range refused {
+		t.Run(name, func(t *testing.T) {
+			calls := len(f.repo.calls)
+			if _, err := f.svc.ListByState(f.ctx, f.pair.A.Context, "", "DRAFT", page); !errors.Is(err, application.ErrInvalidCommand) {
+				t.Errorf("err = %v, want ErrInvalidCommand", err)
+			}
+			if len(f.repo.calls) != calls {
+				t.Error("a refused window reached the repository")
+			}
+		})
+	}
+	if _, err := (application.PageRequest{}).Days(); !errors.Is(err, application.ErrInvalidCommand) {
+		t.Errorf("an unset window = %v, want ErrInvalidCommand", err)
+	}
+}
+
 func TestNewServiceRefusesAnIncompleteWiring(t *testing.T) {
 	repo, media, clock, ids := newStubRepo(), &stubMedia{}, sk.NewFixedClock(time.Now()), sk.NewCountingIdGenerator(idSeed)
 	cases := map[string]func() (*application.Service, error){
@@ -326,19 +390,15 @@ func TestInvalidCommandsAreRefusedWithoutTouchingStorage(t *testing.T) {
 
 	cases := map[string]func() error{
 		"bad article id": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{ArticleId: "nope", Headline: "h", Body: "b", Locale: "en", ActorId: "e"})
+			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{ArticleId: "nope", Headline: "h", Body: "b", Locale: "en"})
 			return err
 		},
 		"empty headline": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "", Body: "b", Locale: "en", ActorId: "e"})
+			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "", Body: "b", Locale: "en"})
 			return err
 		},
 		"unsupported locale": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "h", Body: "b", Locale: "de", ActorId: "e"})
-			return err
-		},
-		"no actor": func() error {
-			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "h", Body: "b", Locale: "en", ActorId: ""})
+			_, err := f.svc.Draft(f.ctx, a.Context, application.DraftCommand{Headline: "h", Body: "b", Locale: "de"})
 			return err
 		},
 		"partial model attribution": func() error {

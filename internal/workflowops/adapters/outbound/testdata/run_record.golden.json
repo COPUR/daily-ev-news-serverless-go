@@ -1,0 +1,24 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#PIPELINE_RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "sk": "META",
+  "gsi1pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#RUNS#000",
+  "gsi1sk": "STARTED#2026-09-12T08:00:00.000000000Z#RUN#run_2m9q4x7k3b8vn5htgpr61z",
+  "invpk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#INVENTORY#000",
+  "invsk": "PIPELINE_RUN#run_2m9q4x7k3b8vn5htgpr61z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#PIPELINE_RUN#run_2m9q4x7k3b8vn5htgpr61z#META",
+  "schemaVersion": 2,
+  "bucketScheme": 1,
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "runId": "run_2m9q4x7k3b8vn5htgpr61z",
+  "idempotencyKey": "nightly#2026-09-12",
+  "state": "RUNNING",
+  "stage": "NORMALIZE",
+  "attempts": {
+    "ACQUIRE": 1,
+    "NORMALIZE": 1
+  },
+  "reason": "",
+  "endedBy": "",
+  "version": 3,
+  "startedAt": "2026-09-12T08:00:00Z",
+  "updatedAt": "2026-09-12T08:00:02Z"
+}

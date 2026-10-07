@@ -1,0 +1,12 @@
+{
+  "pk": "TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#NEWSLETTER#nws_5k2m9q4x7b3vn8htgpr61z",
+  "sk": "OUTBOX#V#00000000000000000001#001",
+  "opspk": "CELL#cell-01#OUTBOX#2026-09-12#000",
+  "opssk": "2026-09-12T08:00:00.000000000Z#TENANT#tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H#evt_hr9gv8zpdvcvfptns0hm1b",
+  "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+  "newsletterId": "nws_5k2m9q4x7b3vn8htgpr61z",
+  "aggregateVersion": 1,
+  "ordinal": 1,
+  "eventId": "evt_hr9gv8zpdvcvfptns0hm1b",
+  "nextAttemptAt": "2026-09-12T08:00:00Z"
+}
