@@ -3354,7 +3354,7 @@ holds open.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-67 | Typed errors from outbound adapters | **Open.** Step 1 (Content's admission client) is in review as COPUR/daily-ev-news-serverless-go#74, step 2 (Acquisition's raw item store) as COPUR/daily-ev-news-serverless-go#76, and this entry is step 3. Remaining: confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1 (Content's admission client) merged as COPUR/daily-ev-news-serverless-go#72, step 2 (Acquisition's raw item store) is in review as COPUR/daily-ev-news-serverless-go#76, and this entry is step 3. Remaining: confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
 
 ### Verification performed
 
