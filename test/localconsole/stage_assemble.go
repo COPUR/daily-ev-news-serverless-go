@@ -48,7 +48,8 @@ type assembleStage struct {
 // cell the store commits in, as it is for the Content stage: no
 // cmd/newsletter-* composition root exists and the context has no gateway to
 // another context.
-func newAssembleStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*assembleStage, error) {
+func newAssembleStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, opts ...stageOption) (*assembleStage, error) {
+	cfg := newStageConfig(opts)
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, err
@@ -57,7 +58,7 @@ func newAssembleStage(admission httpauth.AdmissionSource, clock sk.Clock, log *s
 	if err != nil {
 		return nil, err
 	}
-	svc, err := application.NewService(store.Documents(), store.Bodies(), clock, sk.RandomIdGenerator{})
+	svc, err := application.NewService(store.Documents(), store.Bodies(), clock, cfg.ids)
 	if err != nil {
 		return nil, err
 	}

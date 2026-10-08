@@ -2,7 +2,7 @@
 
 Status: Proposed developer harness; nothing here is deployed, authoritative or gate evidence
 
-Last reviewed: 2026-10-07
+Last reviewed: 2026-10-08
 
 This is the walk-through for running the proposed platform end to end on a
 laptop, with no cloud account and no credential of any kind. It uses the local
@@ -27,9 +27,12 @@ make run-local
 
 That serves the console on `http://127.0.0.1:8090` with two seeded tenants,
 one validated cover asset and a data directory under `build/localconsole`
-for what the harness keeps on disk (collected item bodies). `make run-console`
-is the same with one tenant and nothing on disk. Both refuse to start where a
-deployed-runtime marker (`AWS_LAMBDA_FUNCTION_NAME` and friends) is set.
+for what the harness keeps on disk: collected item bodies, reading audio, and
+the journal that lets the console come back where you left it (see
+[What the console remembers](#what-the-console-remembers)). `make
+run-console` is the same with one tenant and nothing on disk, so it
+remembers nothing. Both refuse to start where a deployed-runtime marker
+(`AWS_LAMBDA_FUNCTION_NAME` and friends) is set.
 
 Everything is configuration, read once at start:
 
@@ -40,7 +43,8 @@ Everything is configuration, read once at start:
 | `CONSOLE_SUBJECTS` | `op-editor,op-chief,op-reader` | The operators the console can mint a local development credential for (ADR-0029). A subject whose name contains `reader` holds only the `:read` grants. |
 | `CONSOLE_PLACEMENT` | `cell-local` | The cell every store commits in. |
 | `CONSOLE_COVER_ASSETS` | one `mca_` id | The cover assets the development Media gateway validates. Without one, approval is unreachable, exactly as in `cmd/content-editorial-api`. |
-| `CONSOLE_DATA_DIR` | `build/localconsole` | Where collected bodies are kept (`<dir>/raw-items/<tenantId>/<rawItemId>.json`). Unset, a temporary directory. |
+| `CONSOLE_DATA_DIR` | `build/localconsole` | Where collected bodies are kept (`<dir>/raw-items/<tenantId>/<rawItemId>.json`), with reading audio and the journal (`<dir>/journal.jsonl`, `<dir>/journal-reads/`). Unset, a temporary directory and no journal. |
+| `CONSOLE_JOURNAL` | `on` | `off` stops the console remembering even with a data directory: it starts empty and keeps nothing. |
 | `CONSOLE_LOCAL_KEY`, `CONSOLE_CURSOR_KEY`, `CONSOLE_CURSOR_PREVIOUS_KEYS` | generated per process | The credential signing key and the page-cursor key ring (DKP-17). A key that is never written down cannot be committed. |
 | `CONSOLE_TTS_ENDPOINT` | `LOCAL_TTS_ENDPOINT`, empty by default | The loopback URL of the speech model the audio reader calls (ADR-0034), for example `http://127.0.0.1:8765/tts`. A host that is not loopback is a startup failure. Unset, no model is called. |
 | `CONSOLE_TTS_VOICES`, `CONSOLE_TTS_MODEL` | `default`, `ema-lightning` | The voices the model answers for and the model name recorded when the wrapper names none. |
@@ -53,6 +57,46 @@ Administration. The credential is a cookie the console copies into the
 session and confers no authority. Whether that subject may act in the tenant
 you picked, and with which grants, is Tenant Management's answer on every
 request, as the Session tab shows.
+
+## What the console remembers
+
+The stores behind every stage are in memory, so on their own they would be
+empty at every start. With a data directory, the console keeps a journal
+(`test/localconsole/journal.go`) and replays it before serving the first
+page, so a restart, or the two-hour limit of a background process, does not
+lose the story:
+
+- **What is kept.** Every command a page sends that a route accepts, in the
+  order they were accepted, and every press of the Relay's *Deliver now*.
+  Each line records the instant, the operator who sent it, the route and the
+  JSON body, and the identities the use cases minted for it. A refused
+  command changed nothing and is not kept. Neither is choosing an operator or
+  a tenant, or validating a source, because none of them changes a store.
+- **How it comes back.** At start the console re-sends each command through
+  the same `/v1` route, under a credential minted at that moment for the
+  operator who sent it, with the clock at the instant it was first sent and
+  the use cases handed the identities they minted the first time. The pages
+  therefore show the same articles, issues, runs and decisions, under the
+  same ids. The home page says how many commands were replayed.
+- **What a replay never does.** It never reads a source again and never calls
+  a speech model again. What a collection read and what the model rendered
+  the first time are kept beside the journal in `journal-reads/` and handed
+  back. A reading's rendering comes back only when the console starts with
+  `LOCAL_TTS_ENDPOINT` set, because without a synthesizer the Review stage
+  refuses synthesis outright. Even then the model is not called.
+- **What it refuses.** A journal naming an operator or tenant the console
+  was not started with, or with instants out of order or later than the
+  machine's clock, stops the start with the reason. Replaying past such an
+  entry would build a state nobody made. Move the file aside, or start empty.
+  A command a route refuses during replay is logged with its code, and the
+  replay goes on to the next one.
+- **Starting empty.** `make run-local-reset` deletes the data directory. It
+  only deletes a directory under `build/`. To carry a session to another
+  machine, copy `build/localconsole` there before `make run-local`.
+
+It is a developer harness's memory, Proposed like the rest of the console.
+It is not an event store, not a backup and not evidence: git never sees it,
+and nothing in it reaches a cloud service.
 
 ## The business story, through the pages
 
@@ -247,7 +291,9 @@ Runs, in memory, in one process:
   (DKP-10, DKP-13), with at-least-once delivery and idempotent consumers;
 - the audio reader, over an in-memory reading repository and a file-backed
   audio store, calling the speech model only when `CONSOLE_TTS_ENDPOINT`
-  names one on loopback.
+  names one on loopback;
+- the console's journal under the data directory, which replays the
+  accepted commands and relay presses through the routes at start.
 
 Does not run, and cannot before Gate G0:
 
@@ -289,7 +335,7 @@ tests, the fuzz targets, the tenant isolation gate, `archcheck`,
 `repocheck`, the traceability subset, tidy, coverage floors, the Arm64 build
 of every deployable, the Python script tests and the artifact verifier. The
 console's own tests are in `test/localconsole/*_test.go`; the relay's are
-`TestTheRelay*`. After any artifact change, regenerate the manifest last:
+`TestTheRelay*`, and the journal's are in `journal_test.go`. After any artifact change, regenerate the manifest last:
 
 ```sh
 python3 scripts/verify_artifacts.py --write-manifest

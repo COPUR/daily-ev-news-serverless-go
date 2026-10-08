@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -40,6 +41,10 @@ type config struct {
 	ttsEndpoint string
 	ttsVoices   string
 	ttsModel    string
+	// journalDir is where the console remembers what the pages did, so that
+	// the next start replays it (journal.go): the data directory, unless
+	// CONSOLE_JOURNAL is off. Empty, the console remembers nothing.
+	journalDir string
 }
 
 // The console's page-cursor key variables, in the development key source's
@@ -72,6 +77,15 @@ func loadConfig(getenv func(string) string) (config, error) {
 		ttsEndpoint: getenv("CONSOLE_TTS_ENDPOINT"),
 		ttsVoices:   getenv("CONSOLE_TTS_VOICES"),
 		ttsModel:    getenv("CONSOLE_TTS_MODEL"),
+	}
+	// The journal lives in the data directory, because a memory of commands
+	// is only useful beside the collected bodies those commands refer to.
+	switch strings.TrimSpace(getenv("CONSOLE_JOURNAL")) {
+	case "", "on":
+		cfg.journalDir = strings.TrimSpace(getenv("CONSOLE_DATA_DIR"))
+	case "off":
+	default:
+		return config{}, errors.New("CONSOLE_JOURNAL is on or off")
 	}
 	if cfg.addr == "" {
 		cfg.addr = "127.0.0.1:8090"
@@ -133,7 +147,17 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	clock := sk.SystemClock{}
+	// With a journal, every component reads the journal's clock, which is the
+	// machine's except while a remembered command is replayed (journal.go).
+	var clock sk.Clock = sk.SystemClock{}
+	var j *journal
+	if cfg.journalDir != "" {
+		if j, err = openJournal(cfg.journalDir, clock, log); err != nil {
+			return err
+		}
+		defer func() { _ = j.close() }()
+		clock = j.clock()
+	}
 	now := clock.Now
 
 	// The operator's credential and the verifier that reads it. The verifier
@@ -148,7 +172,7 @@ func run(log *slog.Logger) error {
 
 	// The stages, in pipeline order, over the in-memory adapters. Each stage
 	// owns its wiring; the console only orders them.
-	stages, err := wireStages(cfg, clock, log)
+	stages, err := wireStages(cfg, clock, log, j)
 	if err != nil {
 		return err
 	}
@@ -157,7 +181,18 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Warn("localconsole: this is a developer harness over in-memory adapters; nothing here is deployed, and the signing key dies with the process")
+	if j != nil {
+		console.journal = j
+		summary, err := console.replayJournal(context.Background())
+		if err != nil {
+			return err
+		}
+		console.restored = &summary
+		log.Info("localconsole: remembering what the pages do", slog.String("journal", summary.Path),
+			slog.Int("remembered", summary.Entries), slog.Int("replayed", summary.Replayed),
+			slog.Int("refused", summary.Refused), slog.Int("unfaithful", summary.Unfaithful))
+	}
+	log.Warn("localconsole: this is a developer harness over in-memory adapters; nothing here is deployed, the signing key dies with the process, and only the journal under the data directory outlives it")
 	if len(os.Getenv("CONSOLE_LOCAL_KEY")) == 0 {
 		log.Info("localconsole: generated a per-process signing key", slog.String("keyHexPrefix", hex.EncodeToString(cfg.key[:4])))
 	}

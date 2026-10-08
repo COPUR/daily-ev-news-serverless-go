@@ -3320,3 +3320,65 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-08 — The local console remembers across restarts
+
+The owner asked for the console's session output and data to be kept, so
+that `make run-local` comes back to them. The stores behind every stage are
+in memory, so a restart, or the two-hour limit of a background process, lost
+everything. Restoring a story meant typing it again.
+
+**What changed.** With a data directory (which `make run-local` sets), the
+console keeps a journal (`test/localconsole/journal.go`). It holds every
+command a page sent that a route accepted, and every relay press, and it is
+replayed before the first page is served:
+
+- **Through the routes.** A replay never writes into a store, so admission,
+  validation and refusals apply as the first time (ADR-0033).
+- **Under a fresh credential.** Each command is re-sent under a credential
+  minted for the subject who sent it. No credential is written down
+  (ADR-0029).
+- **At the recorded instant.** The clock is at the instant the command was
+  first sent, one nanosecond further per read, so the order the stores keep
+  at nanosecond precision survives.
+- **Under the same identities.** The use cases are handed the identities they
+  minted the first time.
+- **Without reaching outside.** What a collection read and what a speech
+  model rendered are kept beside the journal and handed back, so a replay
+  never reads a source or calls a model again.
+
+A journal this console cannot replay faithfully stops the start with the
+reason; a route's refusal during replay is logged and the replay goes on.
+`make run-local-reset` starts empty and deletes only a directory under
+`build/`. The stage constructors now share one option type (an id generator,
+the speech synthesizer, a connector wrapper), replacing the Review stage's own
+option and the Acquire stage's never-used HTTP client options.
+
+It is harness-only. No context, contract, route, store or identifier
+changed. The journal is not an event store or evidence, lives under `build/`
+and is never committed. ADR-0033 decision 4 stands: the console is a
+developer harness, not the dashboard.
+
+### Verification performed
+
+Tests in `test/localconsole/journal_test.go`:
+
+- **The story survives two restarts.** A console runs the business story, a
+  second console over the same directory replays it to the same articles,
+  issue, run memory and pending facts under the same identities, and a third
+  start replays a command sent after the second.
+- **Isolation.** `TestTenantIsolationAReplayRestoresEachTenantToItsOwn`
+  replays Tenant A's collection and platform subscription and Tenant B's
+  hand-drafted article each into its own tenant.
+- **Refusals.** A replay is refused for an unknown operator, a page path, a
+  source validation, a read, a relay press for the platform scope or a magic
+  tenant, an unknown kind, and instants out of order or ahead of the clock.
+- **Not remembered, not stopped.** A refused command is not remembered, and a
+  refusal during replay does not stop it.
+- **Torn and corrupt lines.** A torn last line is cut off; an unreadable line
+  stops the start.
+- **No outside calls.** The connector and the speech model are never called
+  on replay, and their refusals replay as the same refusals.
+
+The console suite passes three times under `-race`. `python3
+scripts/verify_artifacts.py --write-manifest` was run **last**.

@@ -114,9 +114,12 @@ run-console: ## Serve the local operator console on 127.0.0.1:8090 (developer ha
 # rather than assumed; one validated cover asset, without which approval is
 # unreachable (as in cmd/content-editorial-api); and a data directory under
 # build/ for the collected bodies and anything else the harness keeps on disk,
-# so a restart does not lose them and git never sees them. The walk-through is
-# docs/LOCAL_DEVELOPMENT.md. Still a developer harness: in-memory stores, a
-# per-process signing key, no cloud service.
+# so a restart does not lose them and git never sees them. The data directory
+# also holds the console's journal: every command a route accepted and every
+# relay press, replayed through the same routes at the next start, so the
+# console comes back where it was left (test/localconsole/journal.go). The
+# walk-through is docs/LOCAL_DEVELOPMENT.md. Still a developer harness:
+# in-memory stores, a per-process signing key, no cloud service.
 LOCAL_TENANTS ?= tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H,tnt_01JBQZ9W2MD6K4Z8QX3B7V1N5H
 LOCAL_COVER_ASSETS ?= mca_2m9q4x7k3b8vn5htgpr61z
 LOCAL_DATA_DIR ?= $(BUILD_DIR)/localconsole
@@ -128,6 +131,18 @@ LOCAL_TTS_ENDPOINT ?=
 run-local: ## Serve the console with two tenants, a cover asset and a data directory under build/ (developer harness, ADR-0033)
 	mkdir -p $(LOCAL_DATA_DIR)
 	CONSOLE_TENANTS=$(LOCAL_TENANTS) CONSOLE_COVER_ASSETS=$(LOCAL_COVER_ASSETS) CONSOLE_DATA_DIR=$(LOCAL_DATA_DIR) CONSOLE_TTS_ENDPOINT=$(LOCAL_TTS_ENDPOINT) $(GO) run ./test/localconsole
+
+# run-local-reset forgets everything run-local remembered: the journal, the
+# collected bodies and the audio. It deletes only a directory under build/,
+# so a LOCAL_DATA_DIR pointed anywhere else, or climbing out with "..", is
+# refused rather than removed.
+.PHONY: run-local-reset
+run-local-reset: ## Forget what run-local remembered: delete its data directory under build/ (developer harness, ADR-0033)
+	@case "$(LOCAL_DATA_DIR)" in \
+	  *..*) echo "run-local-reset: $(LOCAL_DATA_DIR) climbs out of $(BUILD_DIR)/; delete it yourself" >&2; exit 1 ;; \
+	  $(BUILD_DIR)/*) rm -rf -- "$(LOCAL_DATA_DIR)" && echo "run-local-reset: removed $(LOCAL_DATA_DIR)" ;; \
+	  *) echo "run-local-reset: $(LOCAL_DATA_DIR) is not under $(BUILD_DIR)/; delete it yourself" >&2; exit 1 ;; \
+	esac
 
 .PHONY: docs-verify
 docs-verify: ## Verify the documentation artifacts and the manifest

@@ -73,6 +73,7 @@ textarea { min-height: 120px; }
 <tr><th>Stage</th><th>What it does</th></tr>
 {{range .Stages}}<tr><td><a href="/{{.Slug}}">{{.Name}}</a></td><td class="muted">{{.Summary}}</td></tr>{{end}}
 </table>
+{{with .Data}}<div class="ok">This console remembers. Every command a route accepts, and every relay press, is kept in <code>{{.Path}}</code> and replayed through the same routes at the next start.{{if .Entries}} At this start it replayed {{.Replayed}} of {{.Entries}} remembered command(s), first sent between {{.From.Format "2006-01-02 15:04:05Z07:00"}} and {{.To.Format "2006-01-02 15:04:05Z07:00"}}{{if .Refused}}; {{.Refused}} were refused this time and are in the console's log{{end}}.{{end}} A replay never reads a source or calls a model again. <code>make run-local-reset</code> starts the console empty.</div>{{end}}
 {{if not .Operator.Selected}}<p><a href="/console/operator">Pick an operator</a> to act. Reads and commands both need one: a route with no verified principal answers <code>401 unauthenticated</code>.</p>{{end}}
 {{template "layout_foot" .}}{{end}}
 

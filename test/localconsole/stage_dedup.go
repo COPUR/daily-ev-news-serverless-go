@@ -51,7 +51,8 @@ type dedupStage struct {
 // started from the console compares whatever has been offered, which before
 // the relay has run is nothing, and says so. The console's placement is the
 // cell the store commits in, as it is Content's.
-func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*dedupStage, error) {
+func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, opts ...stageOption) (*dedupStage, error) {
+	cfg := newStageConfig(opts)
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, err
@@ -60,8 +61,7 @@ func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog
 	if err != nil {
 		return nil, err
 	}
-	ids := sk.RandomIdGenerator{}
-	svc, err := application.NewService(store.Runs(), store.Clusters(), store.Proposals(), store.Candidates(), clock, ids)
+	svc, err := application.NewService(store.Runs(), store.Clusters(), store.Proposals(), store.Candidates(), clock, cfg.ids)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,10 @@ func newDedupStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog
 	if err != nil {
 		return nil, err
 	}
-	return &dedupStage{handler: handler, log: log, ids: ids, store: store}, nil
+	// The page's own proposals (a pass id rendered into the start form) come
+	// from a generator of their own: a page renders them on a read, and they
+	// reach the route inside the command, which is what a replay re-sends.
+	return &dedupStage{handler: handler, log: log, ids: sk.RandomIdGenerator{}, store: store}, nil
 }
 
 func (s *dedupStage) Slug() string      { return "dedup" }
