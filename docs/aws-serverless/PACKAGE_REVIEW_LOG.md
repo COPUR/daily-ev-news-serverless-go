@@ -3349,16 +3349,15 @@ the type. The same wall is what step 4 recorded for CPO Intelligence's
 No `KeyError` implements the interface yet, so no log line changes in this
 pull request. Each context's `KeyError` gains the two methods in its own
 pull request, under the one-context-per-change rule, with a `causeFor` case
-proving its line. Step 1's `httpauth.AdmissionFailure`
-(COPUR/daily-ev-news-serverless-go#74) keeps its concrete case in `Cause`. It
-could implement `Coded` instead, and that is left as a follow-up rather than
-widening either pull request.
+proving its line. Step 1 (COPUR/daily-ev-news-serverless-go#72) reports through
+Content's own `application.Error`, which Content's `typedCause` hook already
+names, so it needs no `Coded` method.
 
 ### Not done and why
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-67 | Typed errors from outbound adapters | **Open.** Steps 1 to 4 are in review as COPUR/daily-ev-news-serverless-go#74, #76, #77 and #78. The `KeyError` decision is made (KD-1). Remaining: one pull request per context making its `KeyError` implement `httpjson.Coded`, for Acquisition, Catalog, Content, Dedup, Newsletter and Workflow Operations |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1 merged as COPUR/daily-ev-news-serverless-go#72, and steps 2 to 4 are in review as COPUR/daily-ev-news-serverless-go#76, #77 and #78. The `KeyError` decision is made (KD-1). Remaining: one pull request per context making its `KeyError` implement `httpjson.Coded`, for Acquisition, Catalog, Content, Dedup, Newsletter and Workflow Operations |
 
 ### Verification performed
 
