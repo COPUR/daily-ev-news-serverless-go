@@ -3349,7 +3349,7 @@ future cause need not be constant.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-67 | Typed errors from outbound adapters | **Open.** Steps 1 to 3 are in review as COPUR/daily-ev-news-serverless-go#74, #76 and #77. This entry closes the CPO Intelligence item without a code change, on CM-1..CM-3 and the wiring condition above. Remaining: the `KeyError` decision |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1 merged as COPUR/daily-ev-news-serverless-go#72, and steps 2 and 3 are in review as COPUR/daily-ev-news-serverless-go#76 and #77. This entry closes the CPO Intelligence item without a code change, on CM-1..CM-3 and the wiring condition above. Remaining: the `KeyError` decision |
 
 ### Verification performed
 
