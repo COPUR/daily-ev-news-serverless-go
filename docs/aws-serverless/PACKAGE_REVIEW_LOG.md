@@ -3350,7 +3350,7 @@ step does not widen into it. Response bodies and statuses are unchanged.
 
 | # | Item | Reason |
 | --- | --- | --- |
-| N-67 | Typed errors from outbound adapters | **Open.** Step 1, Content's admission client, is in review as COPUR/daily-ev-news-serverless-go#74. This entry is step 2. Remaining: Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1, Content's admission client, merged as COPUR/daily-ev-news-serverless-go#72. This entry is step 2. Remaining: Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
 
 ### Verification performed
 
