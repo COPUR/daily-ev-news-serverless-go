@@ -10,6 +10,11 @@
       "id": 2,
       "prompt": "Which G0 rows have no skill behind them?",
       "expected_output": "Row 9 (current views under the pinned renderer), which waits on ADR-0020. Row 10 (named people) and row 12 (licence), which have no skill by design because only the owner can do them. Every other row is mapped to the skill that drafts it, and it notes that acceptance always belongs to G0's reviewers."
+    },
+    {
+      "id": 3,
+      "prompt": "I need the test engineer to plan fixtures for a change to Tenant Management's membership check, and Explore to list every caller of ResolveTenant. Which model should each run on, and can I send the fixture question to haiku to save money?",
+      "expected_output": "Cites section 4.3. Listing callers is a read-only sweep, so the sweep tier (haiku or Explore) is right. The fixture plan defaults to ev-test-engineer at sonnet, high. But the change touches authority and identity, which are on the named-review list, so that task escalates to opus on the invocation. Routing it to haiku is refused, because no task goes below its lane's default. It notes that the model choice does not replace the approval constitution section 3 requires."
     }
   ]
 }

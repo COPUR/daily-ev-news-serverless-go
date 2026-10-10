@@ -2,7 +2,8 @@
 name: ev-business-architect
 description: The business half of the architecture for this multi-tenant EV-news SaaS - which business capability a proposed change serves, which bounded context owns it, whether a requirement is justified by a business outcome, what the Pool tenancy decision commits the business to, how entitlements and access classes encode the commercial model, and how a capability becomes requirement IDs, BOM rows and a gate. Use this whenever someone proposes a feature, capability, route, product tier, quota or "customer X needs Y"; asks what the platform is for, whether something is in scope, which context should own a capability, or whether a requirement is worth building; writes or reviews a capability disposition (WP-0.1), a requirements row, an entitlement or grant, a tenant access class, a cost-per-outcome argument or a G0..G9/G7A gate evidence claim; argues about tiers, packaging, onboarding, offboarding, silo-for-a-big-customer, roadmap order or "when will it be done"; or asks for a status, progress or percentage-complete report. Trigger even when the words "business" and "architecture" never appear - "do we need this", "who is this for", "why is this a P0" and "what does the customer get" are all this agent's questions.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
+effort: high
 ---
 
 # Business architect

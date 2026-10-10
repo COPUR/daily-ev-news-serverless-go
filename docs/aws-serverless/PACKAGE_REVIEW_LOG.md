@@ -3377,3 +3377,33 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — Agents run at the model and effort their decisions need
+
+Six of the eight agents under `.claude/agents/` said `model: inherit`. They ran
+at whatever the calling session ran at, usually the most capable and most
+expensive model, whether the task was a migration ruling or a branch listing.
+No agent said what reasoning effort it needed. Each agent now sets both, and
+the tier follows the decision the lane makes, not the lane. The policy is in
+`skillset-agent` §4.3.
+
+| ID | Finding | Change |
+| --- | --- | --- |
+| MR-1 | Model choice was implicit for six agents and differed by session | Every agent sets `model` and `effort`. Judgment: `ev-data-architect`, `ev-application-architect` and `ev-technology-architect` at `opus`, high. Analysis: `ev-business-architect` and `ev-test-engineer` at `sonnet`, high. Procedure: `ev-sre-devsecops`, `ev-ux-researcher` and `ev-ui-designer` at `sonnet`, medium. Read-only sweeps go to `Explore` or a per-call `haiku` |
+| MR-2 | Nothing stopped a cost-driven downgrade of a sensitive task | Escalation is mandatory. A task on the AGENTS.md named-review list runs at `opus` on the invocation, whatever its lane, and no task runs below its lane's default. A model choice never replaces a constitution §3 approval |
+| MR-3 | The project manager lane had a pack and no agent (`skillset-agent` §4.1) | `ev-project-manager` (`sonnet`, medium, read-only tools) loads `agent-project-manager`. It sequences, routes and dispatches, and decides, merges or allocates nothing. `pm-dispatch-and-serialize` gains tier assignment (step 8), lane gathering (step 9), the tier in each brief and the dispatch table, and two validation checks |
+| MR-4 | Spend grew with the number of calls, not the size of the work | Six economy rules in §4.3: one brief per lane per work package, reusing the agent that holds the context; sweeps return conclusions; `make verify` once per pull request; serialization points once, by the integrator; no fan-out of a single slice; the hand-back records which model and effort ran |
+
+**Evidence.** The frontmatter keys and values follow the Claude Code sub-agent
+reference, which this review read on 2026-10-10. `model` takes an alias,
+a full model ID or `inherit`. `effort` takes `low`, `medium`, `high`, `xhigh`
+or `max`. A per-invocation model or effort overrides both. `skillset-agent`
+gains eval 3, which routes one sweep and one escalated task. That eval has not
+been run against a model here. The repeated-failure rule applies if a
+downgrade of a named-review task is ever seen.
+
+**Not done and why.** No cost figure is claimed. P-04 requires the threshold
+before the measurement, and no baseline spend per work package has been
+recorded. The first dispatch under §4.3 records its tiers, which gives that
+baseline. `ev-gate-evidence-steward` stays undecided (`skillset-agent` §4.1).
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.

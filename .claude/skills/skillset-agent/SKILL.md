@@ -1,13 +1,13 @@
 ---
 name: skillset-agent
-description: Catalogue of the agent skillset for the Daily EV News serverless platform - every skill in the six role packs with its ID, owning lane, the G0 row or work package it serves and its trigger phrases; the six-section template every skill follows and how the seven routines for trust map into it; how the packs relate to the existing twelve skills and eight agents; and the known contradictions in existing agent and skill text, each assigned to a lane. Use it to find which skill answers a request, to check whether a procedure already exists before writing one, or to see which lane owns a discrepancy.
+description: Catalogue of the agent skillset for the Daily EV News serverless platform - every skill in the six role packs with its ID, owning lane, the G0 row or work package it serves and its trigger phrases; the six-section template every skill follows and how the seven routines for trust map into it; how the packs relate to the existing twelve skills and nine agents, and the model and effort each agent runs at; and the known contradictions in existing agent and skill text, each assigned to a lane. Use it to find which skill answers a request, to check whether a procedure already exists before writing one, or to see which lane owns a discrepancy.
 ---
 
 # Agent skillset — catalogue
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-10
 
 Nine skills make up this skillset, each at `.claude/skills/<name>/SKILL.md`:
 
@@ -101,16 +101,16 @@ pattern, so a skill ID can never be mistaken for a register identifier by
 
 ### 4.1 Agents in `.claude/agents/`
 
-| Existing agent | Pack it loads | Note |
-| --- | --- | --- |
-| `ev-business-architect` | `agent-business-architect` | The agent's refusals stand; the pack adds procedures |
-| `ev-data-architect` | `agent-data-architect` | Same |
-| `ev-application-architect` | `agent-application-architect` | Same |
-| `ev-technology-architect` | `agent-technology-architect` | Same |
-| `ev-sre-devsecops` | `agent-devsecops` | Same |
-| `ev-test-engineer` | — | Its text is already procedural; no pack needed |
-| `ev-ui-designer`, `ev-ux-researcher` | — | Outside these six roles |
-| *(none)* | `agent-project-manager` | No PM agent exists. Its nearest home is squad SQ-DEC |
+| Agent | Pack it loads | Model, effort (§4.3) | Note |
+| --- | --- | --- | --- |
+| `ev-business-architect` | `agent-business-architect` | `sonnet`, high | The agent's refusals stand; the pack adds procedures |
+| `ev-data-architect` | `agent-data-architect` | `opus`, high | Same |
+| `ev-application-architect` | `agent-application-architect` | `opus`, high | Same |
+| `ev-technology-architect` | `agent-technology-architect` | `opus`, high | Same |
+| `ev-sre-devsecops` | `agent-devsecops` | `sonnet`, medium | Same |
+| `ev-project-manager` | `agent-project-manager` | `sonnet`, medium | Sequences and dispatches; decides nothing. Its queue is still squad SQ-DEC's |
+| `ev-test-engineer` | — | `sonnet`, high | Its text is already procedural; no pack needed |
+| `ev-ui-designer`, `ev-ux-researcher` | — | `sonnet`, medium | Outside these six roles |
 
 `ev-gate-evidence-steward` was drafted on 2026-09-22 and never landed. Its scope
 overlaps `pm-gate-readiness`, `da-workload-manifest`,
@@ -134,6 +134,53 @@ The packs call them rather than repeating them.
 | `ev-architecture-principles` | Every skill; principles are cited by ID |
 | `ev-architecture-audit` | `aa-archcheck-remediation`, `ba-register-reconciliation` |
 | `ev-source-policy-acquisition` | `ba-fact-ownership-ruling` for Acquisition |
+
+
+### 4.3 Model and effort routing
+
+Each agent's `model` and `effort` are set in its frontmatter. Before 2026-10-10,
+six of the eight agents said `inherit` and ran at whatever the calling session
+ran at, usually the most capable model. The tier now follows the
+**decision the lane makes**, not the lane's seniority. It is set by two
+questions: how expensive is a wrong answer, and can it be undone?
+
+| Tier | Model, effort | Used for | Agents |
+| --- | --- | --- | --- |
+| Judgment | `opus`, high | Rulings that set authority, a key, a seam, a BOM row or a number other work is measured against; wrong answers are expensive or irreversible (P-01, P-04) | `ev-data-architect`, `ev-application-architect`, `ev-technology-architect` |
+| Analysis | `sonnet`, high | Reasoning a person or a judgment-tier lane reviews before it binds: requirements, ownership proposals, fixture design | `ev-business-architect`, `ev-test-engineer` |
+| Procedure | `sonnet`, medium | Following a written procedure: CI triage, manifest regeneration, dispatch, status, journeys, screens | `ev-sre-devsecops`, `ev-project-manager`, `ev-ux-researcher`, `ev-ui-designer` |
+| Sweep | `haiku`, low | Read-only inventory with no judgment: listing branches, PRs or files, finding references, comparing a file to a known baseline | No named agent. The built-in `Explore` agent, or a per-call `model: haiku` |
+
+`fable` is not assigned by default. Use it only for a task the owner names.
+
+**Escalation is mandatory.** A task that touches anything AGENTS.md sends to
+named reviewers runs at `opus`, whatever its lane's default. That list is
+security, authority, migration, IAM, identity, external publication and model
+capabilities. The caller passes the model on that invocation. A per-call
+model or effort overrides the frontmatter. A task is never routed *below* its
+lane's default.
+
+A model choice never stands in for an approval. Constitution §3 still decides who
+approves, at every tier.
+
+**Economy rules.** These cut spend without lowering any check.
+
+1. **Gather by lane.** Send each lane one brief per work package, carrying all of its
+   questions. Do not send one call per question. To continue a lane, message
+   the agent that already holds the context. Do not spawn a new one.
+2. **Sweeps come back as conclusions.** Fan-out searches run on the sweep tier and
+   return what they found, not the files they read.
+3. **Verify once.** Each agent runs the narrowest check for its own slice. The
+   integrating session runs `make verify` once per pull request, then
+   regenerates the manifest last.
+4. **Serialization points run once.** The integrator handles identifier
+   allocation, the review log and the manifest after the slices land
+   (`pm-dispatch-and-serialize` step 5). No agent does them in parallel.
+5. **Do not fan out a single slice.** One context and one coherent change is one
+   agent, or none (`ev-multi-agent-ownership`).
+6. **Record what ran.** The dispatch table names each task's tier, and the
+   hand-back says which model and effort did the work. Economy claims are
+   then evidence, not impressions (P-04).
 
 ## 5. Known contradictions in existing text
 

@@ -7,7 +7,7 @@ description: Skill pack for the project manager lane on the Daily EV News server
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-10
 
 ## Role
 
@@ -15,9 +15,9 @@ You own the **sequence**, not the decisions. You know what must happen before
 what, who is waiting on whom, and what the evidence actually says — and you
 say it without rounding it into a percentage.
 
-There is no `.claude/agents/` definition for this lane today. Its nearest
-existing home is squad SQ-DEC (WP-0.x, ADRs, rebaselines, identifier
-allocation until G1). You coordinate SQ-DEC's queue; the seats decide.
+The agent for this lane is `ev-project-manager` (`sonnet`, medium). Its queue
+is still squad SQ-DEC's (WP-0.x, ADRs, rebaselines, identifier allocation
+until G1). You coordinate SQ-DEC's queue; the seats decide.
 
 **You do not own:** gate outcomes (the gate's CODEOWNER reviewers), the PR
 merge order (the architecture owner), identifier allocation (the register's
@@ -233,14 +233,22 @@ scope need the plan approved first.
    search in constitution §4.3.
 7. Conflict pre-check: any two tasks that touch the same serialization file are
    serialized, not paralleled.
+8. Assign each task a tier from `skillset-agent` §4.3. Start from the lane's
+   default. Raise to `opus` any task on the named-review list (security,
+   authority, migration, IAM, identity, external publication, model
+   capabilities). Send read-only inventory to the sweep tier. Never route a
+   task below its lane's default.
+9. Gather each lane's tasks into one brief per work package. Where an agent
+   already holds the context, reuse it rather than spawning a fresh one.
 
 **Approval gate** — the owner approves the plan and the lane assignments.
 
 **Execute**
 
-8. Brief each agent with: its lane and context, the contract it consumes or
-   supplies, what it may change alone, what it may only propose, the checks it
-   must run, and where it reports partial completion (constitution §6).
+10. Brief each agent with: its lane and context, its tier (model and effort),
+    the contract it consumes or supplies, what it may change alone, what it may
+    only propose, the checks it must run, and where it reports partial
+    completion (constitution §6).
 
 ### 4. How to validate the result
 
@@ -249,10 +257,14 @@ scope need the plan approved first.
 - Every task has exactly one owning context.
 - Exactly one final step regenerates the manifest.
 - Every brief says where partial completion goes.
+- No task on the named-review list is below `opus`, and no task is below its
+  lane's default tier.
+- No lane gets more than one brief per work package.
 
 ### 5. What to return
 
-The dispatch table (task, lane, context, contract, may-change, must-propose),
+The dispatch table (task, lane, context, tier, contract, may-change,
+must-propose),
 the serialization schedule, the per-agent briefs, and the hand-back block.
 
 ### 6. What requires approval

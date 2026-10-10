@@ -96,6 +96,12 @@ revisited, and where external SaaS material is superseded here).
 They point at the authoritative documents rather than restating
 them; a rule change is made in the document first and the skill second.
 
+Nine agents under `.claude/agents/` load these skills. Each runs at the model
+and effort that `skillset-agent` §4.3 sets for the decision it makes. A task
+on the named-review list below runs at `opus` whatever the agent's default.
+`ev-project-manager` assigns tiers and gathers each lane's questions into one
+brief.
+
 ## Working rules
 
 - Read `AGENTS.md`, the [architecture principles](docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md)
