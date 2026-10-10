@@ -99,8 +99,9 @@ func NewHandler(queries *application.StationQueries, principals httpauth.Princip
 // addressable per tenant; it is an assertion checked against the admitted
 // context, never the thing that selects the tenant. The path family follows
 // ADR-0022 decision 3 and ADR-0033 decision 2; the catalogue's untenanted
-// /v1/cpo/... family is reported as a divergence (API catalogue F-1), not
-// served.
+// /v1/cpo/stations family (API catalogue 4.13, cpo.stations.list and
+// cpo.stations.get) is reported as a divergence in the operator surface
+// (operator-surfaces/cpointelligence.md, section 5), not served.
 func (h *Handler) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	const tenant = "/v1/tenants/{tenantId}/cpo/stations"

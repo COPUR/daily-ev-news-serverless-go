@@ -43,7 +43,8 @@ type upstream struct {
 }
 
 // newUpstream starts a loopback TLS server standing in for the EPDK API and
-// returns an adapter bound to it under the test-only loopback relaxation.
+// returns an adapter bound to it. New would refuse that host, so it goes
+// through the unpinned seam, under the test-only loopback relaxation.
 func newUpstream(t *testing.T, handler http.HandlerFunc) (*upstream, *Client) {
 	t.Helper()
 	u := &upstream{t: t, handler: handler}
@@ -62,9 +63,9 @@ func newUpstream(t *testing.T, handler http.HandlerFunc) (*upstream, *Client) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(u.server.Certificate())
-	client, err := New(Config{Host: host, Port: port, Timeout: 2 * time.Second, MaxResponseBytes: 64 * 1024}, sharedkernel.NewFixedClock(fixtureNow), httpclient.WithLoopbackForTests(pool))
+	client, err := newUnpinned(Config{Host: host, Port: port, Timeout: 2 * time.Second, MaxResponseBytes: 64 * 1024}, sharedkernel.NewFixedClock(fixtureNow), httpclient.WithLoopbackForTests(pool))
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newUnpinned: %v", err)
 	}
 	return u, client
 }
@@ -361,14 +362,103 @@ func TestNewRefusesUnsafeConfigurations(t *testing.T) {
 	if _, err := New(Config{}, nil); !errors.Is(err, &Error{Kind: KindRequest}) {
 		t.Fatalf("nil clock: %v", err)
 	}
-	if _, err := New(Config{Host: "127.0.0.1"}, clock); !errors.Is(err, &Error{Kind: KindRequest}) {
+	// New refuses both hosts below before httpclient sees them
+	// (TestNewRefusesAnyHostButTheOfficial). They go through the unpinned seam
+	// so that these two stay what they were written to prove: httpclient's own
+	// rules, as the adapter wires them.
+	if _, err := newUnpinned(Config{Host: "127.0.0.1"}, clock); !errors.Is(err, &Error{Kind: KindRequest}) {
 		t.Fatalf("loopback without the test relaxation: %v", err)
 	}
-	if _, err := New(Config{Host: "mirror.example.net"}, clock, httpclient.WithLoopbackForTests(x509.NewCertPool())); !errors.Is(err, &Error{Kind: KindRequest}) {
+	if _, err := newUnpinned(Config{Host: "mirror.example.net"}, clock, httpclient.WithLoopbackForTests(x509.NewCertPool())); !errors.Is(err, &Error{Kind: KindRequest}) {
 		t.Fatalf("relaxation on a public host: %v", err)
 	}
 	if _, err := New(Config{Timeout: -1}, clock); !errors.Is(err, &Error{Kind: KindRequest}) {
 		t.Fatalf("negative timeout: %v", err)
+	}
+}
+
+// TestNewRefusesAnyHostButTheOfficial closes N-69. The adapter exists for one
+// authorized source (SEC-EPDK-001; BOM NET-08, "exact host/path"), so a Config
+// that names any other host is refused at construction. The first case is the
+// mirror the unpinned adapter accepted. The rest are the spellings a looser
+// check would let through: a parent, a sibling, a subdomain, the official name
+// as a prefix or a suffix of another, a trailing dot, and a port, userinfo,
+// path or scheme in the host field. Then come an IP literal and the two
+// loopback names. Each is tried bare and with the httpclient loopback
+// relaxation, because a relaxation meant for a test server must not unpin the
+// public constructor.
+//
+// No Tenant A or Tenant B fixture applies. This adapter reads platform
+// reference facts: New takes a Config, a clock and egress options, never a
+// TenantId, DataScope or TenantContext, and no request supplies the host, so
+// there is nothing for a tenant to vary. The platform-scope pair is this
+// refusal and TestNewAcceptsTheOfficialHost.
+func TestNewRefusesAnyHostButTheOfficial(t *testing.T) {
+	clock := sharedkernel.NewFixedClock(fixtureNow)
+	hosts := []struct{ name, host string }{
+		{"the mirror the unpinned adapter accepted", "mirror.example.net"},
+		{"the parent domain", "epdk.gov.tr"},
+		{"a sibling host", "www.epdk.gov.tr"},
+		{"a subdomain of the official host", "api.sarjtr.epdk.gov.tr"},
+		{"the official name as a prefix", "sarjtr.epdk.gov.tr.example.net"},
+		{"the official name as a suffix", "notsarjtr.epdk.gov.tr"},
+		{"a trailing dot", "sarjtr.epdk.gov.tr."},
+		{"a port in the host field", "sarjtr.epdk.gov.tr:443"},
+		{"the official name as userinfo before another host", "sarjtr.epdk.gov.tr@mirror.example.net"},
+		// Assembled rather than written out: spelled whole, it reads as a
+		// person's address to repocheck's external-email rule (P-25).
+		{"userinfo before the official host", "user" + "@" + OfficialHost},
+		{"a path in the host field", "sarjtr.epdk.gov.tr/sarjet/api"},
+		{"a scheme in the host field", "https://sarjtr.epdk.gov.tr"},
+		{"an IP literal", "203.0.113.7"},
+		{"a loopback address", "127.0.0.1"},
+		{"localhost", "localhost"},
+	}
+	modes := []struct {
+		name string
+		opts []httpclient.Option
+	}{
+		{"bare", nil},
+		{"with the loopback relaxation", []httpclient.Option{httpclient.WithLoopbackForTests(x509.NewCertPool())}},
+	}
+	for _, tc := range hosts {
+		for _, mode := range modes {
+			t.Run(tc.name+", "+mode.name, func(t *testing.T) {
+				client, err := New(Config{Host: tc.host}, clock, mode.opts...)
+				var typed *Error
+				if !errors.As(err, &typed) || typed.Kind != KindRequest || typed.Field != "host" {
+					t.Fatalf("New(%q) = %v, %v; want a request error on field host", tc.host, client, err)
+				}
+				if client != nil {
+					t.Fatal("a refused configuration must not return a client")
+				}
+			})
+		}
+	}
+}
+
+// TestNewAcceptsTheOfficialHost is the positive pair of
+// TestNewRefusesAnyHostButTheOfficial: the host the adapter exists for builds
+// whether it is defaulted, named, or spelled with case and padding, and the
+// client is bound to that host and path prefix. Nothing dials here; the egress
+// behaviour is TestOfficialHostPolicyBlocksPrivateResolution. Like the refusal
+// it carries no tenant, for the reason given there.
+func TestNewAcceptsTheOfficialHost(t *testing.T) {
+	clock := sharedkernel.NewFixedClock(fixtureNow)
+	for _, tc := range []struct{ name, host string }{
+		{"defaulted", ""},
+		{"named", OfficialHost},
+		{"upper case and padded", "  SARJTR.EPDK.GOV.TR "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := New(Config{Host: tc.host}, clock)
+			if err != nil {
+				t.Fatalf("New(%q): %v", tc.host, err)
+			}
+			if got := client.http.Policy(); got.Host != OfficialHost || got.PathPrefix != OfficialPathPrefix {
+				t.Fatalf("policy %+v is not bound to the official host and path prefix", got)
+			}
+		})
 	}
 }
 

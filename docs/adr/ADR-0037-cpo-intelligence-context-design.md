@@ -202,12 +202,33 @@ The context sits inside these decisions:
 
 ### Negative and accepted risks
 
-- **The host override is not pinned to the official host.** `Config.Host`
-  accepts any public hostname. The package comment says the adapter
-  "connects to no other host", but only the path prefix, method, TLS and
-  public-unicast rules are enforced for another host. Today no composition
-  root sets `Config.Host`. A fixture refusing a non-official, non-loopback
-  host would close the gap. This record notes it and does not fix it.
+- **The host is pinned, through one test seam, and the port is not.** `New`
+  refuses any `Config.Host` but `sarjtr.epdk.gov.tr`, which an empty value
+  selects, as a `request` error on field `host`. The comparison is exact on
+  the trimmed, lower-cased value, so a parent, sibling, subdomain, look-alike
+  or loopback name is refused, and the httpclient loopback relaxation does
+  not unpin the constructor (`TestNewRefusesAnyHostButTheOfficial`, with
+  `TestNewAcceptsTheOfficialHost` as the positive case). At `6e2e3ce`
+  `Config.Host` accepted any public hostname while the package comment said
+  the adapter "connects to no other host" (review log N-69). This bullet
+  describes the code after the N-69 change. Three things stay open:
+  - The seam is `newUnpinned` (`adapters/outbound/client.go`), which a test
+    in the package uses to reach a loopback server. It is unexported, so no
+    composition root can call it, and `New` is its only caller in shipped
+    code. Nothing but review stops a later exported constructor in that
+    package from passing a host through it.
+  - `Config.Port` is still caller-settable and defaults to 443. The
+    allowlist in [the security document, section
+    7](../aws-serverless/SECURITY_RELIABILITY_OPERATIONS.md) names the port
+    beside the host, and the host pin does not cover it. No composition root
+    builds the adapter today.
+  - The pin is a Go constant, not configuration.
+    [ADR-0009](ADR-0009-network-egress-and-external-source-compliance.md)
+    clause 4 puts each EPDK destination in an exact, per-environment
+    allowlist with a named owner and says WP-3.1 lands that configuration. It
+    is not built, and no document names a second EPDK host. The earlier free
+    `Config.Host` was never that allowlist, because it consulted none. Where
+    the pin should read from once the allowlist exists is not decided here.
 - **The design is broader than its use.** `OperatorProfile`,
   `TariffSnapshot`, `Correct`, `Compare` and the accepted-event values are
   exercised only by domain tests. Nothing in the application calls them.

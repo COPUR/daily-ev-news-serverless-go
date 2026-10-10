@@ -3410,3 +3410,96 @@ Written on the `ev-business-architect` lane after the `ev-project-manager`
 lane picked N-62 as the next unblocked item. Every claim was grepped against
 the code. `repocheck` and `tracecheck -exclude bom` pass.
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — N-69 and N-70: the EPDK adapter refuses any host but EPDK's
+
+The N-62 entry above left two items open against
+[ADR-0037](../adr/ADR-0037-cpo-intelligence-context-design.md). The EPDK
+adapter's comment said it "connects to no other host" while `Config.Host`
+accepted any public hostname (N-69). A comment cited "API catalogue F-1" for
+the CPO paths although F-1 is about Media (N-70). Both are closed here.
+
+**N-69: the code is pinned, not the comment.** Had a document made the host
+configurable by design, the comment would have been the thing to correct, so
+that was checked first, and none does. ADR-0009 clause 7 asks for GET "against the
+exact allowlisted host and path prefix" (lines 106-107). The security document
+(`SECURITY_RELIABILITY_OPERATIONS.md` section 7, line 224) lists "Exact HTTPS
+scheme, host, port, path prefix, and method allowlists". BOM NET-08
+(`BILL_OF_MATERIALS.md` line 470) reads "GET-only exact host/path". The package
+document says "exact HTTPS host and path prefix" (`outbound/doc.go` line 5),
+and the source register fixture names one EPDK endpoint,
+`https://sarjtr.epdk.gov.tr/sarjet/api/stations`
+(`test/localconsole/testdata/platform-sources.json` line 15). One passage was
+weighed and does not change this. ADR-0009 clause 4 (line 73) puts each
+destination in an exact, "per environment" allowlist, and lines 213-214 say
+WP-3.1 lands it. That allowlist is not built, the old `Config.Host` consulted
+none, and no document names a second EPDK host. ADR-0009 is itself Proposed.
+If the architecture owner reads clause 4 as making `Config.Host` the injection
+point for that configuration, this is the change to revisit, and ADR-0037
+records the question as open.
+
+**The shape.** `New` refuses any `Config.Host` but `OfficialHost`, with a
+`request` error on field `host`. The comparison is exact, so a parent domain, a
+sibling, a subdomain, a name that holds the official one as a prefix or a
+suffix, a trailing dot, an IP literal and the loopback names are all refused,
+with or without the `httpclient` loopback relaxation. One `hostOf` normalizes
+the value, so the host that is checked is the host the egress policy is built
+from. The `Host` field stays and no config surface is added.
+
+**The test seam and the callers.** `New`'s only callers are this package's own
+tests. No `cmd/` deployable, no `test/` harness and no other context imports
+the outbound adapter; `test/localconsole/stage_cpo.go` says in a comment that
+the console must not call it. Those tests aim the adapter at a loopback
+`httptest` server through `Config.Host`, which the pin now refuses. They go
+through `newUnpinned`, the old body of `New` under a new name: unexported, so
+no composition root can call it, and `New` is its only caller in shipped code.
+Letting loopback names through `New` was rejected, because it leaves a host a
+caller can name and makes the pin depend on `httpclient`'s own idea of
+loopback. `httpclient.WithLoopbackForTests` is unchanged: accepted only under
+`go test` and only for a loopback host. Two cases in
+`TestNewRefusesUnsafeConfigurations` prove `httpclient`'s rules, which `New`
+now pre-empts, so they use the seam to keep proving them.
+
+**Fixtures.** `TestNewRefusesAnyHostButTheOfficial` tries 15 hosts, each bare
+and with the loopback relaxation (30 subtests). One host, userinfo before the
+official name, is assembled from parts in the test, because written out it
+reads as a person's address to `repocheck`'s external-email rule; no
+suppression was added. `TestNewAcceptsTheOfficialHost` is the positive pair:
+the host defaulted, named, and spelled in upper case with padding. Against the
+adapter as it was, all 30 refusals fail, the mirror and the
+loopback-with-relaxation cases by returning a client and no error. Against
+three weakened pins (a suffix match, a prefix match, no check), 8, 10 and 30
+fail. No Tenant A or Tenant B fixture applies. The adapter reads platform
+reference facts, `New` takes no `TenantId`, `DataScope` or `TenantContext`, and
+no request supplies the host, so a tenant has nothing to vary. The
+platform-scope pair is the refusal and the acceptance, which is the position
+ADR-0037 already records for this adapter.
+
+**N-70: the citation was in the inbound adapter.** It was not in `client.go`.
+The text "API catalogue F-1" sat in the comment on `Routes` in
+`internal/cpointelligence/adapters/inbound/handler.go` and in a comment in
+`handler_test.go`. F-1 is Media's finding (`docs/api/API_CATALOGUE.md` line
+698), and none of F-1 to F-9 records the CPO tenant segment. The catalogue does
+carry the paths, in section 4.13, as `cpo.stations.list` and
+`cpo.stations.get`. Both comments now cite those rows, and the first points to
+the CPO operator surface, section 5, where the divergence is reported.
+
+**ADR-0037.** Only the accepted-risk bullet on the host changed. It describes
+the code after this change and lists three things that stay open: the seam,
+the port and the constant. Status stays Proposed.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-71 | **F-1 cited for something that is not Media's finding** | Found with `grep -rn '\bF-1\b'` while closing N-70, in files this change may not touch. `docs/aws-serverless/operator-surfaces/cpointelligence.md` cites the catalogue's F-1 for the CPO path divergence at lines 73, 132 and 209. `internal/acquisition/adapters/inbound/handler.go` line 96 and the AM-3 row of this log say the catalogue's F-1 "reports the gap" in a discovery operation. F-1 is Media's, and `operator-surfaces/acquisition.md` has no F-1. Whether Acquisition's author meant another document's F-1 was not traced. One pull request per context |
+| — | Pinning `Config.Port` | N-69 is about the host, and its claim now holds. The security document's allowlist names the port too. `Config.Port` has no use outside tests, since 443 is the default and the tests reach their loopback port through the seam, so pinning it is a few lines in `New` and one test case. It changes the egress policy beyond what N-69 recorded, and network egress is the security owner's review, so it is offered and not taken. ADR-0037 lists it as open |
+
+### Verification performed
+
+Written on the `ev-application-architect` lane, model sonnet. `gofmt -l` on the
+changed Go files prints nothing, and `go test -race ./internal/cpointelligence/...`
+passes. The new refusal test was run first against the unchanged adapter, where
+it fails, then against three weakened pins, then against this change, where it
+passes. `make verify` passes. `python3 scripts/verify_artifacts.py
+--write-manifest` was run **last**.

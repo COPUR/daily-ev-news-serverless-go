@@ -418,7 +418,8 @@ func TestUnknownRoutesAndMethodsAreNotServed(t *testing.T) {
 	if resp, _ := r.do(http.MethodDelete, base+"/"+sharedStationId, nil); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE on a station: %d, want 405", resp.StatusCode)
 	}
-	// The catalogue's untenanted path family is not served here (F-1).
+	// The catalogue's untenanted path family (cpo.stations.list, API catalogue
+	// 4.13) is not served here.
 	if resp, _ := r.get("/v1/cpo/stations"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("the untenanted path: %d, want 404", resp.StatusCode)
 	}

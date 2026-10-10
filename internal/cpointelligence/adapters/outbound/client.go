@@ -14,8 +14,10 @@ import (
 )
 
 // Official endpoint of the EPDK charging-station API. The adapter connects
-// to no other host; a loopback host is accepted only through the
-// httpclient test relaxation.
+// to no other host: New refuses any Config.Host but OfficialHost (BOM NET-08,
+// "exact host/path"). The one way past the pin is the unexported newUnpinned,
+// the seam a test in this package uses to reach a loopback httptest server,
+// and httpclient accepts a loopback host only under `go test`.
 const (
 	OfficialHost       = "sarjtr.epdk.gov.tr"
 	OfficialPathPrefix = "/sarjet/api"
@@ -106,11 +108,12 @@ type Outcome struct {
 	ObservedAt time.Time
 }
 
-// Config selects the endpoint and bounds. The zero value targets the
-// official host with the defaults.
+// Config selects the port and the bounds. The zero value targets the official
+// host with the defaults; the host is not a free choice (see Host).
 type Config struct {
-	// Host defaults to OfficialHost. Any other value must be a loopback
-	// host under `go test`; see httpclient.WithLoopbackForTests.
+	// Host defaults to OfficialHost and may only be OfficialHost: New refuses
+	// any other value. A test in this package names another through
+	// newUnpinned.
 	Host string
 	// Port defaults to 443.
 	Port             string
@@ -125,16 +128,38 @@ type Client struct {
 	clock sharedkernel.Clock
 }
 
-// New builds the adapter. Every request goes through the httpclient policy
-// for the configured host.
+// hostOf is the host a Config names: trimmed and lower-cased, and OfficialHost
+// when empty. New checks it and newUnpinned builds the egress policy from it,
+// so the host that was checked is the host that is used.
+func hostOf(cfg Config) string {
+	if host := strings.ToLower(strings.TrimSpace(cfg.Host)); host != "" {
+		return host
+	}
+	return OfficialHost
+}
+
+// New builds the adapter for the official EPDK host and refuses any other:
+// cfg.Host must be empty or OfficialHost, so no configuration can aim the
+// adapter at a mirror, a proxy or a look-alike. The refusal is a KindRequest
+// error on field "host" whose detail does not repeat the value. Every request
+// goes through the httpclient policy for that host.
 func New(cfg Config, clock sharedkernel.Clock, opts ...httpclient.Option) (*Client, error) {
+	if hostOf(cfg) != OfficialHost {
+		return nil, &Error{Kind: KindRequest, Field: "host", Detail: "only the official EPDK host is allowed"}
+	}
+	return newUnpinned(cfg, clock, opts...)
+}
+
+// newUnpinned is New without the host pin. It is the explicit test seam: a
+// test in this package uses it to aim the adapter at a loopback httptest
+// server, which httpclient accepts only under `go test` and only through
+// httpclient.WithLoopbackForTests. Being unexported, it is out of reach of
+// every composition root; New must stay its only caller outside tests.
+func newUnpinned(cfg Config, clock sharedkernel.Clock, opts ...httpclient.Option) (*Client, error) {
 	if clock == nil {
 		return nil, &Error{Kind: KindRequest, Detail: "clock is required"}
 	}
-	host := strings.ToLower(strings.TrimSpace(cfg.Host))
-	if host == "" {
-		host = OfficialHost
-	}
+	host := hostOf(cfg)
 	if cfg.Timeout == 0 {
 		cfg.Timeout = DefaultTimeout
 	}
