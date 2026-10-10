@@ -3556,6 +3556,18 @@ On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
 `go test -race` on the package, `make verify-fast`, `python3
 scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
 
+## 2026-10-07 — N-67, step 5b (Dedup): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-4 | **Dedup's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `dedup_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed; `keyError` appends `keygrammar`'s own detail, which is built from constants and fixed labels. A key refusal now logs as `dedup_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `dedup_key_unscoped` or `dedup_key_unscoped` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
 ## 2026-10-08 — The local console remembers across restarts
 
 The owner asked for the console's session output and data to be kept, so
