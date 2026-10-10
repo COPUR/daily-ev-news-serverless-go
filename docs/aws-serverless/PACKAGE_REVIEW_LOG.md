@@ -3377,3 +3377,36 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — N-62: CPO intelligence gets a decision record (ADR-0037)
+
+N-62 asked for an ADR for the CPO intelligence context itself: it was the only
+coded context with no decision record, and ADR-0032 plans its extraction
+without recording its design.
+[ADR-0037](../adr/ADR-0037-cpo-intelligence-context-design.md) records the
+design as coded on `main` at `6e2e3ce`, each claim naming the file that shows
+it: immutable platform-scope snapshots with source-byte provenance, a tenant
+watch overlay read under the tenant's own `TenantContext` and joined per
+request, fail-closed scope checks, the read-only EPDK anti-corruption adapter,
+and the CPO execution shard that is never mapped to `TenantId`. It is
+`Proposed` and decides nothing new; extraction stays with ADR-0032, and
+N-67's `mappingErr` question is left open there.
+
+**Why 0037 and not 0036.** ADR-0036 is held by the deployment-package draft in
+another session, not yet on `main`. N-62a records what happened the last time
+two branches claimed one number (roadmap risk R-25), so this record skips it.
+No open branch on `origin` carries ADR-0037 or N-69 at the time of writing.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-69 | The EPDK adapter's single-host claim is not enforced | `internal/cpointelligence/adapters/outbound/client.go` says the adapter connects to no other host, but a temporary probe test (deleted) showed `Config.Host: "mirror.example.net"` is accepted. ADR-0037 lists it as an accepted risk. Pinning the host is a code change with its own refusal fixture, so it is its own pull request |
+| N-70 | The adapter's comment cites "API catalogue F-1" for the CPO paths | F-1 is about Media. The citation was not repeated in ADR-0037; correcting the comment rides the N-69 change |
+
+### Verification performed
+
+Written on the `ev-business-architect` lane after the `ev-project-manager`
+lane picked N-62 as the next unblocked item. Every claim was grepped against
+the code. `repocheck` and `tracecheck -exclude bom` pass.
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
