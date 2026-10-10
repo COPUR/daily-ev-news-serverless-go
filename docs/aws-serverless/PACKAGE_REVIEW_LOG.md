@@ -3377,3 +3377,35 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — Each agent lane names its model; a planning lane is added
+
+Requested by the owner: run requirements and planning work on specific models
+and gather the remaining work into cheaper batches. Six agents ran on
+`model: inherit`, so every subagent call cost what the calling session ran on.
+
+**What changed.** AGENTS.md gains a "Model routing" section with the rule and
+the table: `opus` for lanes whose output is a ruling no mechanical check
+verifies (business architect for requirements, data architect), `sonnet` for
+lanes whose output `make verify`, `archcheck`, `tracecheck` or
+`verify_artifacts.py` checks, or that collate rather than decide. Every file in
+`.claude/agents/` now names one of the two. `ev-project-manager` is added as
+the planning lane that loads `agent-project-manager`, closing the gap
+`skillset-agent` §4.1 recorded ("No PM agent exists"); the catalogue table
+gains a model column.
+
+**Authority.** No tenant, platform scope, contract, IAM, IaC or identifier is
+touched. Agent definitions are row 7 of the constitution's authority order and
+change only by a reviewed pull request, which this is.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | `ev-gate-evidence-steward` (skillset-agent §4.1) | Still undecided; the planning lane sequences evidence and does not author it |
+| — | A `haiku` lane | No lane here is mechanical enough; read-only digests are routines, whose model the owner names |
+
+### Verification performed
+
+`python3 scripts/verify_artifacts.py --write-manifest` run last, then
+`python3 scripts/verify_artifacts.py`.

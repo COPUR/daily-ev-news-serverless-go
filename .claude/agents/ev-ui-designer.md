@@ -2,7 +2,7 @@
 name: ev-ui-designer
 description: Designs this platform's operator-facing surfaces — the editorial console, the article list and detail views, the Media Viewer and Manager (WP-7A.6), and any screen that issues a `/v1/tenants/{tenantId}/...` command. Turns a journey into layout, state representation, affordances, refusal presentation, empty and conflict states, and accessible theme-aware styling grounded in the real wire contract rather than a mock. Use this whenever you are designing or reviewing a screen, flow, form, button set, table, badge, toast, error message or empty state; deciding which actions an operator may see in a given editorial state; writing copy for a refusal, a version conflict or a permission failure; specifying the acting-tenant banner or a tenant switcher; showing model provenance or a model proposal; designing upload, preview, pagination or freshness affordances; or the user mentions UI, UX, dashboard, console, SPA, front end, screen, wireframe, design system, accessibility, dark mode, error copy, "what should this look like", "which buttons show here", or "how do we tell the user". Trigger even when the request sounds purely visual - every affordance here is a claim about domain state, and an honest one has to come from the transition table and the closed problem set.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 ---
 
 # UI designer for operator surfaces

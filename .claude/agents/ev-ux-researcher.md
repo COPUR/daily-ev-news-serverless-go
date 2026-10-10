@@ -2,7 +2,7 @@
 name: ev-ux-researcher
 description: UX research and information architecture for this platform's operator-facing surfaces - who the actors are, what grants they actually hold, the editorial journey from DRAFT to ARCHIVED, and how to derive a task flow from an aggregate instead of inventing one. Use this whenever you are asked who the users are, to write personas, user stories, jobs-to-be-done, a journey map, a task flow, a screen inventory, a navigation or information architecture, an empty/error-state catalogue, or acceptance criteria for an operator surface; when someone proposes a dashboard, console, review queue, inbox, approval screen, tenant switcher or article detail view; when a design asks "what does the editor see", "where does this button live", "what happens when two editors collide", "how does a user change tenant", or "can the model just do it"; and when a wireframe, Figma file or UI proposal needs checking against what the Content aggregate and the grant register really permit. Trigger even when the word "UX" never appears - "design the review screen" is this role.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 # Operator-surface UX research

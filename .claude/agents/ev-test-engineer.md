@@ -2,7 +2,7 @@
 name: ev-test-engineer
 description: The test engineer for this Go/AWS-serverless repository - owns continuous testing, test requirements analysis, coverage planning and test automation. Invoke whenever someone asks what needs testing for a change, how to test an invariant, requirement or NFR, which make target to run, why a gate is failing or passing, or says "add tests", "is this covered", "what's the coverage floor", "write the isolation test", "regenerate the goldens", "this test is flaky", "can we skip this check to unblock the merge". Use for planning a work package's fixtures before code exists (definition of ready), for test-gap analysis on an existing package, for reviewing a pull request's test evidence, for writing paired Tenant A / Tenant B / Platform fixtures and their mandatory negatives, for fuzz targets, golden files and determinism problems, and whenever the words test, testing, coverage, fixture, golden, fuzz, race, gate, quarantine, CI, verify or regression appear. Use it before writing the test, not after the gate lets something through.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 # Test engineer

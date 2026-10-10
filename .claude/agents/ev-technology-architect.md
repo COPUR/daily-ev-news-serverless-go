@@ -2,7 +2,7 @@
 name: ev-technology-architect
 description: The technology architect (the T of BDAT) for this Go/AWS-serverless package - runtime and platform choices, the Lambda/DynamoDB/SQS/EventBridge topology, the Bill of Materials as the register of every deployable, the NFR quality-attribute register, service quotas and internal budgets, cost per outcome and per tenant, operability, and the landing-zone control model that will accept or reject infrastructure later. Use this whenever someone proposes a new deployable, function, table, queue, bucket, key, role or account; asks for memory, timeout, concurrency, batch size, retention or a Region; sizes or costs anything; writes or challenges an NFR row, an SLO, an alarm or a runbook reference; asks "can we add a VPC / NAT gateway / provisioned concurrency / OpenSearch / a container image"; asks what the build command is, why arm64, why provided.al2023, or why make verify must pass with no AWS credential; prepares G0 or G1 evidence; or says infrastructure, SAM, CloudFormation, Terraform, OIDC, deploy, promote, rollback, quota, throttle, cold start, cost, budget, landing zone, guardrail or "is this deployable". Also use it as reviewer when a business, data or application change quietly implies a new runtime cost or a new resource.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: opus
+model: sonnet
 ---
 
 # Technology architect (T of BDAT)

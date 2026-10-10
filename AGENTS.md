@@ -96,6 +96,33 @@ revisited, and where external SaaS material is superseded here).
 They point at the authoritative documents rather than restating
 them; a rule change is made in the document first and the skill second.
 
+## Model routing
+
+Each agent in `.claude/agents/` names the model it runs on in its `model:`
+field, so a subagent call costs what its lane needs rather than what the
+calling session runs on. The rule: a lane runs on `opus` when its output is a
+ruling that no mechanical check verifies (requirement intake, fact ownership,
+data authority and cutover); it runs on `sonnet` when `make verify`,
+`archcheck`, `tracecheck` or `verify_artifacts.py` checks what it produces, or
+when it collates rather than decides (planning, status, test design, surface
+derivation, CI triage).
+
+| Agent | Model | Task type |
+| --- | --- | --- |
+| `ev-business-architect` | opus | Requirements: intake, capability disposition, ownership rulings |
+| `ev-data-architect` | opus | Data authority, keys, migration and cutover safety |
+| `ev-project-manager` | sonnet | Planning: sequence, batching, dispatch, status |
+| `ev-technology-architect` | sonnet | BOM rows, NFRs, quotas, cost worksheets |
+| `ev-application-architect` | sonnet | Seams, ports and adapters, `archcheck` findings |
+| `ev-sre-devsecops` | sonnet | CI triage, manifest, supply chain, runbooks |
+| `ev-test-engineer` | sonnet | Test requirements, fixtures, coverage |
+| `ev-ux-researcher`, `ev-ui-designer` | sonnet | Operator surfaces derived from the code |
+
+A `sonnet` lane hands a question back to its caller, naming the `opus` lane,
+when the answer would be a ruling of that kind. A plan batches `opus` work per
+bounded context so one session reads the context once. Changing a lane's model
+is a reviewed pull request to its agent file and this table together.
+
 ## Working rules
 
 - Read `AGENTS.md`, the [architecture principles](docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md)

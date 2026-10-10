@@ -1,6 +1,6 @@
 ---
 name: skillset-agent
-description: Catalogue of the agent skillset for the Daily EV News serverless platform - every skill in the six role packs with its ID, owning lane, the G0 row or work package it serves and its trigger phrases; the six-section template every skill follows and how the seven routines for trust map into it; how the packs relate to the existing twelve skills and eight agents; and the known contradictions in existing agent and skill text, each assigned to a lane. Use it to find which skill answers a request, to check whether a procedure already exists before writing one, or to see which lane owns a discrepancy.
+description: Catalogue of the agent skillset for the Daily EV News serverless platform - every skill in the six role packs with its ID, owning lane, the G0 row or work package it serves and its trigger phrases; the six-section template every skill follows and how the seven routines for trust map into it; how the packs relate to the existing twelve skills and nine agents; and the known contradictions in existing agent and skill text, each assigned to a lane. Use it to find which skill answers a request, to check whether a procedure already exists before writing one, or to see which lane owns a discrepancy.
 ---
 
 # Agent skillset — catalogue
@@ -101,16 +101,18 @@ pattern, so a skill ID can never be mistaken for a register identifier by
 
 ### 4.1 Agents in `.claude/agents/`
 
-| Existing agent | Pack it loads | Note |
-| --- | --- | --- |
-| `ev-business-architect` | `agent-business-architect` | The agent's refusals stand; the pack adds procedures |
-| `ev-data-architect` | `agent-data-architect` | Same |
-| `ev-application-architect` | `agent-application-architect` | Same |
-| `ev-technology-architect` | `agent-technology-architect` | Same |
-| `ev-sre-devsecops` | `agent-devsecops` | Same |
-| `ev-test-engineer` | — | Its text is already procedural; no pack needed |
-| `ev-ui-designer`, `ev-ux-researcher` | — | Outside these six roles |
-| *(none)* | `agent-project-manager` | No PM agent exists. Its nearest home is squad SQ-DEC |
+| Existing agent | Pack it loads | Model | Note |
+| --- | --- | --- | --- |
+| `ev-business-architect` | `agent-business-architect` | opus | The agent's refusals stand; the pack adds procedures |
+| `ev-data-architect` | `agent-data-architect` | opus | Same |
+| `ev-application-architect` | `agent-application-architect` | sonnet | Same |
+| `ev-technology-architect` | `agent-technology-architect` | sonnet | Same |
+| `ev-sre-devsecops` | `agent-devsecops` | sonnet | Same |
+| `ev-project-manager` | `agent-project-manager` | sonnet | Added 2026-10-10 as the planning lane |
+| `ev-test-engineer` | — | sonnet | Its text is already procedural; no pack needed |
+| `ev-ui-designer`, `ev-ux-researcher` | — | sonnet | Outside these six roles |
+
+The model column follows the rule in AGENTS.md, "Model routing".
 
 `ev-gate-evidence-steward` was drafted on 2026-09-22 and never landed. Its scope
 overlaps `pm-gate-readiness`, `da-workload-manifest`,

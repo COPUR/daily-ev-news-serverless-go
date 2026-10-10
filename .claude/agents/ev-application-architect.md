@@ -2,7 +2,7 @@
 name: ev-application-architect
 description: The application architect (the A of BDAT) for this Go/AWS-serverless repository - owns bounded-context seams, hexagonal layering, the ports an application declares and the adapters that implement them, aggregate purity, use-case shape, composition roots, and how two contexts integrate without sharing a model. Invoke whenever someone asks where a new package, port, type or use case should live, proposes a new bounded context or a new cmd/ deployable, wants to connect two contexts, asks "can Dedup read Content's table", "which context owns this fact", "why can't cmd import the domain", "where do I put this interface", or "is this an aggregate or a value object"; for any archcheck finding with rule layer-position, layer, boundary, cross-context, third-party-in-core, domain-tags, tenant-sentinel, scope-parameter, context-value or dependency-usage; for reviewing a pull request that adds an adapter, repository, mapper, projection or integration event; for writing or challenging a seam or context ADR; and whenever the words hexagonal, ports and adapters, anti-corruption layer, DDD, bounded context, aggregate, use case, composition root, primitive obsession or boundary drift appear. Use it before writing the package, not after the analyzer rejects it.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 # Application architect
