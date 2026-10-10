@@ -3616,6 +3616,33 @@ On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
 `go test -race` on the package, `make verify-fast`, `python3
 scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
 
+## 2026-10-07 — N-61 closed: section 4's pipeline run follows ADR-0027
+
+`DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` section 4 still drew the pipeline
+run as `accepted → running(stage) → completed` with `needs_review`, `failed →
+recovering` and `cancelled`, under a note that ADR-0027 had superseded it.
+None of those states exists in the code. The section now carries ADR-0027's
+model: the ordered stage list `ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW →
+ASSEMBLE`, the seven run states as a transition table copied from
+`internal/workflowops/domain/state.go`, `STALLED` as the visible retry,
+`ABANDONED` apart from `FAILED`, and the `pipeline:recover` grant. The note
+that the section was stale is removed.
+
+The table was read against the transition map in `state.go` at `305ade9`,
+pair by pair. The code is unchanged, and the document now names that map as
+the specification, as ADR-0027 decision 5 does.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The domain events' names | `internal/workflowops/domain/events.go` names its events `workflow.run.*.v1`, while section 7 and `contracts/events/envelope.go` name the integration events `pipeline.run.*.v1`. That may be the intended split between a domain event and its integration contract, or a drift. Deciding which is the Workflow operations owner's, and this change does not touch either name |
+
+### Verification performed
+
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**, then
+`python3 scripts/verify_artifacts.py`.
+
 ## 2026-10-08 — The local console remembers across restarts
 
 The owner asked for the console's session output and data to be kept, so
