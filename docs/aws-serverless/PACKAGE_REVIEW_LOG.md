@@ -249,6 +249,7 @@ or workflow file was touched.
    because reader traffic and token spend are unbounded by nature.
 8. Reconcile the Media subdomain role across documents if Supporting was
    ever intended; §4.1 says Core and the skills now follow it.
+
 ## 2026-09-09 — Route-to-operation disposition for the current API inventory (WP-0.1)
 
 Input: the owner's `API_CATALOGUE_BY_BOUNDED_CONTEXT.md` (evidence date
@@ -321,6 +322,7 @@ inventory enters the repository byte-identical to the evidence it came from.
     cutover whose rollback depends on unproven MongoDB PITR has no rollback,
     and the current backlog ranks those items P0 while G0 is P2 on the same
     team.
+
 ## 2026-09-10 — API inventory rework: reconciling two parallel inventories
 
 Input: the owner's request to rework the current API inventory, assess it and
@@ -408,6 +410,7 @@ regenerated last.
 14. Raise the two missing requirement rows (page bounds and route coverage) in
     WP-0.3, or accept that the `repocheck` route-coverage rule enforces a rule
     no requirement states.
+
 ## 2026-09-10 — AWS Well-Architected and SaaS tenancy skills
 
 Input: the owner's request for a skillset covering the AWS Well-Architected
@@ -471,6 +474,7 @@ no Go, tool or workflow file was touched.
     ban, and the two positions cannot both survive into G1.
 14. Decide whether the landing-zone control set is a package document or
     stays skill material (N-20).
+
 ## 2026-09-13 — Content and Editorial vertical slice merged
 
 Input: a contributed Go module declaring this repository's module path (58
@@ -2607,6 +2611,7 @@ first and are listed below with the reason.
 `make verify` passes and the manifest was regenerated **last**.
 
 ---
+
 ## 2026-09-24 — The DynamoDB key design against ADR-0003
 
 A read-only data-architecture review compared the proposed key builders and
@@ -2641,6 +2646,7 @@ compared against, on `main` at `bf57f43`. `python3 scripts/verify_artifacts.py`
 passes and the manifest was regenerated **last**.
 
 ---
+
 ## 2026-09-24 — DKP-01: one key grammar, and a rule that refuses keys built by hand
 
 Slice DKP-01 of the [data key design plan](../architecture/DATA_KEY_DESIGN_IMPLEMENTATION_PLAN.md)
@@ -3258,7 +3264,6 @@ registering `article.reading.synthesize.v1` in the model task registry with
 its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
-
 ## 2026-10-07 — Feed entries reach Content (ADR-0035)
 
 The owner asked for the known gap recorded in the entry above to be closed.
@@ -3377,6 +3382,44 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-07 — N-67, step 2: Acquisition's raw item store fails in its own words
+
+The raw item store returned `fmt.Errorf` over filesystem errors. When the
+collect use case could not store a body, the log read
+`acquisition_refused: storing a collected body <- *fmt.wrapError <- *fs.PathError <- syscall.Errno`.
+That line could not tell a full disk from a missing partition, an unreadable
+stored object or a hash mismatch. The store's own hash-mismatch sentinel was
+`errors.New`, so it rendered as `*errors.errorString`.
+
+| # | Action | Result |
+| --- | --- | --- |
+| RS-1 | **`application.RawItemStoreError`, declared beside the port** | `RawItemStore` is Acquisition's own port, so its error follows `FetchError` in the same package, as N-67's default shape asks. The type has a `Reason` from a closed set of five (`raw_item_unsafe_identifier`, `_write_failed`, `_read_failed`, `_unreadable`, `_hash_mismatch`) with a fixed `Detail`. `Is` matches on the reason |
+| RS-2 | **Every failure of `FileRawItemStore` past the scope check returns one** | Making the partition, writing and committing a body are `raw_item_write_failed`. Reading is `raw_item_read_failed`. An object that does not decode, or carries no usable hash, is `raw_item_unreadable`. The filesystem's error stays the cause and renders by type only: its text is the path, which names the tenant and the raw item. `ErrRawItemHashMismatch` and `ErrUnsafeIdentifier` keep their names and become typed values, and every `errors.Is` against them still holds |
+| RS-3 | **Acquisition's `typedCause` names it** | The same refusal now logs `acquisition_refused: storing a collected body <- raw_item_write_failed: the body could not be written to the raw item store <- *fs.PathError <- syscall.Errno`. The new `causeFor` case was run without the hook and fails, so the rendering is proven by the test and not assumed |
+| RS-4 | Fixtures | `TestRawItemStoreNamesEachFailure` drives each reason through a real filesystem failure. It uses structural failures (a file where the tenant's directory belongs, a directory where the body belongs) rather than permission bits, so the result does not depend on the user the test runs as. `TestTenantIsolationRawItemStoreFailuresStayInTheirPartition` covers the scopes: a failure in Tenant A's partition names neither tenant and leaves Tenant B's writes and reads untouched, and the platform scope is refused as an unscoped key before the store is asked |
+
+### What this does not change
+
+`NewFileRawItemStore`'s start-up errors stay untyped, as Content's
+`NewHTTPAdmission`'s did in step 1. `ErrUnscoped` stays a `KeyError`, which is
+the separate `KeyError` decision in N-67's scope. `FetchError` is still not
+named by Acquisition's `typedCause`. The collect use case already writes the
+fetch reason into its own refusal's detail, so the log line names it, and this
+step does not widen into it. Response bodies and statuses are unchanged.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1, Content's admission client, merged as COPUR/daily-ev-news-serverless-go#72. This entry is step 2. Remaining: Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
+
+### Verification performed
+
+`go test -race` on `./internal/acquisition/...`. The new `causeFor` case was
+run against the hook without the new type and failed, then passed with it.
+Then `make verify-fast`, `python3 scripts/verify_artifacts.py
+--write-manifest` **last**, and `make verify`.
 
 ## 2026-10-08 — The local console remembers across restarts
 
