@@ -3773,3 +3773,115 @@ calls and 467 s. Both returned every fact with the command behind it.
 `python3 -m unittest discover -s scripts -t scripts -p 'test_*.py'` passes,
 including the eleven `AgentRoster` tests. `make verify` passes.
 `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — Eleven open pull requests consolidated, and the owner's answers on batches and budgets
+
+The owner asked for the open branches to be consolidated into one pull request
+and answered the four decisions the harness plan put to them:
+
+1. Merge the other session's eleven open pull requests into this branch: **yes**.
+2. One pull request for this branch, carrying the console's memory, the
+   harness and the consolidation: **one PR**.
+3. Budgets per size class: **"All"**. This is the owner's go-ahead for S, M
+   and L batches. No numeric limit was given and none is recorded here.
+4. Batches 2 and 3 of the plan: **approved**.
+
+**What was merged.** Each pull request was merged with a merge commit, at the
+head it had when merged. Eight heads had moved since the plan, and each had
+moved by fast-forward only (`git merge-base --is-ancestor`), so no history was
+rewritten.
+
+| PR | Step | Head | Merge commit |
+| --- | --- | --- | --- |
+| COPUR/daily-ev-news-serverless-go#76 | N-67 step 2: Acquisition's raw item store | `037520bdc` | `462439f` |
+| COPUR/daily-ev-news-serverless-go#77 | N-67 step 3: Tenant Management's store refusals | `54c8b0a13` | `e19eb81` |
+| COPUR/daily-ev-news-serverless-go#78 | N-67 step 4: CPO Intelligence's `mappingErr`, confirmed | `83095904e` | `b6d7d1d` |
+| COPUR/daily-ev-news-serverless-go#79 | N-67 step 5a: `httpjson.Coded` | `f22d5a3a3` | `6ec4244` |
+| COPUR/daily-ev-news-serverless-go#81 | N-67 step 5b: Acquisition | `5e84b81ef` | `dfe9120` |
+| COPUR/daily-ev-news-serverless-go#82 | N-67 step 5b: Dedup | `6ee52ca19` | `ec818a1` |
+| COPUR/daily-ev-news-serverless-go#83 | N-67 step 5b: Catalog | `8ebba1464` | `4dd2001` |
+| COPUR/daily-ev-news-serverless-go#84 | N-67 step 5b: Content | `bc38af1a5` | `ef2bd6f` |
+| COPUR/daily-ev-news-serverless-go#85 | N-67 step 5b: Newsletter | `36f86ec2b` | `184746a` |
+| COPUR/daily-ev-news-serverless-go#86 | N-67 step 5b: Workflow Operations | `83244cd37` | `da96c2a` |
+| COPUR/daily-ev-news-serverless-go#87 | N-61: section 4 follows ADR-0027 | `acefdbaa2` | `d5e4328` |
+
+**How the conflicts were resolved.** Only `ARTIFACT_MANIFEST.sha256` and this
+log conflicted.
+- The manifest took this branch's side and was regenerated last, inside each
+  merge commit.
+- This log was merged entry by entry, from the base, ours and theirs versions
+  that git keeps during a merge:
+  - an entry only one side changed takes that side's text;
+  - an incoming entry goes after the last entry dated on or before it;
+  - nothing is dropped, and anything else stops for a person.
+- That rule exists because the merge for #72 once dropped two entries, which
+  #88 restored.
+- After the eleventh merge, no heading from `main` or from any merged branch
+  was missing, and the headings' dates never went backwards.
+
+**Not merged.** Four pull requests were opened after the plan was put to the
+owner, so they are outside the approved eleven.
+
+- **COPUR/daily-ev-news-serverless-go#90** sets `model` and `effort` on every
+  agent and adds the project-manager agent.
+  - The owner closed #89 in its favour at 15:25 on 2026-10-10; this branch's
+    harness was committed at 15:44.
+  - It collides with this branch: both add `.claude/agents/ev-project-manager.md`.
+  - They differ on two tiers. The application and technology architects run at
+    `opus` in #90 and at `sonnet` here.
+  - Merging it here went beyond the approved set, and this session's
+    permission check refused it. The merge was aborted and nothing was
+    changed. The owner decides.
+- **#91** (draft, ADR-0037 for N-62), **#92** (draft, CI on a self-hosted
+  runner) and **#93** (the pipeline worker's BOM comment) are left to their
+  author.
+
+**Budgets.** `docs/AGENT_HARNESS.md` §6 records a budget as a dated review-log
+entry naming the size class and the limit; this is that entry.
+- S, M and L batches have the owner's go-ahead.
+- No numeric limit is recorded. Until the owner records one, no batch is over
+  budget, and every batch still reports its spend here (§4 rule 8).
+
+**Batches run under the harness.**
+
+| Batch | Size | Run | Tier, effort | Tokens | Tool calls | Time | Check first time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2, superseded branches | S | `ev-repo-clerk` inventory | `haiku`, `low` | 89,871 | 17 | 190 s | Passed, with one gap: its reading list was missing (below) |
+| 3, N-items closed in practice | S | `ev-repo-clerk` inventory | `haiku`, `low` | 78,369 | 12 | 158 s | Passed. It found a flaw in the brief's class rule and reported it instead of choosing |
+
+**Lesson.** Batch 2's clerk ran with worktree isolation, which checked out
+`main` rather than this branch. `docs/AGENT_HARNESS.md` exists only on this
+branch, so the clerk could not read its own reading list. Batch 3's brief
+pinned a commit and read every source with `git show <sha>:<path>`, and it
+worked. `docs/AGENT_HARNESS.md` §5 now requires briefs to read at a pinned
+commit.
+
+**What the inventories found.** Every number below is re-derived by the
+command in the clerk's report.
+- **Branches (batch 2).** 48 refs: 15 belong to open pull requests, 29 to
+  closed ones (many are a local and a remote copy of one branch), 2 add
+  nothing to `main`, and 2 are local with no pull request. Nothing was
+  deleted. Each deletion needs the owner's approval, branch by branch.
+- **N-items (batch 3).** 67 numbers are used and N-29 is not.
+  - Read with "a row with no status word is open", 5 have a recorded
+    closure: N-40, N-46, N-48, N-49 and N-61. N-61's closure arrives with #87,
+    in this branch.
+  - 3 are candidates (N-14, N-52, N-67), and 59 are open.
+  - Collisions go beyond those N-65 records: N-47..N-50 and N-67 also have
+    more than one title.
+  - No identifier was allocated or renumbered, and nothing was closed.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | **#90 against this branch's harness** | The owner's decision. The two disagree on the application and technology architects' tiers, and both add the project-manager agent; only one can merge as written |
+| — | **Branch deletions and N-item closures** | The project manager drafts them from the two inventories, and the owner approves each one. Drafts are not recorded here until accepted |
+| — | **Re-test each re-tiered lane** | Batch 5. The owner's go-ahead now covers it; it has not run |
+
+### Verification performed
+
+After each merge: `python3 scripts/verify_artifacts.py --write-manifest`, then
+the verifier without the flag, then `go build ./...`. After the eleventh, the
+heading and date checks described above. `make verify` was run once, on the
+final tree.

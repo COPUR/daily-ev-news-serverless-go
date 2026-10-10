@@ -157,6 +157,15 @@ rule 3 holds.
    report.
 8. **Report.** Where partial completion goes (constitution §6).
 
+**Read at a pinned commit.** Name the commit the sources are read at, and
+have the agent read them with `git show <sha>:<path>` and
+`git grep <pattern> <sha>`, never from the working tree. Two things make the
+working tree unsafe to read. Another session may be editing it while the
+agent runs. And an agent started with worktree isolation gets a checkout of
+`main`, not of the branch being integrated, so a source that exists only on
+that branch is missing. The first branch inventory under this harness lost
+its reading list that way (review log, 2026-10-10).
+
 ## 6. Budgets
 
 The owner records budgets; the harness proposes them. Until a budget is
