@@ -65,6 +65,13 @@ func (e *Error) Is(target error) bool {
 // also match sharedkernel.ErrScopeMissing.
 func (e *Error) Unwrap() error { return e.cause }
 
+// CauseCode and CauseDetail let a log line name a key refusal by its code and
+// detail (httpjson.Coded, N-67). A context's key builders return this type
+// across their own package boundary, where no inbound adapter's hook can name
+// it. The detail is the one documented above as safe to log.
+func (e *Error) CauseCode() string   { return string(e.Code) }
+func (e *Error) CauseDetail() string { return e.Detail }
+
 func newError(code Code, detail string) *Error { return &Error{Code: code, Detail: detail} }
 
 // Sentinels for errors.Is.
