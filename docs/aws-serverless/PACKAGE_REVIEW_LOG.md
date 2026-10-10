@@ -3848,6 +3848,7 @@ entry naming the size class and the limit; this is that entry.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2, superseded branches | S | `ev-repo-clerk` inventory | `haiku`, `low` | 89,871 | 17 | 190 s | Passed, with one gap: its reading list was missing (below) |
 | 3, N-items closed in practice | S | `ev-repo-clerk` inventory | `haiku`, `low` | 78,369 | 12 | 158 s | Passed. It found a flaw in the brief's class rule and reported it instead of choosing |
+| 2 and 3, drafts | (shared, §4 rule 1) | `ev-project-manager` proposals from both inventories | `sonnet`, `medium` by its roster row; the agent reported `low`, and no override variable is set, so the effort is unverified | 87,986 | 23 | 199 s | Passed. Every proposal cites a log line, a commit, a pull request or a command |
 
 **Lesson.** Batch 2's clerk ran with worktree isolation, which checked out
 `main` rather than this branch. `docs/AGENT_HARNESS.md` exists only on this
@@ -3876,7 +3877,7 @@ command in the clerk's report.
 | # | Item | Reason |
 | --- | --- | --- |
 | — | **#90 against this branch's harness** | The owner's decision. The two disagree on the application and technology architects' tiers, and both add the project-manager agent; only one can merge as written |
-| — | **Branch deletions and N-item closures** | The project manager drafts them from the two inventories, and the owner approves each one. Drafts are not recorded here until accepted |
+| — | **Branch deletions and N-item closures** | The project manager drafted them from the two inventories, and they went to the owner. They are 22 branch deletions and one branch held until #90 is decided, and closures for N-10 (Content only), N-11 (the development half), the second N-20 and the second N-52. N-67 is not closable yet. HJ-20's and HJ-26's assertions are unchanged, and the guardrail decision it asks for at closure is not recorded. The drafts also found "Closing" entries for N-37, N-39, N-47, N-50 and N-51, which the register does not count as closed (N-65). The owner approves each item, and nothing is recorded as closed here until accepted |
 | — | **Re-test each re-tiered lane** | Batch 5. The owner's go-ahead now covers it; it has not run |
 
 ### Verification performed
