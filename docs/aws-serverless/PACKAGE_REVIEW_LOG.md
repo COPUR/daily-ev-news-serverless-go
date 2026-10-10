@@ -3377,3 +3377,20 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — `cmd/pipeline-worker` already has its bill-of-materials row
+
+The composition root carried `TODO(Technology seat): this deployable has no
+bill-of-materials component`. That was never true. The pull request that added
+the deployable (#35) added FN-WRK-31 `pipeline-worker` to
+`BILL_OF_MATERIALS.md` in the same commit. The row records the function, its
+execution role and its requirement IDs (USR-DDD-001, DDD-001..004,
+TEN-001..004), and `tracecheck` maps `cmd/pipeline-worker` to it
+(NFR-MNT-003). The TODO had been the repository's only one since.
+
+| ID | Finding | Change |
+| --- | --- | --- |
+| PW-1 | A TODO claimed a missing BOM row that exists | The comment now names FN-WRK-31 and what the row records. No code changes |
+| PW-2 | The pre-G0 exception's scope paragraph in `docs/gates/G0.md` names only `cmd/content-editorial-api` (FN-API-16), "as of 2026-09-14". FN-WRK-31 arrived on 2026-09-22 and is not listed | Not changed here. A gate record changes only by CODEOWNER-approved pull request, so this is left for the record's owners. The exception's rule already admits a `cmd/` deployable whose BOM ID, execution role and requirement IDs are recorded, and FN-WRK-31 records them |
+
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
