@@ -1,10 +1,10 @@
 package outbound
 
 import (
-	"errors"
 	"sort"
 
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/domain"
 )
 
@@ -28,7 +28,7 @@ const recordSchemaVersion = 1
 // errRecordScope refuses a stored record whose tenant is not the one whose
 // partition held it. Only a write that bypassed this file's mappers can have
 // produced one, so it is a storage defect, never a caller's mistake.
-var errRecordScope = errors.New("tenantmanagement/outbound: a stored record names another tenant than its partition")
+var errRecordScope = application.NewStoreError(application.StoreRecordScope, nil)
 
 // The version attributes a conditional write compares (memtable.Condition).
 const (

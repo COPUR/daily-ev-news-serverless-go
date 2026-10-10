@@ -30,12 +30,12 @@ import (
 
 // errKeyNotBuilt refuses a zero key. A key that was never rendered must not
 // address the empty partition.
-var errKeyNotBuilt = errors.New("tenantmanagement/outbound: a key was never built")
+var errKeyNotBuilt = application.NewStoreError(application.StoreKeyNotBuilt, nil)
 
 // errStoredRecord refuses an item whose bytes do not decode into the record
 // its key promises. Only a write that bypassed this package's writers can
 // have produced one.
-var errStoredRecord = errors.New("tenantmanagement/outbound: a stored item does not hold the record its key promises")
+var errStoredRecord = application.NewStoreError(application.StoreRecordInvalid, nil)
 
 // accessOp is one kind of table access. There is no scan: a listing is a
 // query on one named partition or index partition.

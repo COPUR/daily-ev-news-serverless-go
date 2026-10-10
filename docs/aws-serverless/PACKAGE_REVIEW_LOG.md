@@ -3421,6 +3421,48 @@ run against the hook without the new type and failed, then passed with it.
 Then `make verify-fast`, `python3 scripts/verify_artifacts.py
 --write-manifest` **last**, and `make verify`.
 
+## 2026-10-07 — N-67, step 3: Tenant Management's store refusals have reasons
+
+N-67's inventory at `cc45d03` counted three untyped constructions in Tenant
+Management's outbound adapter, and named `ErrUnscoped`. Since DKP-20 moved the
+store onto `memtable`, the adapter holds nine: `ErrUnscoped` and seven more
+sentinels of the same shape (`errPlatformScope`, `errUnkeyable`,
+`errKeyNotBuilt`, `errStoredRecord`, `errRecordScope`, `errNoReservation` and
+`errInventoryEntry`), plus an inline `errors.New` for a blank allowlist
+entry. Each rendered as `*errors.errorString`. A 500 from Tenant Management
+therefore logged `internal_error` with no way to tell a forgotten scope from a
+corrupt record or a missing never-reuse reservation. This step types all of
+them, because typing `ErrUnscoped` alone would have left its siblings exactly
+as broken.
+
+| # | Action | Result |
+| --- | --- | --- |
+| TS-1 | **`application.StoreError`, declared beside the repositories** | The ports are Tenant Management's own (`admission.go` and the provisioning, termination and administration stores), so the error is too, as in step 2. It has a `Reason` from a closed set of nine, prefixed `tenantmanagement_store_`, with a fixed `Detail`, and `Is` matches on the reason. It is deliberately not an `application.Error`: `statusFor` maps several of those to caller statuses, and every store refusal is a defect on this side that must stay `internal_error` |
+| TS-2 | **Every sentinel keeps its name and becomes a typed value** | Every `errors.Is` against them in the adapter and its tests still holds. The existing Tenant Management suite, the `TestTenantIsolation…` tests included, passes unchanged. HTTP statuses and response bodies are unchanged |
+| TS-3 | **Tenant Management's `typedCause` names it** | A store refusal now logs, for example, `tenantmanagement_store_platform_scope: the platform scope has no tenant partition`. `TestAStoreRefusalIsLoggedByReason` fails with the hook's new case removed and passes with it, and asserts the status stays 500 `internal_error` |
+| TS-4 | **A check, not a reminder** | Untyped outbound errors in this adapter grew from three to nine between N-67's inventory and this step. Under the repeated-failure rule, `TestNoUntypedErrorIsConstructedInThisAdapter` parses the package's non-test files and fails on any `errors.New` or `fmt.Errorf`. It was shown to fail on a planted `errors.New`. It covers this adapter only; N-67's closing decision on an `archcheck` rule is unchanged |
+| TS-5 | Fixtures | `TestTenantIsolationStoreRefusalsNameNoTenant`: Tenant A's and Tenant B's scopes pass the scope check. A blank allowlist entry under either tenant is refused with the same reason and the same detail. The platform scope and the unset scope are refused by reason, and no detail carries either tenant's id or subject. `TestEveryStoreRefusalHasItsReason` maps each sentinel to its reason |
+
+### What this does not change
+
+`tenantKeyError` and `platformKeyError` still pass a `keygrammar` error through
+unchanged when it is none of the three they translate. That error is
+`keygrammar`'s own type and part of the `KeyError` decision that N-67 still
+holds open.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1 (Content's admission client) merged as COPUR/daily-ev-news-serverless-go#72, step 2 (Acquisition's raw item store) is in review as COPUR/daily-ev-news-serverless-go#76, and this entry is step 3. Remaining: confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
+
+### Verification performed
+
+`go test -race ./internal/tenantmanagement/...`. The rendering case was run
+without the hook and failed, and the source guard was run against a planted
+`errors.New` and failed; both then passed. Then `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
 ## 2026-10-08 — The local console remembers across restarts
 
 The owner asked for the console's session output and data to be kept, so
