@@ -3463,6 +3463,43 @@ without the hook and failed, and the source guard was run against a planted
 `errors.New` and failed; both then passed. Then `make verify-fast`, `python3
 scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
 
+## 2026-10-07 — N-67, step 4: CPO Intelligence's `mappingErr` path, confirmed and not changed
+
+N-67 listed CPO Intelligence's nine `errors.New` constructions in
+`adapters/outbound/dto.go` as "probably already typed at the port; to be
+confirmed rather than assumed". This entry is that confirmation, read on
+`main` at `0c450fb`. No code changes.
+
+| # | Finding | Evidence |
+| --- | --- | --- |
+| CM-1 | **The EPDK client has no caller, so none of its errors reaches a log line** | Nothing outside `internal/cpointelligence/adapters/outbound` imports the package: no `cmd/`, no application port implemented by it, no test harness. `test/localconsole/stage_cpo.go` records that the console must not call it. The context's ports (`PlatformStationReader`, `TenantWatchReader`) are store readers, not this client |
+| CM-2 | **At its own boundary every failure is already typed** | The nine sentinels in `positiveInt`, `parseDecimalScaled` (reached through `scaledInt`) and `parseTime` never leave the adapter bare: every caller wraps them. `mappingErr`, `schemaErr` and the transport paths wrap each in the client's `Error`, with a closed `Kind` (schema, mapping, request, transport), a field name and, for transport, an `httpclient.Class` |
+| CM-3 | **`mappingErr` copies its cause's text into `Detail`, and today that text is constant** | Its causes are those sentinels and CPO domain errors, whose details are all literals (`domain/errors.go`, `invalid(code, field, detail)` called with constants). `dto.go` calls no shared-kernel constructor whose detail interpolates a value. No upstream value can reach `Detail` on any current path |
+
+### What this leaves for the future, and why it is recorded here
+
+`Error` is declared in `adapters/outbound`, and an inbound adapter may not
+import an outbound one. When a worker wires this client behind an
+application port, that port must declare its own error, as Acquisition's
+`FetchError` does, and the client must return it. Otherwise the log line
+would read `*outbound.Error`, a type name with no kind or field. That is
+a condition on the wiring change, not work for an unwired adapter. The same
+change should stop `mappingErr` deriving `Detail` from its cause, because a
+future cause need not be constant.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1 merged as COPUR/daily-ev-news-serverless-go#72, and steps 2 and 3 are in review as COPUR/daily-ev-news-serverless-go#76 and #77. This entry closes the CPO Intelligence item without a code change, on CM-1..CM-3 and the wiring condition above. Remaining: the `KeyError` decision |
+
+### Verification performed
+
+`grep` over the repository for importers of the package, and reading
+`client.go`, `dto.go` and `domain/errors.go` at `0c450fb`. No code
+changed. `python3 scripts/verify_artifacts.py --write-manifest` was run
+**last**.
+
 ## 2026-10-08 — The local console remembers across restarts
 
 The owner asked for the console's session output and data to be kept, so
