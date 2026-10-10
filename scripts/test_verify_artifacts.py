@@ -697,5 +697,98 @@ class WriteGate(unittest.TestCase):
         self.assertEqual(self.manifest.read_bytes(), self.saved)
 
 
+
+ROSTER_HEADER = """# The agent harness
+
+## 2. Roster
+
+| Agent | Lane | Tier | Effort | Writes | Why this tier |
+| --- | --- | --- | --- | --- | --- |
+"""
+
+
+class AgentRoster(TreeTestCase):
+    """Every project agent names the tier and effort its roster row names."""
+
+    def harness(self, *rows: tuple[str, str, str]) -> None:
+        body = "".join(f"| `{name}` | Lane | `{tier}` | `{effort}` | No | Reason |\n" for name, tier, effort in rows)
+        self.write(va.AGENT_HARNESS, ROSTER_HEADER + body + "\n## 3. Routing\n\n| `ev-ghost` | in another section | `opus` | `max` |\n")
+
+    def agent(self, name: str, *lines: str) -> None:
+        frontmatter = "\n".join(("---", f"name: {name}", "description: A test agent.", "tools: Read") + lines + ("---",))
+        self.write(f"{va.AGENT_DIR}/{name}.md", frontmatter + "\n\n# Body\n")
+
+    def errors(self) -> list[str]:
+        decoded = {path: path.read_text(encoding="utf-8") for path in self.tree.rglob("*.md")}
+        errors: list[str] = []
+        va.validate_agent_roster(decoded, errors)
+        return errors
+
+    def test_an_agent_that_agrees_with_its_row_passes(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"), ("ev-b", "haiku", "low"))
+        self.agent("ev-a", "model: sonnet", "effort: medium")
+        self.agent("ev-b", "model: haiku", "effort: low")
+        self.assertEqual(self.errors(), [])
+
+    def test_inherit_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a", "model: inherit", "effort: medium")
+        self.assertTrue(any("not 'inherit'" in e for e in self.errors()), self.errors())
+
+    def test_a_versioned_model_identifier_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a", "model: claude-example-9-9", "effort: medium")
+        self.assertTrue(any("versioned model identifiers are refused" in e for e in self.errors()), self.errors())
+
+    def test_a_tier_that_drifts_from_the_roster_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a", "model: opus", "effort: medium")
+        self.assertIn("agent model opus differs from the roster's sonnet: .claude/agents/ev-a.md", self.errors())
+
+    def test_an_effort_that_drifts_from_the_roster_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a", "model: sonnet", "effort: max")
+        self.assertIn("agent effort max differs from the roster's medium: .claude/agents/ev-a.md", self.errors())
+
+    def test_a_missing_tier_or_effort_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a")
+        errors = self.errors()
+        self.assertIn("agent declares no model tier: .claude/agents/ev-a.md", errors)
+        self.assertIn("agent declares no effort: .claude/agents/ev-a.md", errors)
+
+    def test_an_agent_without_a_row_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a", "model: sonnet", "effort: medium")
+        self.agent("ev-new", "model: haiku", "effort: low")
+        self.assertIn(f"agent has no row in the {va.AGENT_HARNESS} roster: .claude/agents/ev-new.md", self.errors())
+
+    def test_a_row_without_an_agent_is_refused(self) -> None:
+        self.harness(("ev-a", "sonnet", "medium"), ("ev-gone", "opus", "high"))
+        self.agent("ev-a", "model: sonnet", "effort: medium")
+        self.assertIn(f"{va.AGENT_HARNESS} roster lists ev-gone, which has no file in {va.AGENT_DIR}/", self.errors())
+
+    def test_rows_outside_the_roster_section_are_not_the_roster(self) -> None:
+        # ev-ghost appears in section 3 only; it must neither satisfy nor demand a file.
+        self.harness(("ev-a", "sonnet", "medium"))
+        self.agent("ev-a", "model: sonnet", "effort: medium")
+        self.agent("ev-ghost", "model: opus", "effort: max")
+        self.assertIn(f"agent has no row in the {va.AGENT_HARNESS} roster: .claude/agents/ev-ghost.md", self.errors())
+
+    def test_a_missing_harness_document_is_refused(self) -> None:
+        self.agent("ev-a", "model: sonnet", "effort: medium")
+        self.assertEqual(
+            self.errors(), [f"{va.AGENT_HARNESS} is missing, so no project agent's model tier has an authority"]
+        )
+
+    def test_the_shipped_agents_agree_with_the_shipped_roster(self) -> None:
+        va.ROOT = REPOSITORY
+        decoded = {path: path.read_text(encoding="utf-8") for path in (REPOSITORY / va.AGENT_DIR).glob("*.md")}
+        decoded[REPOSITORY / va.AGENT_HARNESS] = (REPOSITORY / va.AGENT_HARNESS).read_text(encoding="utf-8")
+        errors: list[str] = []
+        va.validate_agent_roster(decoded, errors)
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(len(decoded) - 1, 11)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

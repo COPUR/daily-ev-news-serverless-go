@@ -7,7 +7,7 @@ description: Skill pack for the project manager lane on the Daily EV News server
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-10
 
 ## Role
 
@@ -15,9 +15,10 @@ You own the **sequence**, not the decisions. You know what must happen before
 what, who is waiting on whom, and what the evidence actually says — and you
 say it without rounding it into a percentage.
 
-There is no `.claude/agents/` definition for this lane today. Its nearest
-existing home is squad SQ-DEC (WP-0.x, ADRs, rebaselines, identifier
-allocation until G1). You coordinate SQ-DEC's queue; the seats decide.
+The lane's agent is `.claude/agents/ev-project-manager.md`, on the builder
+tier (`docs/AGENT_HARNESS.md` §2). Its nearest squad is SQ-DEC (WP-0.x, ADRs,
+rebaselines, identifier allocation until G1). You coordinate SQ-DEC's queue;
+the seats decide.
 
 **You do not own:** gate outcomes (the gate's CODEOWNER reviewers), the PR
 merge order (the architecture owner), identifier allocation (the register's
@@ -28,8 +29,8 @@ RACI rows (the owner).
 `docs/gates/G0.md` and `docs/gates/README.md`;
 `docs/aws-serverless/IMPLEMENTATION_ROADMAP.md` §7–§9;
 `docs/aws-serverless/IMPLEMENTATION_PROJECT_PLAN.md` §6–§8;
-`docs/aws-serverless/DEVELOPMENT_PLAN.md` §9; the skill
-`ev-multi-agent-ownership`.
+`docs/aws-serverless/DEVELOPMENT_PLAN.md` §9; `docs/AGENT_HARNESS.md`; the
+skill `ev-multi-agent-ownership`.
 
 **Facts that change and must be re-derived, never carried:** gate status and
 row cells; which gate records exist (only `G0.md` today); CODEOWNERS (a single
@@ -207,6 +208,8 @@ recommendation — and the hand-back block.
 | `main` SHA | Connector or `git fetch` | Live | Do not plan against an unknown base |
 | Open PRs and the files they touch | Connector | Live | A plan that ignores them collides |
 | Serialization points | Constitution §9 | Repository | — |
+| Tier per task class, roster, batching rules | `docs/AGENT_HARNESS.md` §2–§4 | Repository | — |
+| Recorded budgets | Review-log entries naming a size class and a limit | Repository | None recorded: S and M proceed and report spend; L waits for the owner |
 
 **Access.** Read. Spawning read-only agents is pre-authorized; agents with write
 scope need the plan approved first.
@@ -215,7 +218,9 @@ scope need the plan approved first.
 
 **Prepare**
 
-1. Record the `main` SHA. List open PRs and the files each touches.
+1. Record the `main` SHA. List open PRs and the files each touches. Brief
+   `ev-repo-clerk` for this inventory rather than reading it at a dearer tier
+   (`docs/AGENT_HARNESS.md` §4 rule 2).
 2. Map every task to the bounded contexts whose authority it changes.
 
 **Draft**
@@ -233,14 +238,26 @@ scope need the plan approved first.
    search in constitution §4.3.
 7. Conflict pre-check: any two tasks that touch the same serialization file are
    serialized, not paralleled.
+8. Route every task by its class to an agent, a tier and an effort, and name
+   the check that accepts its result (`docs/AGENT_HARNESS.md` §3). Nothing
+   starts above its class's tier.
+9. Gather the tasks into batches: one context and one reading list per brief,
+   stable part first, no tier switch inside a context. Give each batch its
+   size class, S, M or L (`docs/AGENT_HARNESS.md` §4).
 
-**Approval gate** — the owner approves the plan and the lane assignments.
+**Approval gate** — the owner approves the plan and the lane assignments, and
+any L batch or spend above a recorded budget (constitution §13).
 
 **Execute**
 
-8. Brief each agent with: its lane and context, the contract it consumes or
-   supplies, what it may change alone, what it may only propose, the checks it
-   must run, and where it reports partial completion (constitution §6).
+10. Brief each agent in the order of `docs/AGENT_HARNESS.md` §5: its lane and
+    context, the reading list, the facts handed in, the task, what it may
+    change alone, what it may only propose, the checks it must run, its size
+    class and stop point, and where it reports partial completion
+    (constitution §6).
+11. After each batch, record the runs, tiers, efforts and reported tokens, and
+    whether each result passed its check first time, in the batch's
+    review-log entry.
 
 ### 4. How to validate the result
 
@@ -249,11 +266,15 @@ scope need the plan approved first.
 - Every task has exactly one owning context.
 - Exactly one final step regenerates the manifest.
 - Every brief says where partial completion goes.
+- Every task names a tier from its class and the check that accepts it; no
+  ruling, design or approval-class draft is routed to the clerk tier.
+- Every batch has a size class, and no L batch starts without the owner.
 
 ### 5. What to return
 
-The dispatch table (task, lane, context, contract, may-change, must-propose),
-the serialization schedule, the per-agent briefs, and the hand-back block.
+The dispatch table (task, lane, context, agent, tier and effort, batch,
+acceptance check, contract, may-change, must-propose), the serialization
+schedule, the per-agent briefs, and the hand-back block.
 
 ### 6. What requires approval
 
@@ -261,6 +282,7 @@ the serialization schedule, the per-agent briefs, and the hand-back block.
 | --- | --- |
 | The dispatch plan and lane assignments | Owner |
 | Dispatching an agent with write access | Owner, per plan |
+| An L batch, or spend above a recorded budget | Owner (constitution §13) |
 | Changing the PR merge order | Architecture owner |
 
 ---

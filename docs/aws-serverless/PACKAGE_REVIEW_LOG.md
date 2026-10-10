@@ -3439,3 +3439,72 @@ Tests in `test/localconsole/journal_test.go`:
 
 The console suite passes three times under `-race`. `python3
 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — The agent harness routes work by model tier
+
+The owner asked for the agent harness to be redesigned with specific models
+for each kind of work, and for work to be planned so that it costs less.
+
+**What was wrong.** Six of the eight agents in `.claude/agents/` said
+`model: inherit` and two said `opus`. Every delegation therefore ran at the
+calling session's model or at the deep tier. A reading-heavy inventory cost
+what a design decision costs, and nothing in the repository said which work
+belonged on which tier.
+
+**What changed.**
+
+- **Authority.** `docs/AGENT_HARNESS.md` is the authority for the three tiers,
+  each named by its Claude Code family alias: clerk `haiku`, builder `sonnet`,
+  deep `opus`. It carries the roster (every agent's tier and effort), the
+  routing of task classes to tiers with each class's acceptance check, the
+  batching rules and the brief order.
+- **Constitution.** `main-constitution-project` gains §13 (tiers and spend), a
+  re-test trigger for a tier or effort change, and a §10 note on the two
+  agents that own no question.
+- **Agents.** The data architect stays at the deep tier. The other seven
+  existing agents move to the builder tier. Three agents are added: the
+  project manager, which closes the gap `skillset-agent` §4.1 recorded; a Go
+  implementer; and a repository clerk at the clerk tier.
+- **Skills and pointers.** `pm-dispatch-and-serialize` routes each task by its
+  class, gathers tasks into sized batches and records spend. `skillset-agent`
+  §4.1 and `ev-multi-agent-ownership` point at the routing, and `AGENTS.md`
+  points at the harness document.
+- **Prices.** No price and no versioned model identifier is written into the
+  repository. Prices are re-derived from the `claude-api` skill when a batch
+  is planned.
+
+**Enforcement.** `validate_agent_roster` in `scripts/verify_artifacts.py`
+refuses an agent whose `model` or `effort` differs from its roster row, an
+agent that says `inherit` or names a versioned model, an agent with no row,
+and a row with no agent. It has eleven tests (`AgentRoster`). The break-it
+test was run on the real tree: `ev-ux-researcher` was set back to `inherit`,
+the verifier refused it, and the file was restored.
+
+**Facts confirmed from Claude Code's documentation** by an agent pinned to
+the clerk tier:
+
+- The frontmatter keys are `model` and `effort`.
+- An Agent call's own `model` and `effort` override the frontmatter.
+- `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` override
+  both.
+- A fork runs on the calling session's model and ignores the roster.
+- On Bedrock, Google Cloud and Foundry the aliases can resolve to models that
+  take no effort setting.
+
+That lookup is the first measured run under the new routing: 169,665 tokens,
+25 tool calls and 416 s. The second was the backlog inventory behind the plan
+that goes with this change, also on the clerk tier: 235,222 tokens, 49 tool
+calls and 467 s. Both returned every fact with the command behind it.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | **Re-test each re-tiered lane on its new tier** | Constitution §7 now requires the lane's known-bad eval case to run on the new tier before its result is trusted. Seven agents changed tier; none has been re-tested yet. This is the first batch of the plan that goes with this change. No N-number is allocated here; the project manager proposes one from `main` |
+| — | **Budgets per size class** | The owner records them (`docs/AGENT_HARNESS.md` §6). Until then S and M batches proceed and report their spend, and L batches wait |
+
+### Verification performed
+
+`python3 -m unittest discover -s scripts -t scripts -p 'test_*.py'` passes,
+including the eleven `AgentRoster` tests. `make verify` passes.
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
