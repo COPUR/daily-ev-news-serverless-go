@@ -17,7 +17,7 @@ concurrency:
 jobs:
   go-quality:
     name: go-quality
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out immutable revision
