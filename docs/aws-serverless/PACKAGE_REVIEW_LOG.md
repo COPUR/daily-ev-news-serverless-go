@@ -3378,6 +3378,50 @@ pass on this change.
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
 
+## 2026-10-10 — The pull-request checks can run on a runner the owner owns
+
+Since 09:28 UTC today GitHub has refused every job in this private
+repository: "The job was not started because recent account payments have
+failed or your spending limit needs to be increased." The checks draw on the
+account's included Actions minutes, and one push costs about seven billable
+minutes (`go-quality` about five, `artifact-integrity` about sixteen seconds,
+each job rounded up to a whole minute). The owner declined to pay. Of four
+options (fewer runs, a public repository, a runner on the owner's own
+computer, local checks only) they chose a self-hosted runner on their Mac,
+run as a separate standard user that holds no credential.
+
+**The change.** Both jobs run on `${{ vars.CI_RUNNER || 'ubuntu-24.04' }}`.
+The default is unchanged. Setting the repository variable `CI_RUNNER` to
+`self-hosted` moves both jobs, and clearing it moves them back without a pull
+request. Every other line of both workflows is byte-identical, so the
+checks, `contents: read`, the pinned actions, `persist-credentials: false`
+and the diagram-freeze step are untouched. `docs/LOCAL_DEVELOPMENT.md` gains
+the setup and the reason the runner is its own user: it executes
+pull-request code, agent-written code included, before review. ADR-0008
+decision 1 (Proposed) already allows no static credential in a runner image.
+
+**The approval.** The agent's permission check refused the first attempt at
+this edit as a security weakening, because the instruction came from another
+agent, and it was not retried by another route. The owner then approved it
+on a decision card that named the risk ("Approve running every PR's checks,
+agent-written code included, on your Mac?"), choosing the separate-user
+option.
+
+**Not proven yet.** `make verify` has not run on macOS arm64 in CI, because
+no runner exists until the owner registers one. Nothing in the Makefile or
+`scripts/` uses a GNU-only flag, and `vermin` puts the scripts' minimum
+Python at 3.9, the version the Xcode command line tools ship, but the first
+run on the Mac is the evidence. Nor is it known whether GitHub dispatches
+self-hosted jobs while it refuses hosted ones for billing. GitHub announced
+a per-minute charge for self-hosted runners on private repositories in
+December 2025 and then postponed it, and its current documentation is
+outside this environment's network policy.
+
+### Verification performed
+
+`make verify`, and `python3 scripts/verify_artifacts.py --write-manifest` was
+run **last**.
+
 ## 2026-10-07 — N-67, step 2: Acquisition's raw item store fails in its own words
 
 The raw item store returned `fmt.Errorf` over filesystem errors. When the
