@@ -3259,6 +3259,63 @@ its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
 
+## 2026-10-07 — Feed entries reach Content (ADR-0035)
+
+The owner asked for the known gap recorded in the entry above to be closed.
+Items the feed connector collected were refused at Content because they were
+the raw inner XML of an RSS item or Atom entry, not the `{headline, body,
+locale}` document the normalizer read, so they stayed pending on the relay.
+
+**Where the translation lives.** In Content's raw item adapter, after the hash
+check (`internal/content/adapters/inbound/feedentry.go`). The connector still
+stores exactly the bytes it read, so the receipt hash stays evidence of what
+the source served (ADR-0026 decision 4, NEWS-005). The reader is
+`encoding/xml` in non-strict mode with HTML entities and no auto-close: auto-
+closing made `<link>` void and refused every real RSS item, which the first
+pipeline test caught. Markup is reduced to text; `script`, `style`, frames and
+embedded documents are dropped with their content; `<` opens a tag only before
+a letter, `/`, `!` or `?`, so prose such as `5 < 6` survives.
+
+**Where the language comes from.** A source policy or platform definition may
+declare a BCP 47 language; a subscription inherits the definition's; a run
+snapshots it; EVT-ACQ-001 carries it as an additive, omitted-when-empty
+`locale`, so the contract stays `v1`. Content takes the item's own language
+first (`xml:lang`, `dc:language`, the JSON `locale`), then the source's, and
+otherwise refuses. There is no default: one deployment serves tenants that
+collect in different languages, and a default would mislabel one of them.
+
+This is one change across two contexts' authority, which `AGENTS.md` asks a
+pull request not to be. It is split into one commit per context (Acquisition
+and the contract; Content and the pipeline test; the console and documents)
+so each owner reviews only their own, and ADR-0035 is Proposed for both owners
+at G0.
+
+### Verification performed
+
+`TestTenantIsolationTheDeclaredLanguageTravelsFromRegistrationToTheFact`
+(Tenant A declares `TR-tr`, stored `tr-TR`; Tenant B declares nothing and its
+fact carries nothing). `test/pipeline/feed_test.go` reads a served TLS feed
+through the real connector and turns two Turkish RSS items into drafts with
+recorded origins; Tenant B's Atom entry normalizes in its own `xml:lang` and
+is invisible to Tenant A; a source with no language is refused for both
+entries. The console's register form, inventory and catalogue carry the
+language, with a Tenant B negative. `FuzzTranslateFeedEntry` ran about
+405,000 inputs without a failure; it is not added to the `make verify` fuzz
+list in this change. `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
+
+## 2026-10-07 — The feed entry fuzz target joins `make verify`
+
+The entry above left `FuzzTranslateFeedEntry` out of the `make verify` fuzz
+list. It is now in `test-fuzz`, ten seconds like the others, so the gate runs
+the translation of untrusted feed bytes on every pull request instead of only
+when someone remembers to (repeated-failure rule). The target's comment
+claimed it checked for tags left in a headline; it never did, and a headline
+may rightly hold a literal `<` decoded from `&lt;`, so the comment now states
+what is asserted: no panic, a headline and a body, valid UTF-8. A local
+10-second run made about 316,000 executions without a failure.
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
 ## 2026-10-07 — N-67, step 1: Content's admission client reports by code
 
 The first of N-67's per-context pull requests. Content's admission client
@@ -3320,6 +3377,88 @@ pass on this change.
 `go test ./internal/content/... ./test/editorial/...`, with the new tests also
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — The pull-request checks can run on a runner the owner owns
+
+Since 09:28 UTC today GitHub has refused every job in this private
+repository: "The job was not started because recent account payments have
+failed or your spending limit needs to be increased." The checks draw on the
+account's included Actions minutes, and one push costs about seven billable
+minutes (`go-quality` about five, `artifact-integrity` about sixteen seconds,
+each job rounded up to a whole minute). The owner declined to pay. Of four
+options (fewer runs, a public repository, a runner on the owner's own
+computer, local checks only) they chose a self-hosted runner on their Mac,
+run as a separate standard user that holds no credential.
+
+**The change.** Both jobs run on `${{ vars.CI_RUNNER || 'ubuntu-24.04' }}`.
+The default is unchanged. Setting the repository variable `CI_RUNNER` to
+`self-hosted` moves both jobs, and clearing it moves them back without a pull
+request. Every other line of both workflows is byte-identical, so the
+checks, `contents: read`, the pinned actions, `persist-credentials: false`
+and the diagram-freeze step are untouched. `docs/LOCAL_DEVELOPMENT.md` gains
+the setup and the reason the runner is its own user: it executes
+pull-request code, agent-written code included, before review. ADR-0008
+decision 1 (Proposed) already allows no static credential in a runner image.
+
+**The approval.** The agent's permission check refused the first attempt at
+this edit as a security weakening, because the instruction came from another
+agent, and it was not retried by another route. The owner then approved it
+on a decision card that named the risk ("Approve running every PR's checks,
+agent-written code included, on your Mac?"), choosing the separate-user
+option.
+
+**Not proven yet.** `make verify` has not run on macOS arm64 in CI, because
+no runner exists until the owner registers one. Nothing in the Makefile or
+`scripts/` uses a GNU-only flag, and `vermin` puts the scripts' minimum
+Python at 3.9, the version the Xcode command line tools ship, but the first
+run on the Mac is the evidence. Nor is it known whether GitHub dispatches
+self-hosted jobs while it refuses hosted ones for billing. GitHub announced
+a per-minute charge for self-hosted runners on private repositories in
+December 2025 and then postponed it, and its current documentation is
+outside this environment's network policy.
+
+### Verification performed
+
+`make verify`, and `python3 scripts/verify_artifacts.py --write-manifest` was
+run **last**.
+
+## 2026-10-07 — N-67, step 2: Acquisition's raw item store fails in its own words
+
+The raw item store returned `fmt.Errorf` over filesystem errors. When the
+collect use case could not store a body, the log read
+`acquisition_refused: storing a collected body <- *fmt.wrapError <- *fs.PathError <- syscall.Errno`.
+That line could not tell a full disk from a missing partition, an unreadable
+stored object or a hash mismatch. The store's own hash-mismatch sentinel was
+`errors.New`, so it rendered as `*errors.errorString`.
+
+| # | Action | Result |
+| --- | --- | --- |
+| RS-1 | **`application.RawItemStoreError`, declared beside the port** | `RawItemStore` is Acquisition's own port, so its error follows `FetchError` in the same package, as N-67's default shape asks. The type has a `Reason` from a closed set of five (`raw_item_unsafe_identifier`, `_write_failed`, `_read_failed`, `_unreadable`, `_hash_mismatch`) with a fixed `Detail`. `Is` matches on the reason |
+| RS-2 | **Every failure of `FileRawItemStore` past the scope check returns one** | Making the partition, writing and committing a body are `raw_item_write_failed`. Reading is `raw_item_read_failed`. An object that does not decode, or carries no usable hash, is `raw_item_unreadable`. The filesystem's error stays the cause and renders by type only: its text is the path, which names the tenant and the raw item. `ErrRawItemHashMismatch` and `ErrUnsafeIdentifier` keep their names and become typed values, and every `errors.Is` against them still holds |
+| RS-3 | **Acquisition's `typedCause` names it** | The same refusal now logs `acquisition_refused: storing a collected body <- raw_item_write_failed: the body could not be written to the raw item store <- *fs.PathError <- syscall.Errno`. The new `causeFor` case was run without the hook and fails, so the rendering is proven by the test and not assumed |
+| RS-4 | Fixtures | `TestRawItemStoreNamesEachFailure` drives each reason through a real filesystem failure. It uses structural failures (a file where the tenant's directory belongs, a directory where the body belongs) rather than permission bits, so the result does not depend on the user the test runs as. `TestTenantIsolationRawItemStoreFailuresStayInTheirPartition` covers the scopes: a failure in Tenant A's partition names neither tenant and leaves Tenant B's writes and reads untouched, and the platform scope is refused as an unscoped key before the store is asked |
+
+### What this does not change
+
+`NewFileRawItemStore`'s start-up errors stay untyped, as Content's
+`NewHTTPAdmission`'s did in step 1. `ErrUnscoped` stays a `KeyError`, which is
+the separate `KeyError` decision in N-67's scope. `FetchError` is still not
+named by Acquisition's `typedCause`. The collect use case already writes the
+fetch reason into its own refusal's detail, so the log line names it, and this
+step does not widen into it. Response bodies and statuses are unchanged.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1, Content's admission client, merged as COPUR/daily-ev-news-serverless-go#72. This entry is step 2. Remaining: Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
+
+### Verification performed
+
+`go test -race` on `./internal/acquisition/...`. The new `causeFor` case was
+run against the hook without the new type and failed, then passed with it.
+Then `make verify-fast`, `python3 scripts/verify_artifacts.py
+--write-manifest` **last**, and `make verify`.
 
 ## 2026-10-07 — N-67, step 3: Tenant Management's store refusals have reasons
 
