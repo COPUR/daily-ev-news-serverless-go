@@ -70,7 +70,7 @@ Documents (Proposed unless stated):
 
 - `docs/aws-serverless/DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` §3 (aggregates), §5 (CMD-CPO-001..004), §6 (operations and grants), §7 (EVT-CPO-001..005), §12 (dashboard built separately).
 - `docs/current-platform/ROUTE_TO_OPERATION_DISPOSITION.md` §5.6 and the scope split at.
-- `docs/api/contracts/paths/cpo.yaml` (`cpo.stations.list`, `cpo.stations.get` on FN-API-01); `docs/api/API_CATALOGUE.md` (F-1, tenant path segment).
+- `docs/api/contracts/paths/cpo.yaml` (`cpo.stations.list`, `cpo.stations.get` on FN-API-01); `docs/api/API_CATALOGUE.md` (§4.13, the same two rows; F-1 is the tenant path segment question for Media).
 - `docs/aws-serverless/BILL_OF_MATERIALS.md` (M3 read-only pilot), 109 (FN-API-01 `query-api`), 114 (FN-API-06 `cpo-api`, 1 from M7).
 - `docs/adr/ADR-0021`, `ADR-0022` (decision 3, route shape), `ADR-0029` (local credential class), `ADR-0032` (extraction phases), `ADR-0033` (this document's mandate).
 - `docs/aws-serverless/REQUIREMENTS_TRACEABILITY.md` — TEN-002, DDD-003 , AI-005 , UX-001 , UX-002 ; `NON_FUNCTIONAL_REQUIREMENTS.md` NFR-AVL-011.
@@ -129,7 +129,7 @@ Notes that bind the adapter:
 
 - **`limit` has no default in the application or the adapter**: `limit <= 0` is `ErrInvalidQuery` (`queries.go`), and an absent parameter reaches the application as zero (`parseListQuery`), so a list request without `limit` is `invalid_request`. The console always sends an explicit value from a bounded set of page sizes (ev-ui-designer rule).
 - **The query contract is closed.** A key outside `socketType`, `availableOnly`, `operator` and `limit` is refused; `availableOnly`, `operator` and `limit` may appear at most once; the station read accepts no query at all; no route accepts a body. Each is `invalid_request` with a fixed cause in the log.
-- **Path-family divergence, reported and not resolved.** DIA §6 and `cpo.yaml` place these operations at `/v1/cpo/stations` on FN-API-01 with `near`/`radiusKm`/`bbox`/`connector`/`minPowerKw`/`profile`, an opaque signed `cursor` and `limit` 1-100 default 25. The code's filter is `socketType[]`/`availableOnly`/`operator` with `limit` 1-50 and no cursor, and ADR-0022/ADR-0033 put tenant-owned routes under `/v1/tenants/{tenantId}/...`. `docs/api/API_CATALOGUE.md` (F-1) already records the tenant-segment question for WP-7A.0; this document adds the filter and page-bound difference to it.
+- **Path-family divergence, reported and not resolved.** DIA §6 and `cpo.yaml` place these operations at `/v1/cpo/stations` on FN-API-01 with `near`/`radiusKm`/`bbox`/`connector`/`minPowerKw`/`profile`, an opaque signed `cursor` and `limit` 1-100 default 25. The code's filter is `socketType[]`/`availableOnly`/`operator` with `limit` 1-50 and no cursor, and ADR-0022/ADR-0033 put tenant-owned routes under `/v1/tenants/{tenantId}/...`. `docs/api/API_CATALOGUE.md` records the same tenant-segment divergence for Media as finding F-1, to be harmonized in WP-7A.0, and none of its findings F-1 to F-9 records it for CPO. This section is where the CPO divergence is reported, with the filter and page-bound difference.
 - **Response headers** follow Content's `write` (`problem.go`): `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
 - **Wire types.** The view DTOs in `view.go` are JSON-tagged, kind-versioned (`cpo.station.view.v1`, `cpo.station.list.v1`) and golden-guarded (P-14; `DEVELOPMENT_PLAN.md` §7.5). `response.go` re-declares them as the adapter's own types (ADR-0033 decision 2's shape), and a test pins that the two coincide byte for byte today; the kind label carries the contract version.
 - **Identifiers.** `StationId` and `CpoOperatorId` are source-qualified (`epdk:4242`), not opaque `art_`-style ids (`ids.go`). They appear in links the list produces; a screen never offers a field to type one. `CpoOperatorId` is distinct from `TenantId` and from the legacy CPO execution shard (`ids.go`; `NAMING_AND_GUARDRAILS.md`).
@@ -206,7 +206,7 @@ Rules applied (ev-ui-designer, ev-ux-researcher; ADR-0033 decision 3): every ver
 
 ## 9. What this does not decide
 
-- The path family. `/v1/tenants/{tenantId}/cpo/stations` (ADR-0022 decision 3, ADR-0033 decision 2) versus `/v1/cpo/stations` (DIA §6, `cpo.yaml`, FN-API-01) — recorded as a divergence with F-1 (`docs/api/API_CATALOGUE.md`), not chosen.
+- The path family. `/v1/tenants/{tenantId}/cpo/stations` (ADR-0022 decision 3, ADR-0033 decision 2) versus `/v1/cpo/stations` (DIA §6, `cpo.yaml`, FN-API-01) — reported in section 5 as a divergence, not chosen. `docs/api/API_CATALOGUE.md` records the same divergence for Media as F-1.
 - The filter contract. Geo filters, `profile`, an opaque cursor and `limit` up to 100 are DIA/`cpo.yaml` material; the code offers socket type, available-only, operator and `limit` ≤ 50 with no cursor (WP-3.3).
 - Whether the path-tenant assertion should move from the adapter (`AssertTenant` in `tenantContextFor`, as built) to an `AssertedTenant` parameter on the queries, as every other context's use cases take it (an application change for the context owner).
 - The status chosen for `read_failed` (503 on the `media_unavailable` precedent).

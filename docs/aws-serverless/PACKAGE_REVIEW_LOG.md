@@ -3547,3 +3547,44 @@ passes. The new refusal test was run first against the unchanged adapter, where
 it fails, then against three weakened pins, then against this change, where it
 passes. `make verify` passes. `python3 scripts/verify_artifacts.py
 --write-manifest` was run **last**.
+
+## 2026-10-11 — N-71, CPO half: the operator surface stops attributing the CPO divergence to F-1
+
+N-71 found the API catalogue's F-1 cited in two contexts' files for things it
+does not record. F-1 is Media's finding: Media revision 2 keeps a tenant path
+segment that the operation BOM drops (`docs/api/API_CATALOGUE.md` line 698).
+This entry closes the CPO intelligence half. The Acquisition half is another
+context's file, so it gets its own change.
+
+**What changed.** `docs/aws-serverless/operator-surfaces/cpointelligence.md`
+cited F-1 three times as if it recorded the CPO path divergence. None of F-1
+to F-9 does, as the N-70 entry above found. Each citation now says what the
+catalogue holds:
+
+- The documents list cites the catalogue's section 4.13 rows,
+  `cpo.stations.list` and `cpo.stations.get`, and names F-1 as Media's tenant
+  path segment question.
+- Section 5's divergence note says the catalogue records the same divergence
+  for Media as F-1 and none for CPO, so section 5 is where the CPO divergence
+  is reported.
+- Section 9 says the path family is reported in section 5 and not chosen, and
+  that the catalogue records the same divergence for Media as F-1.
+
+The wording follows `operator-surfaces/workflowops.md`, which already cites
+F-1 that way. `operator-surfaces/content.md` also cites F-1 as Media's
+question and is left as it is. `Last reviewed` stays 2026-09-24, because only
+the three citations were checked, not the whole document.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-71 | **Acquisition half** | `internal/acquisition/adapters/inbound/handler.go` line 96 still says F-1 "reports the gap" in a discovery operation. No F-1 in any document reports it, and no catalogue row serves it, so F-8, which lists the operations the catalogue added as `NEW` rows, does not cover it either. `operator-surfaces/acquisition.md` section 5 already records `sources.definitions.list` as a Proposed name with no catalogue operation, and the comment can cite that instead. It is the Acquisition context's file, so it waits for its own pull request. The AM-3 row above keeps its text, because this log is append-only |
+
+### Verification performed
+
+Written inline by the backlog thread rather than on a lane, since it is three
+citations in one document. `grep -rn '\bF-1\b'` over `docs/` and `internal/`
+lists every remaining use, and each one outside this log names F-1 as Media's
+except the Acquisition comment above. `make verify` passes.
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
