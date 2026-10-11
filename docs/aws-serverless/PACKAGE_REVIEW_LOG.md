@@ -3945,3 +3945,35 @@ superseded. No one has closed it.
   permission, and pinned actions.
 - The Python script tests, then `make verify`.
 - `python3 scripts/verify_artifacts.py --write-manifest`, run **last**.
+
+## 2026-10-11 — The first checks ran on the owner's runner
+
+The owner registered a self-hosted runner on their Mac. The checks queued on
+COPUR/daily-ev-news-serverless-go#94 at `3c6b38a` ran on it after waiting about
+37 minutes:
+
+| Check | Result | Ran (UTC) | Time |
+| --- | --- | --- | --- |
+| `artifact-integrity` | success | 02:21:01 to 02:21:21 | 20 s |
+| `go-quality` (`make verify`) | success | 02:21:24 to 02:27:03 | 5 min 39 s |
+
+This settles three of the four items the previous entry left unproven:
+
+- **A runner exists**, and it picked up jobs that had waited in the queue.
+- **GitHub dispatches self-hosted jobs** while it refuses hosted ones for the
+  account's billing.
+- **The checks pass on macOS arm64.** `make verify` passes there in full:
+  race tests, fuzz targets, the tenant-isolation gate and the `linux/arm64`
+  cross-compile. The PlantUML proposal syntax gate also ran, because
+  `scripts/verify_proposed_plantuml.sh` exits with an error when Java is
+  missing and the step succeeded.
+
+The fourth item is unchanged: GitHub's postponed platform charge for
+self-hosted minutes.
+
+### Verification performed
+
+The results above are GitHub's own, for every job and step on `3c6b38a`, from
+`gh api repos/COPUR/daily-ev-news-serverless-go/actions/runs?head_sha=3c6b38a34ffac65eaf0cdb8fa3bceb88d5bda968`
+and each run's `jobs`. `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.
