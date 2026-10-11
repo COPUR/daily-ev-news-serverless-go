@@ -3422,6 +3422,44 @@ outside this environment's network policy.
 `make verify`, and `python3 scripts/verify_artifacts.py --write-manifest` was
 run **last**.
 
+## 2026-10-07 — N-67, step 2: Acquisition's raw item store fails in its own words
+
+The raw item store returned `fmt.Errorf` over filesystem errors. When the
+collect use case could not store a body, the log read
+`acquisition_refused: storing a collected body <- *fmt.wrapError <- *fs.PathError <- syscall.Errno`.
+That line could not tell a full disk from a missing partition, an unreadable
+stored object or a hash mismatch. The store's own hash-mismatch sentinel was
+`errors.New`, so it rendered as `*errors.errorString`.
+
+| # | Action | Result |
+| --- | --- | --- |
+| RS-1 | **`application.RawItemStoreError`, declared beside the port** | `RawItemStore` is Acquisition's own port, so its error follows `FetchError` in the same package, as N-67's default shape asks. The type has a `Reason` from a closed set of five (`raw_item_unsafe_identifier`, `_write_failed`, `_read_failed`, `_unreadable`, `_hash_mismatch`) with a fixed `Detail`. `Is` matches on the reason |
+| RS-2 | **Every failure of `FileRawItemStore` past the scope check returns one** | Making the partition, writing and committing a body are `raw_item_write_failed`. Reading is `raw_item_read_failed`. An object that does not decode, or carries no usable hash, is `raw_item_unreadable`. The filesystem's error stays the cause and renders by type only: its text is the path, which names the tenant and the raw item. `ErrRawItemHashMismatch` and `ErrUnsafeIdentifier` keep their names and become typed values, and every `errors.Is` against them still holds |
+| RS-3 | **Acquisition's `typedCause` names it** | The same refusal now logs `acquisition_refused: storing a collected body <- raw_item_write_failed: the body could not be written to the raw item store <- *fs.PathError <- syscall.Errno`. The new `causeFor` case was run without the hook and fails, so the rendering is proven by the test and not assumed |
+| RS-4 | Fixtures | `TestRawItemStoreNamesEachFailure` drives each reason through a real filesystem failure. It uses structural failures (a file where the tenant's directory belongs, a directory where the body belongs) rather than permission bits, so the result does not depend on the user the test runs as. `TestTenantIsolationRawItemStoreFailuresStayInTheirPartition` covers the scopes: a failure in Tenant A's partition names neither tenant and leaves Tenant B's writes and reads untouched, and the platform scope is refused as an unscoped key before the store is asked |
+
+### What this does not change
+
+`NewFileRawItemStore`'s start-up errors stay untyped, as Content's
+`NewHTTPAdmission`'s did in step 1. `ErrUnscoped` stays a `KeyError`, which is
+the separate `KeyError` decision in N-67's scope. `FetchError` is still not
+named by Acquisition's `typedCause`. The collect use case already writes the
+fetch reason into its own refusal's detail, so the log line names it, and this
+step does not widen into it. Response bodies and statuses are unchanged.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1, Content's admission client, merged as COPUR/daily-ev-news-serverless-go#72. This entry is step 2. Remaining: Tenant Management's `ErrUnscoped`, confirming CPO Intelligence's `mappingErr` path, and the `KeyError` decision |
+
+### Verification performed
+
+`go test -race` on `./internal/acquisition/...`. The new `causeFor` case was
+run against the hook without the new type and failed, then passed with it.
+Then `make verify-fast`, `python3 scripts/verify_artifacts.py
+--write-manifest` **last**, and `make verify`.
+
 ## 2026-10-10 — N-62: CPO intelligence gets a decision record (ADR-0037)
 
 N-62 asked for an ADR for the CPO intelligence context itself: it was the only
