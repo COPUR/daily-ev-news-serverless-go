@@ -2,7 +2,7 @@
 
 Status: Proposed developer harness; nothing here is deployed, authoritative or gate evidence
 
-Last reviewed: 2026-10-07
+Last reviewed: 2026-10-10
 
 This is the walk-through for running the proposed platform end to end on a
 laptop, with no cloud account and no credential of any kind. It uses the local
@@ -295,6 +295,55 @@ console's own tests are in `test/localconsole/*_test.go`; the relay's are
 python3 scripts/verify_artifacts.py --write-manifest
 python3 scripts/verify_artifacts.py
 ```
+
+## Running the pull-request checks on a Mac you own
+
+Both workflows run on `${{ vars.CI_RUNNER || 'ubuntu-24.04' }}`. With the
+repository variable `CI_RUNNER` unset they run on GitHub's hosted runners, as
+before. Set to `self-hosted`, they run on a runner registered to this
+repository instead, and clearing the variable switches back with no code
+change. The owner chose this on 2026-10-10 rather than pay for hosted minutes
+(review log, same date).
+
+That runner executes every pull request's code, agent-written code included,
+before anyone has reviewed it. So it runs as its own standard macOS user that
+holds no key, token or cloud login, and your home folder is closed to that
+user. [ADR-0008](adr/ADR-0008-ci-identity-artifact-provenance-and-promotion.md)
+decision 1 (Proposed) already allows no long-lived AWS key or other static
+credential in a runner image.
+
+One-time setup, from your own administrator account on the Mac:
+
+1. Close your home folder to other users: `chmod 700 ~`.
+2. Check `java -version` prints a version; if not, `brew install --cask temurin`
+   installs a JDK every user can run. Python 3, git and make come with the
+   Xcode command line tools (`xcode-select --install`); the scripts run on the
+   Python 3.9 those tools ship.
+3. Create the runner user in System Settings, Users & Groups, Add User: a
+   Standard account named `ci-runner`. Never sign it in to GitHub, a cloud
+   provider or anything else.
+4. Open a shell as that user with `sudo -iu ci-runner`. If it reports a missing
+   home folder, run `sudo createhomedir -c -u ci-runner` first.
+5. In your browser, open the repository's Settings, Actions, Runners, New
+   self-hosted runner, choose macOS and ARM64, and paste its Download and
+   Configure commands into that shell, accepting each default. The
+   registration token on that page is short-lived; it never goes into chat, a
+   file in this repository or a pull request.
+6. Start the runner and leave the shell:
+   `nohup ./run.sh > runner.log 2>&1 &`, then `disown` and `exit`.
+7. When the Runners page shows it as Idle, add the repository variable in
+   Settings, Secrets and variables, Actions, Variables: name `CI_RUNNER`,
+   value `self-hosted`.
+
+After the Mac restarts, start it again: `sudo -iu ci-runner`, `cd
+actions-runner`, then step 6. While the Mac is off or asleep, jobs wait in
+the queue, and GitHub fails one that no runner picks up within 24 hours.
+
+What changes: the checks run on macOS arm64 instead of Linux x64. The Arm64
+step still cross-compiles every deployable for `linux/arm64` with
+`CGO_ENABLED=0`, but the tests now pass on a different operating system than
+the Lambda target, which is acceptable before G0 because nothing deploys. A
+push uses about five minutes of the Mac's processors.
 
 ## Where the design lives
 
