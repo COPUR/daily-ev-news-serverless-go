@@ -3886,3 +3886,62 @@ After each merge: `python3 scripts/verify_artifacts.py --write-manifest`, then
 the verifier without the flag, then `go build ./...`. After the eleventh, the
 heading and date checks described above. `make verify` was run once, on the
 final tree.
+
+## 2026-10-11 — The pull-request checks run on the owner's runner, never on billed minutes
+
+The owner, on 2026-10-11: "I do not want you to use CI billing, solve it on
+local premise."
+
+**Why the checks stopped.** GitHub has refused every job in this private
+repository since 09:28 UTC on 2026-10-10; the last successful run was on
+2026-10-08. Its annotation on each refused job reads: "The job was not
+started because recent account payments have failed or your spending limit
+needs to be increased." A refused job ends in about two seconds, with
+`runner_id: 0` and no steps. Branch protection on `main` requires
+`artifact-integrity`, so no pull request can pass, including
+COPUR/daily-ev-news-serverless-go#94.
+
+**The change.** It is ported from COPUR/daily-ev-news-serverless-go#92 (a
+draft from another session), with one difference: the default.
+- Both jobs run on `${{ vars.CI_RUNNER || 'self-hosted' }}`.
+  - #92 kept `ubuntu-24.04` as the default, so a hosted runner was still
+    requested until someone set the variable.
+  - Here the default is the owner's runner. No job asks for billed minutes
+    unless the owner names a hosted runner in `CI_RUNNER`.
+- Every other line of both workflows is unchanged, including:
+  - the job names, so the required `artifact-integrity` check keeps its name;
+  - `contents: read`, the pinned actions and `persist-credentials: false`;
+  - the diagram-freeze step.
+- `docs/LOCAL_DEVELOPMENT.md` gains #92's setup for a runner on the owner's
+  Mac. The runner runs as its own standard user and holds no credential.
+  #92's last step, setting the variable, is dropped: the new default makes
+  it unnecessary.
+
+**Not proven yet.**
+- **No runner is registered.** Only the owner can register one, from the
+  repository's settings, and the registration token never passes through an
+  agent. Until then the checks wait in the queue instead of failing. A job
+  that no runner takes within 24 hours fails.
+- **macOS has not run the checks.** `make verify` has not yet run on macOS
+  arm64 in CI; the first run on the Mac is that evidence. #92 found no
+  GNU-only flag in the Makefile or `scripts/`, and the scripts need at least
+  Python 3.9.
+- **Dispatch under a billing lock.** Nothing read here says whether GitHub
+  dispatches self-hosted jobs while the account's payments are failing.
+- **The postponed charge.** Self-hosted runner minutes are free today. In
+  December 2025 GitHub announced a per-minute platform charge for
+  self-hosted runners on private repositories. It postponed the charge
+  without cancelling it. This comes from secondary sources read on
+  2026-10-11; GitHub's own changelog was not read.
+
+**#92.** It changes the same two lines with the other default. If it merges
+second, it must keep this default; otherwise the owner closes it as
+superseded. No one has closed it.
+
+### Verification performed
+
+- `python3 scripts/verify_artifacts.py`. Its workflow rules check for
+  read-only `contents`, no `pull_request_target`, no OIDC or write
+  permission, and pinned actions.
+- The Python script tests, then `make verify`.
+- `python3 scripts/verify_artifacts.py --write-manifest`, run **last**.
