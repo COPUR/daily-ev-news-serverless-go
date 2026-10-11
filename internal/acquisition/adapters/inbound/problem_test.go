@@ -3,9 +3,11 @@ package inbound
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/application"
@@ -173,6 +175,18 @@ func TestCauseForCarriesCodesNotCallerText(t *testing.T) {
 			name: "transport refusal",
 			err:  &httpauth.Refusal{Code: httpauth.CodeNotAdmitted},
 			want: []string{httpauth.CodeNotAdmitted},
+		},
+		{
+			// What the collect use case logs when the raw item store cannot
+			// write: its own refusal, then the store's reason. The store's
+			// cause is the filesystem's, and its text is the path, which
+			// names the tenant and the raw item.
+			name: "a raw item store failure under a use-case refusal",
+			err: wrapped(application.NewRawItemStoreError(application.RawItemWriteFailed, &fs.PathError{
+				Op: "open", Path: "/var/raw/tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H/raw_0000000000000000000009.json.partial", Err: syscall.ENOSPC,
+			})),
+			want:   []string{"raw_item_write_failed: the body could not be written to the raw item store", "*fs.PathError"},
+			forbid: []string{"tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H", "raw_0000000000000000000009", "/var/raw", "no space"},
 		},
 		{
 			name:   "hash error quoting the value",
