@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"time"
@@ -233,13 +234,66 @@ func (s *relayStage) deliver(w http.ResponseWriter, r *http.Request, c *Console)
 	if !ok {
 		return
 	}
-	delivered, err := s.relay(r.Context(), tctx)
-	if err != nil {
-		s.log.Error("localconsole: relay: delivering", slog.String("error", err.Error()))
-		c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "internal_error", Message: "the relay stopped: " + err.Error()}, "/relay")
+	// A press is remembered like a command, because what it delivers makes
+	// records — a normalized article, a candidate — that a replay has to make
+	// again, under the identities the first press was given. It is remembered
+	// even when it stopped part-way: what it delivered before stopping was
+	// committed, one fact at a time, and a replay has to deliver it again.
+	tenant, _ := tctx.TenantId()
+	var delivered int
+	var failure error
+	c.journaled(r, journalEntry{Kind: entryRelay, Tenant: tenant.String()}, func() reply {
+		delivered, failure = s.relay(r.Context(), tctx)
+		return reply{Status: http.StatusOK}
+	})
+	if failure != nil {
+		s.log.Error("localconsole: relay: delivering", slog.String("error", failure.Error()))
+		c.refused(w, r, s, reply{Status: http.StatusInternalServerError, Code: "internal_error", Message: "the relay stopped: " + failure.Error()}, "/relay")
 		return
 	}
 	http.Redirect(w, r, "/relay?ok=delivered&n="+strconv.Itoa(delivered), http.StatusSeeOther)
+}
+
+// extendHorizon moves the relay's first day bucket back to since, for a
+// replay whose facts are stamped with the instants their commands were first
+// sent, before this process started.
+func (s *relayStage) extendHorizon(since time.Time) {
+	if since.Before(s.since) {
+		s.since = since
+	}
+}
+
+// replayPress presses the relay for a tenant during a journal replay. The
+// tenant context is derived exactly as a press from the page derives it —
+// the verified principal behind the console's verifier, the tenant as an
+// assertion, Tenant Management's answer for Content — because a replay is a
+// press, not a shortcut past admission.
+func (s *relayStage) replayPress(c *Console, credential, tenant string) reply {
+	var out reply
+	reached := false
+	press := c.authenticate(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		reached = true
+		tctx, refusal := httpauth.TenantContextFor(r, httpauth.RequestContextPrincipals{}, s.admission, s.clock, admissionStaleness, tenant)
+		if refusal != nil {
+			out = reply{Status: refusal.Status, Code: refusal.Code, Message: refusal.Message}
+			return
+		}
+		if _, err := s.relay(r.Context(), tctx); err != nil {
+			out = reply{Status: http.StatusInternalServerError, Code: "internal_error", Message: "the relay stopped: " + err.Error()}
+			return
+		}
+		out = reply{Status: http.StatusOK}
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/relay/deliver", nil)
+	req.Header.Set("Authorization", credential)
+	rec := httptest.NewRecorder()
+	press.ServeHTTP(rec, req)
+	if !reached {
+		// The verifier answered before the press ran: its refusal is the
+		// answer, as it would be for a press from the page.
+		return replyFrom(rec)
+	}
+	return out
 }
 
 // relayNotice is the operator's words for what the last press did.

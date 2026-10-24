@@ -2,7 +2,7 @@
 
 Status: Proposed developer harness; nothing here is deployed, authoritative or gate evidence
 
-Last reviewed: 2026-10-07
+Last reviewed: 2026-10-11
 
 This is the walk-through for running the proposed platform end to end on a
 laptop, with no cloud account and no credential of any kind. It uses the local
@@ -27,9 +27,12 @@ make run-local
 
 That serves the console on `http://127.0.0.1:8090` with two seeded tenants,
 one validated cover asset and a data directory under `build/localconsole`
-for what the harness keeps on disk (collected item bodies). `make run-console`
-is the same with one tenant and nothing on disk. Both refuse to start where a
-deployed-runtime marker (`AWS_LAMBDA_FUNCTION_NAME` and friends) is set.
+for what the harness keeps on disk: collected item bodies, reading audio, and
+the journal that lets the console come back where you left it (see
+[What the console remembers](#what-the-console-remembers)). `make
+run-console` is the same with one tenant and nothing on disk, so it
+remembers nothing. Both refuse to start where a deployed-runtime marker
+(`AWS_LAMBDA_FUNCTION_NAME` and friends) is set.
 
 Everything is configuration, read once at start:
 
@@ -40,7 +43,8 @@ Everything is configuration, read once at start:
 | `CONSOLE_SUBJECTS` | `op-editor,op-chief,op-reader` | The operators the console can mint a local development credential for (ADR-0029). A subject whose name contains `reader` holds only the `:read` grants. |
 | `CONSOLE_PLACEMENT` | `cell-local` | The cell every store commits in. |
 | `CONSOLE_COVER_ASSETS` | one `mca_` id | The cover assets the development Media gateway validates. Without one, approval is unreachable, exactly as in `cmd/content-editorial-api`. |
-| `CONSOLE_DATA_DIR` | `build/localconsole` | Where collected bodies are kept (`<dir>/raw-items/<tenantId>/<rawItemId>.json`). Unset, a temporary directory. |
+| `CONSOLE_DATA_DIR` | `build/localconsole` | Where collected bodies are kept (`<dir>/raw-items/<tenantId>/<rawItemId>.json`), with reading audio and the journal (`<dir>/journal.jsonl`, `<dir>/journal-reads/`). Unset, a temporary directory and no journal. |
+| `CONSOLE_JOURNAL` | `on` | `off` stops the console remembering even with a data directory: it starts empty and keeps nothing. |
 | `CONSOLE_LOCAL_KEY`, `CONSOLE_CURSOR_KEY`, `CONSOLE_CURSOR_PREVIOUS_KEYS` | generated per process | The credential signing key and the page-cursor key ring (DKP-17). A key that is never written down cannot be committed. |
 | `CONSOLE_TTS_ENDPOINT` | `LOCAL_TTS_ENDPOINT`, empty by default | The loopback URL of the speech model the audio reader calls (ADR-0034), for example `http://127.0.0.1:8765/tts`. A host that is not loopback is a startup failure. Unset, no model is called. |
 | `CONSOLE_TTS_VOICES`, `CONSOLE_TTS_MODEL` | `default`, `ema-lightning` | The voices the model answers for and the model name recorded when the wrapper names none. |
@@ -53,6 +57,46 @@ Administration. The credential is a cookie the console copies into the
 session and confers no authority. Whether that subject may act in the tenant
 you picked, and with which grants, is Tenant Management's answer on every
 request, as the Session tab shows.
+
+## What the console remembers
+
+The stores behind every stage are in memory, so on their own they would be
+empty at every start. With a data directory, the console keeps a journal
+(`test/localconsole/journal.go`) and replays it before serving the first
+page, so a restart, or the two-hour limit of a background process, does not
+lose the story:
+
+- **What is kept.** Every command a page sends that a route accepts, in the
+  order they were accepted, and every press of the Relay's *Deliver now*.
+  Each line records the instant, the operator who sent it, the route and the
+  JSON body, and the identities the use cases minted for it. A refused
+  command changed nothing and is not kept. Neither is choosing an operator or
+  a tenant, or validating a source, because none of them changes a store.
+- **How it comes back.** At start the console re-sends each command through
+  the same `/v1` route, under a credential minted at that moment for the
+  operator who sent it, with the clock at the instant it was first sent and
+  the use cases handed the identities they minted the first time. The pages
+  therefore show the same articles, issues, runs and decisions, under the
+  same ids. The home page says how many commands were replayed.
+- **What a replay never does.** It never reads a source again and never calls
+  a speech model again. What a collection read and what the model rendered
+  the first time are kept beside the journal in `journal-reads/` and handed
+  back. A reading's rendering comes back only when the console starts with
+  `LOCAL_TTS_ENDPOINT` set, because without a synthesizer the Review stage
+  refuses synthesis outright. Even then the model is not called.
+- **What it refuses.** A journal naming an operator or tenant the console
+  was not started with, or with instants out of order or later than the
+  machine's clock, stops the start with the reason. Replaying past such an
+  entry would build a state nobody made. Move the file aside, or start empty.
+  A command a route refuses during replay is logged with its code, and the
+  replay goes on to the next one.
+- **Starting empty.** `make run-local-reset` deletes the data directory. It
+  only deletes a directory under `build/`. To carry a session to another
+  machine, copy `build/localconsole` there before `make run-local`.
+
+It is a developer harness's memory, Proposed like the rest of the console.
+It is not an event store, not a backup and not evidence: git never sees it,
+and nothing in it reaches a cloud service.
 
 ## The business story, through the pages
 
@@ -247,7 +291,9 @@ Runs, in memory, in one process:
   (DKP-10, DKP-13), with at-least-once delivery and idempotent consumers;
 - the audio reader, over an in-memory reading repository and a file-backed
   audio store, calling the speech model only when `CONSOLE_TTS_ENDPOINT`
-  names one on loopback.
+  names one on loopback;
+- the console's journal under the data directory, which replays the
+  accepted commands and relay presses through the routes at start.
 
 Does not run, and cannot before Gate G0:
 
@@ -289,12 +335,71 @@ tests, the fuzz targets, the tenant isolation gate, `archcheck`,
 `repocheck`, the traceability subset, tidy, coverage floors, the Arm64 build
 of every deployable, the Python script tests and the artifact verifier. The
 console's own tests are in `test/localconsole/*_test.go`; the relay's are
-`TestTheRelay*`. After any artifact change, regenerate the manifest last:
+`TestTheRelay*`, and the journal's are in `journal_test.go`. After any artifact change, regenerate the manifest last:
 
 ```sh
 python3 scripts/verify_artifacts.py --write-manifest
 python3 scripts/verify_artifacts.py
 ```
+
+## Running the pull-request checks on a Mac you own
+
+Both workflows run on `${{ vars.CI_RUNNER || 'self-hosted' }}`. That is a
+runner registered to this repository, on a computer the owner owns.
+
+GitHub's hosted runners are never requested unless the repository variable
+`CI_RUNNER` names one, such as `ubuntu-24.04`. Hosted runners draw on the
+account's billed Actions minutes. The owner chose a runner of their own on
+2026-10-10, and ruled out billed minutes on 2026-10-11 (review log, both
+dates).
+
+The runner executes every pull request's code, agent-written code included,
+before anyone has reviewed it. So it runs as its own standard macOS user. That
+user holds no key, token or cloud login, and your home folder is closed to it.
+[ADR-0008](adr/ADR-0008-ci-identity-artifact-provenance-and-promotion.md)
+decision 1 (Proposed) already allows no long-lived AWS key or other static
+credential in a runner image.
+
+One-time setup, from your own administrator account on the Mac:
+
+1. Close your home folder to other users: `chmod 700 ~`.
+2. Check that `java -version` prints a version. If it does not,
+   `brew install --cask temurin` installs a JDK that every user can run.
+   Python 3, git and make come with the Xcode command line tools
+   (`xcode-select --install`). The scripts run on the Python 3.9 those tools
+   ship.
+3. Create the runner user in System Settings, Users & Groups, Add User: a
+   Standard account named `ci-runner`. Never sign it in to GitHub, a cloud
+   provider or anything else.
+4. Open a shell as that user with `sudo -iu ci-runner`. If it reports a missing
+   home folder, run `sudo createhomedir -c -u ci-runner` first.
+5. In your browser, open the repository's Settings, Actions, Runners, New
+   self-hosted runner, and choose macOS and ARM64. Paste its Download and
+   Configure commands into that shell, accepting each default. The
+   registration token on that page is short-lived. It never goes into chat, a
+   file in this repository or a pull request.
+6. Start the runner and leave the shell:
+   `nohup ./run.sh > runner.log 2>&1 &`, then `disown` and `exit`.
+
+When the Runners page shows the runner as Idle, it picks up the queued checks
+by itself; no variable needs setting.
+
+After the Mac restarts, start the runner again: `sudo -iu ci-runner`,
+`cd actions-runner`, then step 6. While the Mac is off or asleep, jobs wait in
+the queue. GitHub fails a job that no runner picks up within 24 hours; re-run
+it from the pull request's Checks tab.
+
+What changes: the checks run on macOS arm64 instead of Linux x64.
+- The Arm64 step still cross-compiles every deployable for `linux/arm64` with
+  `CGO_ENABLED=0`.
+- The tests now pass on a different operating system than the Lambda target.
+  That is acceptable before G0, because nothing deploys.
+- A push uses about five minutes of the Mac's processors.
+
+GitHub does not charge for self-hosted runner minutes today. In December 2025
+it announced a per-minute platform charge for self-hosted runners on private
+repositories. It postponed that charge but did not cancel it. If it returns,
+this section is revisited.
 
 ## Where the design lives
 

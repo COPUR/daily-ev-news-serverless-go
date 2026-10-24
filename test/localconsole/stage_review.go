@@ -37,26 +37,9 @@ type reviewStage struct {
 	speechReady bool
 }
 
-// reviewOption configures the Review stage beyond its required wiring.
-type reviewOption func(*reviewConfig)
-
-type reviewConfig struct {
-	speech application.SpeechSynthesizer
-	voices []string
-}
-
-// withSpeech connects a speech synthesizer to the article readings (ADR-0034)
-// and names the voices it answers for.
-func withSpeech(speech application.SpeechSynthesizer, voices []string) reviewOption {
-	return func(c *reviewConfig) { c.speech, c.voices = speech, voices }
-}
-
-func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing, opts ...reviewOption) (*reviewStage, error) {
-	var cfg reviewConfig
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-	handler, svc, articles, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors, cfg.speech)
+func newReviewStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, coverAssets []string, placement string, cursors cursor.KeyRing, opts ...stageOption) (*reviewStage, error) {
+	cfg := newStageConfig(opts)
+	handler, svc, articles, err := newContentHandler(admission, clock, log, coverAssets, placement, cursors, cfg.speech, cfg.ids)
 	if err != nil {
 		return nil, err
 	}

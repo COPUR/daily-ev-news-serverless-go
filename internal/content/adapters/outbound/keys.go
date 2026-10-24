@@ -94,6 +94,13 @@ func (e *KeyError) Is(target error) bool {
 	return ok
 }
 
+// CauseCode and CauseDetail let a log line name a key refusal by its code and
+// detail (httpjson.Coded, N-67). KeyError is declared here, in adapters/outbound,
+// where no inbound adapter's typedCause can name it. The code is the one Error()
+// leads with, and the detail is written at each construction site from constants.
+func (e *KeyError) CauseCode() string   { return "editorial_key_unscoped" }
+func (e *KeyError) CauseDetail() string { return e.detail }
+
 // Unwrap exposes a key grammar cause, so errors.Is against a keygrammar
 // sentinel still holds.
 func (e *KeyError) Unwrap() error { return e.cause }

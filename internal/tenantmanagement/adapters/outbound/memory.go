@@ -59,7 +59,7 @@ import (
 // ErrUnscoped refuses an operation on a scope nobody set. It is not
 // application.ErrNotFound on purpose: a forgotten scope parameter must read as
 // a defect on this side, never as an absent record the caller may create.
-var ErrUnscoped = errors.New("tenantmanagement/outbound: no data scope was supplied")
+var ErrUnscoped = application.NewStoreError(application.StoreUnscoped, nil)
 
 // MemoryStore is DATA-11 and DATA-16 in memory, safely across goroutines: one
 // lock over three tables, so the bootstrap and terminal transactions that
@@ -308,7 +308,7 @@ func (s *MemoryStore) Allow(scope sk.DataScope, service sk.SystemService, comman
 		return err
 	}
 	if strings.TrimSpace(string(service)) == "" || strings.TrimSpace(commandFamily) == "" {
-		return errors.New("tenantmanagement/outbound: an allowlist entry names a service and a command family")
+		return application.NewStoreError(application.StoreAllowlistEntryBlank, nil)
 	}
 	pk, sortKey, err := serviceGrantKeys(scope, service, commandFamily)
 	if err != nil {

@@ -143,6 +143,16 @@ ADR_REQUIRED_HEADINGS = (
     "### Ratified at",
     "## Related backlog items",
 )
+# The agent harness: every project agent names the model tier and effort its
+# row in the roster names (docs/AGENT_HARNESS.md section 2). Paths are joined to
+# ROOT at call time, so a test can point the check at a tree of its own.
+AGENT_DIR = ".claude/agents"
+AGENT_HARNESS = "docs/AGENT_HARNESS.md"
+AGENT_TIERS = frozenset({"haiku", "sonnet", "opus"})
+AGENT_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+AGENT_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
+AGENT_ROSTER_SECTION_RE = re.compile(r"(?ms)^## 2\. Roster\s*$(.*?)(?=^## |\Z)")
+AGENT_ROSTER_ROW_RE = re.compile(r"(?m)^\| `([a-z0-9-]+)` \| [^|\n]+ \| `([^`]*)` \| `([^`]*)` \|")
 G0_RECORD = ROOT / "docs/gates/G0.md"
 GATE_STATUS_RE = re.compile(r"(?m)^Status: (Not held|Held — failed|Approved)\s*$")
 
@@ -1311,6 +1321,89 @@ def validate_adrs(decoded: dict[Path, str], errors: list[str]) -> None:
             errors.append(f"ADR {name} is superseded by unknown ADR-{target}")
 
 
+def agent_frontmatter(text: str) -> dict[str, str] | None:
+    """The top-level `key: value` lines of an agent file's frontmatter."""
+
+    match = AGENT_FRONTMATTER_RE.match(text)
+    if not match:
+        return None
+    fields: dict[str, str] = {}
+    for line in match.group(1).splitlines():
+        if line[:1] in (" ", "\t"):
+            continue
+        key, separator, value = line.partition(":")
+        if separator:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def validate_agent_roster(decoded: dict[Path, str], errors: list[str]) -> None:
+    """Hold every project agent to its row in the harness roster.
+
+    An agent that inherits the caller's model costs whatever the caller runs
+    on, and a versioned model identifier goes stale with the next release, so
+    both are refused. The roster is the authority; an agent file that drifts
+    from it, or a row with no file, is an error rather than a second opinion.
+    """
+
+    agent_dir = ROOT / AGENT_DIR
+    agents = sorted(agent_dir.glob("*.md")) if agent_dir.is_dir() else []
+    if not agents:
+        return
+    text = decoded.get(ROOT / AGENT_HARNESS)
+    if text is None:
+        errors.append(f"{AGENT_HARNESS} is missing, so no project agent's model tier has an authority")
+        return
+    section = AGENT_ROSTER_SECTION_RE.search(text)
+    if not section:
+        errors.append(f"{AGENT_HARNESS} lacks the '## 2. Roster' section the agent files are held to")
+        return
+    roster: dict[str, tuple[str, str]] = {}
+    for name, tier, effort in AGENT_ROSTER_ROW_RE.findall(section.group(1)):
+        if name in roster:
+            errors.append(f"{AGENT_HARNESS} roster lists {name} twice")
+            continue
+        if tier not in AGENT_TIERS or effort not in AGENT_EFFORTS:
+            errors.append(f"{AGENT_HARNESS} roster gives {name} an unknown tier or effort: {tier!r}, {effort!r}")
+        roster[name] = (tier, effort)
+
+    seen: set[str] = set()
+    for path in agents:
+        name = relative(path)
+        content = decoded.get(path)
+        if content is None:
+            continue
+        fields = agent_frontmatter(content)
+        if fields is None:
+            errors.append(f"agent file has no frontmatter: {name}")
+            continue
+        if fields.get("name") != path.stem:
+            errors.append(f"agent name {fields.get('name')!r} does not match its file name: {name}")
+        seen.add(path.stem)
+        model, effort = fields.get("model"), fields.get("effort")
+        if model is None:
+            errors.append(f"agent declares no model tier: {name}")
+        elif model not in AGENT_TIERS:
+            errors.append(
+                f"agent model must be one of {', '.join(sorted(AGENT_TIERS))}, not {model!r}; "
+                f"'inherit' and versioned model identifiers are refused: {name}"
+            )
+        if effort is None:
+            errors.append(f"agent declares no effort: {name}")
+        elif effort not in AGENT_EFFORTS:
+            errors.append(f"agent effort must be one of {', '.join(sorted(AGENT_EFFORTS))}, not {effort!r}: {name}")
+        row = roster.get(path.stem)
+        if row is None:
+            errors.append(f"agent has no row in the {AGENT_HARNESS} roster: {name}")
+            continue
+        if model in AGENT_TIERS and model != row[0]:
+            errors.append(f"agent model {model} differs from the roster's {row[0]}: {name}")
+        if effort in AGENT_EFFORTS and effort != row[1]:
+            errors.append(f"agent effort {effort} differs from the roster's {row[1]}: {name}")
+    for missing in sorted(set(roster) - seen):
+        errors.append(f"{AGENT_HARNESS} roster lists {missing}, which has no file in {AGENT_DIR}/")
+
+
 def validate_document_headers(decoded: dict[Path, str], errors: list[str]) -> None:
     """Every package, ADR-index and gate document declares its status."""
 
@@ -1425,6 +1518,7 @@ def main() -> int:
     validate_workflow(decoded, errors)
     validate_document_headers(decoded, errors)
     validate_adrs(decoded, errors)
+    validate_agent_roster(decoded, errors)
     validate_pre_g0_boundary(files, decoded, errors)
     validate_committed_content(files, errors)
 

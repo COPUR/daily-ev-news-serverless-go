@@ -96,6 +96,16 @@ revisited, and where external SaaS material is superseded here).
 They point at the authoritative documents rather than restating
 them; a rule change is made in the document first and the skill second.
 
+## Agents and model tiers
+
+Eleven project agents under `.claude/agents/` each run on a named model tier
+(clerk, builder or deep) at a named effort. Every task class is routed to the
+cheapest tier that its acceptance check can make safe, and tasks are gathered
+into batches so costly context is loaded once. `docs/AGENT_HARNESS.md` is the
+authority for the roster, the routing and the batching rules, and
+`make verify` holds the agent files to it. The tier and spend rules are in
+`main-constitution-project` §13.
+
 ## Working rules
 
 - Read `AGENTS.md`, the [architecture principles](docs/aws-serverless/ARCHITECTURE_PRINCIPLES.md)

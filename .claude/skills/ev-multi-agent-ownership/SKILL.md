@@ -141,6 +141,14 @@ verifying or auditing a list), or when an adversarial second opinion is the
 point — a reviewer agent that did not write the code, checking the claim
 rather than the diff.
 
+When work is divided, the tier each piece runs on is part of the plan.
+`docs/AGENT_HARNESS.md` routes each task class to a model tier and gathers
+tasks into batches: the clerk tier reads and inventories, and the builder and
+deep tiers decide from what it returns. One context and one reading list go
+into each brief, so the costly part of an agent's context is loaded once. A
+cheap fan-out over many inputs is still bound by the serialization points
+above.
+
 ## Reviewing what a fleet produced
 
 Do not review parallel work by reading each diff in isolation, which is how

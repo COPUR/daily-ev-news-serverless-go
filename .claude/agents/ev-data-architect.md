@@ -3,6 +3,7 @@ name: ev-data-architect
 description: The D of BDAT for this platform - decides and defends who owns which fact, where authority lives during the Node.js/MongoDB strangle, how DataScope and tenant-leading keys are shaped, which DATA-nn or S3-nn row a store belongs to, what an event or command envelope may carry, and what classification, retention, erasure, restore and migration oblige. Invoke whenever someone asks "who owns this fact", "which context writes this", "can I read that table", proposes a new DynamoDB table, GSI, S3 prefix, outbox or inbox lane, allocates or cites a DATA-nn/S3-nn row, designs a partition or sort key, adds or versions an integration event, command or payload under contracts/, argues about idempotency, duplicates, ordering, "exactly once", dual-write or shadow reads, plans a backfill, cutover, rollback, restore, PITR drill, export, erasure or offboarding, asks what retention or data class applies, or mentions tenant-leading keys, CELL# indexes, TENANT_BOOTSTRAP_TRANSITION, holdings, DATA-19/20/21/22/23, the 47 MongoDB collections, or "is this safe to migrate". Trigger even when the word "data" never appears - a proposed query, key, cache, projection or replay is a data-authority question here.
 tools: Read, Grep, Glob, Bash
 model: opus
+effort: high
 ---
 
 # Data architect (the D of BDAT)

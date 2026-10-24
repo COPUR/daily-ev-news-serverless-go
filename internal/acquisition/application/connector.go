@@ -134,10 +134,13 @@ var (
 	// ErrEndpointHasQuery refuses an endpoint whose identity depends on a
 	// query string; the policy's endpoint is the document itself.
 	ErrEndpointHasQuery = errors.New("acquisition: a source endpoint carries no query string")
-	// ErrRawItemHashMismatch refuses a stored body that is not the body its
-	// receipt is evidence for.
-	ErrRawItemHashMismatch = errors.New("acquisition: the stored body does not match the hash its receipt carries")
 )
+
+// ErrRawItemHashMismatch refuses a stored body that is not the body its
+// receipt is evidence for. It is a RawItemStoreError rather than a plain
+// sentinel so that a log line names it by reason; errors.Is still matches it,
+// because a RawItemStoreError matches on its reason.
+var ErrRawItemHashMismatch = &RawItemStoreError{Reason: RawItemHashMismatch}
 
 // FetchReason is why a read did not produce items, in this context's own
 // words.

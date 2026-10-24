@@ -19,7 +19,6 @@ import (
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/domain"
 	cntin "github.com/COPUR/daily-ev-news-serverless-go/internal/content/adapters/inbound"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpauth"
-	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/httpclient"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
 )
@@ -95,7 +94,8 @@ type acquireStage struct {
 //
 // The console's placement is the cell both acquisition stores commit in, as it
 // is the article store's: every fact they render at commit names it (DKP-13).
-func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, connectorOptions ...httpclient.Option) (*acquireStage, error) {
+func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, opts ...stageOption) (*acquireStage, error) {
+	cfg := newStageConfig(opts)
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, err
@@ -128,9 +128,13 @@ func newAcquireStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err != nil {
 		return nil, err
 	}
+	var fetcher application.SourceFetcher = outbound.NewFeedFetcher()
+	if cfg.fetcher != nil {
+		fetcher = cfg.fetcher(fetcher)
+	}
 	svc, err := application.NewService(
-		store.Policies(), refs.Definitions(), store.Runs(), clock, sk.RandomIdGenerator{},
-		application.WithConnector(outbound.NewFeedFetcher(connectorOptions...), rawItems),
+		store.Policies(), refs.Definitions(), store.Runs(), clock, cfg.ids,
+		application.WithConnector(fetcher, rawItems),
 	)
 	if err != nil {
 		return nil, err
@@ -857,6 +861,35 @@ func (s *acquireStage) keepBody(ctx context.Context, tenant string, item collect
 }
 
 // --- the console's memory of run replies ---------------------------------------
+
+// replayed rebuilds the memory of run replies from a journal replay: the run
+// routes answer the replayed commands exactly as they answered the first
+// time, and the page remembers those answers as it did then.
+func (s *acquireStage) replayed(entry journalEntry, rep reply) {
+	if entry.Kind != entryRoute || entry.Method != http.MethodPost {
+		return
+	}
+	rest, found := strings.CutPrefix(entry.Path, "/v1/tenants/")
+	if !found {
+		return
+	}
+	escaped, runs, found := strings.Cut(rest, "/acquisition-runs")
+	if !found {
+		return
+	}
+	tenant, err := url.PathUnescape(escaped)
+	if err != nil {
+		return
+	}
+	if runs == "/collections" {
+		var collected acquireCollectionWire
+		if err := rep.Decode(&collected); err == nil && collected.Run.RunId != "" {
+			s.rememberRunId(tenant, collected.Run.RunId)
+		}
+		return
+	}
+	s.rememberRun(tenant, rep)
+}
 
 // rememberRun keeps what a run route answered for the tenant its path named.
 // Only a 2xx is remembered: a refusal tells the page nothing new about the

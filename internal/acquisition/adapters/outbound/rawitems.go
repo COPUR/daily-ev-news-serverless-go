@@ -45,7 +45,7 @@ var _ application.RawItemStore = (*FileRawItemStore)(nil)
 // tenant's directory. The identifier grammars already forbid a separator, so
 // reaching this is a defect on the calling side rather than a user's input —
 // which is exactly why it refuses instead of sanitising.
-var ErrUnsafeIdentifier = errors.New("acquisition/outbound: an identifier that is not a single safe path segment")
+var ErrUnsafeIdentifier = application.NewRawItemStoreError(application.RawItemUnsafeIdentifier, nil)
 
 // NewFileRawItemStore prepares the root directory.
 func NewFileRawItemStore(root string) (*FileRawItemStore, error) {
@@ -70,6 +70,10 @@ type storedItem struct {
 
 // Put writes one body under the tenant's directory.
 //
+// Every failure past the scope check is an application.RawItemStoreError. A
+// filesystem error names the path it failed on, and the path carries the
+// tenant and the raw item id, so it is kept as the cause and never rendered.
+//
 // The hash is recomputed here rather than taken on trust. The caller has
 // already hashed the bytes to build the receipt; doing it again costs one pass
 // and means a body and a receipt cannot diverge through a caller's mistake.
@@ -88,20 +92,20 @@ func (s *FileRawItemStore) Put(_ context.Context, scope sk.DataScope, id domain.
 		Body:        item.Body,
 	})
 	if err != nil {
-		return fmt.Errorf("acquisition/outbound: encoding a raw item: %w", err)
+		return application.NewRawItemStoreError(application.RawItemWriteFailed, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("acquisition/outbound: raw item directory: %w", err)
+		return application.NewRawItemStoreError(application.RawItemWriteFailed, err)
 	}
 	// Write and rename, so a reader never sees half a body and an interrupted
 	// write leaves the previous one intact.
 	temporary := path + ".partial"
 	if err := os.WriteFile(temporary, encoded, 0o600); err != nil {
-		return fmt.Errorf("acquisition/outbound: writing a raw item: %w", err)
+		return application.NewRawItemStoreError(application.RawItemWriteFailed, err)
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		_ = os.Remove(temporary)
-		return fmt.Errorf("acquisition/outbound: committing a raw item: %w", err)
+		return application.NewRawItemStoreError(application.RawItemWriteFailed, err)
 	}
 	return nil
 }
@@ -120,15 +124,15 @@ func (s *FileRawItemStore) Get(_ context.Context, scope sk.DataScope, id domain.
 		return application.RawItem{}, notFound("raw item body")
 	}
 	if err != nil {
-		return application.RawItem{}, fmt.Errorf("acquisition/outbound: reading a raw item: %w", err)
+		return application.RawItem{}, application.NewRawItemStoreError(application.RawItemReadFailed, err)
 	}
 	var stored storedItem
 	if err := json.Unmarshal(raw, &stored); err != nil {
-		return application.RawItem{}, fmt.Errorf("acquisition/outbound: decoding a raw item: %w", err)
+		return application.RawItem{}, application.NewRawItemStoreError(application.RawItemUnreadable, err)
 	}
 	recorded, err := sk.ParseContentHash(stored.ContentHash)
 	if err != nil {
-		return application.RawItem{}, fmt.Errorf("acquisition/outbound: a stored raw item carries no usable hash: %w", err)
+		return application.RawItem{}, application.NewRawItemStoreError(application.RawItemUnreadable, err)
 	}
 	if !recorded.Equal(sk.ContentHashOf(stored.Body)) {
 		return application.RawItem{}, application.ErrRawItemHashMismatch
