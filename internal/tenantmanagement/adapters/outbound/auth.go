@@ -68,13 +68,13 @@ const (
 // errPlatformScope refuses the platform scope where a tenant scope is
 // required. Every protected record is tenant-owned; the platform has no AUTH
 // partition, so a platform-scoped read or write addresses nothing.
-var errPlatformScope = errors.New("tenantmanagement/outbound: the platform scope has no tenant partition")
+var errPlatformScope = application.NewStoreError(application.StorePlatformScope, nil)
 
 // errUnkeyable refuses an identity that cannot be a key segment: a bounded
 // context outside the grammar, or a blank subject, service or command family.
 // Nothing can have been filed under such an identity, so a read answers
 // not-found and a write is refused.
-var errUnkeyable = errors.New("tenantmanagement/outbound: the identity cannot be rendered as a key segment")
+var errUnkeyable = application.NewStoreError(application.StoreUnkeyable, nil)
 
 // tenantKeyError translates a tenant-key refusal into this adapter's
 // vocabulary.

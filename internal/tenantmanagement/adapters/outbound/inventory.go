@@ -2,12 +2,12 @@ package outbound
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	kg "github.com/COPUR/daily-ev-news-serverless-go/internal/platform/keygrammar"
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/platform/memtable"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
+	"github.com/COPUR/daily-ev-news-serverless-go/internal/tenantmanagement/application"
 )
 
 // The ADR-0003 clause 9 inventory of DATA-11 (clause 11.7; data key design
@@ -80,7 +80,7 @@ type InventoryEntry struct {
 
 // errInventoryEntry is an inventory entry that does not describe the item it
 // points at. It is a storage defect, never a caller's mistake.
-var errInventoryEntry = errors.New("tenantmanagement/outbound: an inventory entry does not describe its base item")
+var errInventoryEntry = application.NewStoreError(application.StoreInventoryEntryInvalid, nil)
 
 // Inventory enumerates every AUTH item one tenant owns, through every fixed
 // bucket of the inventory scheme, in inventory order. It reads the inventory

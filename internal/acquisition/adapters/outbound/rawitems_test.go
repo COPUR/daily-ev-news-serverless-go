@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/acquisition/adapters/outbound"
@@ -190,4 +191,140 @@ func TestNewFileRawItemStoreRefusesNoRoot(t *testing.T) {
 	if _, err := outbound.NewFileRawItemStore("   "); err == nil {
 		t.Fatalf("a store was built with no root")
 	}
+}
+
+// Every way the store fails past the scope check is a RawItemStoreError with
+// its own reason (N-67). The reason's detail is what a log carries, and it
+// names neither the tenant nor the raw item, which the filesystem's own
+// error does: it is the path.
+func TestRawItemStoreNamesEachFailure(t *testing.T) {
+	pair := tenanttest.Paired(t)
+	id := rawItemId(t, "raw_0000000000000000000007")
+	put := func(store *outbound.FileRawItemStore) error {
+		return store.Put(context.Background(), pair.A.Context.Scope(), id, application.RawItem{Body: []byte("body")})
+	}
+	get := func(store *outbound.FileRawItemStore) error {
+		_, err := store.Get(context.Background(), pair.A.Context.Scope(), id)
+		return err
+	}
+	itemPath := func(root string) string { return filepath.Join(root, tenanttest.TenantARaw, id.String()+".json") }
+	plant := func(t *testing.T, path string, content []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name    string
+		arrange func(t *testing.T, root string)
+		act     func(*outbound.FileRawItemStore) error
+		reason  application.RawItemStoreReason
+	}{
+		{
+			// A file where the tenant's directory belongs: the directory
+			// cannot be made, whoever the process runs as.
+			name:    "the tenant partition cannot be made",
+			arrange: func(t *testing.T, root string) { plant(t, filepath.Join(root, tenanttest.TenantARaw), []byte("x")) },
+			act:     put,
+			reason:  application.RawItemWriteFailed,
+		},
+		{
+			// A directory where the committed file belongs: the rename fails.
+			name: "the body cannot be committed",
+			arrange: func(t *testing.T, root string) {
+				if err := os.MkdirAll(filepath.Join(itemPath(root), "occupied"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			act:    put,
+			reason: application.RawItemWriteFailed,
+		},
+		{
+			name: "the body cannot be read",
+			arrange: func(t *testing.T, root string) {
+				if err := os.MkdirAll(itemPath(root), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			act:    get,
+			reason: application.RawItemReadFailed,
+		},
+		{
+			name:    "the stored object does not decode",
+			arrange: func(t *testing.T, root string) { plant(t, itemPath(root), []byte("not json at all")) },
+			act:     get,
+			reason:  application.RawItemUnreadable,
+		},
+		{
+			name: "the stored object carries no usable hash",
+			arrange: func(t *testing.T, root string) {
+				plant(t, itemPath(root), []byte(`{"contentHash":"sha1:nope","body":""}`))
+			},
+			act:    get,
+			reason: application.RawItemUnreadable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, root := newRawStore(t)
+			tc.arrange(t, root)
+			failure := requireStoreFailure(t, tc.act(store), tc.reason)
+			for _, forbidden := range []string{tenanttest.TenantARaw, id.String(), root} {
+				if strings.Contains(failure.Detail(), forbidden) {
+					t.Errorf("Detail() %q carries %q", failure.Detail(), forbidden)
+				}
+			}
+		})
+	}
+	if !errors.Is(outbound.ErrUnsafeIdentifier, application.NewRawItemStoreError(application.RawItemUnsafeIdentifier, nil)) {
+		t.Error("ErrUnsafeIdentifier is not a RawItemStoreError with its reason")
+	}
+}
+
+// Tenant A, Tenant B and the platform scope. A failure in Tenant A's
+// partition names neither tenant and leaves Tenant B's writes untouched; the
+// platform scope is refused before the store is asked, as an unscoped key,
+// not as a store failure.
+func TestTenantIsolationRawItemStoreFailuresStayInTheirPartition(t *testing.T) {
+	pair := tenanttest.Paired(t)
+	store, root := newRawStore(t)
+	id := rawItemId(t, "raw_0000000000000000000008")
+	if err := os.WriteFile(filepath.Join(root, tenanttest.TenantARaw), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := store.Put(context.Background(), pair.A.Context.Scope(), id, application.RawItem{Body: []byte("A")})
+	failure := requireStoreFailure(t, err, application.RawItemWriteFailed)
+	for _, forbidden := range []string{tenanttest.TenantARaw, tenanttest.TenantBRaw, id.String()} {
+		if strings.Contains(failure.Detail(), forbidden) {
+			t.Errorf("Detail() %q carries %q", failure.Detail(), forbidden)
+		}
+	}
+	if err := store.Put(context.Background(), pair.B.Context.Scope(), id, application.RawItem{Body: []byte("B")}); err != nil {
+		t.Fatalf("Tenant B's write failed with Tenant A's partition: %v", err)
+	}
+	if got, err := store.Get(context.Background(), pair.B.Context.Scope(), id); err != nil || string(got.Body) != "B" {
+		t.Fatalf("Tenant B reads %q, %v", got.Body, err)
+	}
+
+	err = store.Put(context.Background(), sk.PlatformScope(), id, application.RawItem{Body: []byte("P")})
+	var storeFailure *application.RawItemStoreError
+	if errors.As(err, &storeFailure) || !errors.Is(err, outbound.ErrUnscoped) {
+		t.Fatalf("platform scope: err = %v, want the unscoped key refusal", err)
+	}
+}
+
+func requireStoreFailure(t *testing.T, err error, reason application.RawItemStoreReason) *application.RawItemStoreError {
+	t.Helper()
+	var failure *application.RawItemStoreError
+	if !errors.As(err, &failure) {
+		t.Fatalf("err = %v (%T), want an application.RawItemStoreError", err, err)
+	}
+	if failure.Reason != reason {
+		t.Fatalf("reason = %q, want %q (err = %v)", failure.Reason, reason, err)
+	}
+	return failure
 }
