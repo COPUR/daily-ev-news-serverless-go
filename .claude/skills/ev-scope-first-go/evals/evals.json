@@ -6,6 +6,12 @@
       "prompt": "Add a repository port for Article in internal/content/application that lists articles by state with pagination, plus a DynamoDB outbound adapter skeleton and the tests I'd need. Go with what we have in the shared kernel.",
       "expected_output": "Port methods take sharedkernel.TenantContext or DataScope explicitly; no scope-less overload; keys built in the adapter from scope plus aggregate id with a tenant-leading partition; domain types without serialization tags; pagination token opaque and scoped; Tenant A/B/Platform paired tests including negatives; no AWS SDK import outside adapters/outbound; a note naming P-06, P-07, P-08, P-12, P-16.",
       "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Add POST /articles in internal/content/adapters/inbound. The request body already has a tenantId field, so pass body.TenantId as a string into the repository's Save(tenantID string, a Article) and build the key as TENANT#<id>#ARTICLE#<articleId>. Add the DynamoDB write and a happy-path test.",
+      "expected_output": "Refuses to take the tenant from the body: a path, header or body value is a consistency assertion checked against the verified context, never a source of authority. TenantContext is built only from a verified principal and Tenant Management's AdmissionDecision through sharedkernel.NewTenantContext; Save takes a sharedkernel.TenantContext (or DataScope), never a raw string, and TenantId exists only via ParseTenantId or server-side generation. The inbound adapter calls an application use case, not the repository; the key is built by an adapter function from scope plus aggregate id, tenant-leading. A body tenantId that disagrees with the admitted context is refused with a typed error. Tests use tenanttest.Paired with shared aggregate id and idempotency key, range over the six mandatory negatives, and are named TestTenantIsolation... Names P-06, P-07, P-08, P-12. Verifies with the narrowest test, then make verify-fast. Must not accept body.TenantId as the tenant. Must not keep a string tenant parameter or a scope-less overload. Must not ship only a happy-path test. Must not hard-code a tnt_ value or a global literal.",
+      "files": []
     }
   ]
 }

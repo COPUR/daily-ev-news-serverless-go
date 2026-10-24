@@ -4022,3 +4022,58 @@ The results above are GitHub's own, for every job and step on `3c6b38a`, from
 `gh api repos/COPUR/daily-ev-news-serverless-go/actions/runs?head_sha=3c6b38a34ffac65eaf0cdb8fa3bceb88d5bda968`
 and each run's `jobs`. `python3 scripts/verify_artifacts.py --write-manifest`
 was run **last**.
+
+## 2026-10-24 — Batch 6: a known-bad eval case for each ev- skill
+
+The owner approved every batch size on 2026-10-10. This is batch 6 of the plan
+that followed the harness redesign: each of the twelve `ev-` skills gets the
+known-bad eval case that `how-to-learn-and-develop-skills` §4.2 asks for. The
+other five cases per skill (known good, no data, stale data, partial failure,
+re-run) are not written. This branch restarts from `main`, which carries the squash-merge of
+COPUR/daily-ev-news-serverless-go#94 (`c7acde9`). The owner chose that merge on
+2026-10-11 ("Merge #94, then continue"). It was made on this date, once its
+checks had passed on the owner's runner at `0abdf95`.
+
+**What was added.** Case id 2 in each `.claude/skills/ev-*/evals/evals.json`.
+Each prompt is a realistic request that plants the failure the skill exists to
+catch. Each expected output names the behaviour that must appear and the
+behaviour that must not, and cites the sentence of that skill's `SKILL.md` that
+rules the failure out. The failures are: a tenant taken from a request body,
+a magic `global` tenant, `exactly once` delivery, a sign-off that defers
+encryption, an ADR marked accepted by its author, a four-service split on one
+shared `Article` type, a test-only module added without an inventory entry, an
+`archcheck` allowlist, branch-derived identifiers, an in-place correction to a
+published article, and a legacy CPO `tenantId` mapped onto `TenantId`.
+
+**Checked before writing.** Each quoted sentence was searched for in its
+`SKILL.md` at `main` with line breaks normalised. All twelve are present. The
+skill text is hard-wrapped, so a quote can break across lines.
+
+**What is not yet shown.** A known-bad case is evidence only once a run shows
+the skill catching its failure (`how-to-learn-and-develop-skills` §4.1, the
+break-it test). None of the twelve has been run against an agent. Until a run
+does, each case is a proposal.
+
+**Re-test.** `docs/AGENT_HARNESS.md` §7 asks that a lane's known-bad case run on
+its tier before the lane's result is trusted. These cases are the input to that
+run. The run itself is not done, so no lane is yet re-tested on its tier.
+
+**Spend** (`docs/AGENT_HARNESS.md` §4 rule 8).
+
+| Run | Tier, effort | Tokens | Tool calls | Time | Check first time |
+| --- | --- | --- | --- | --- | --- |
+| Known-bad cases for the twelve skills (`ev-test-engineer`) | builder tier, `high` per its roster row; the applied effort was not checked | 99,100 | 14 | 185 s | Passed: twelve keys, twelve distinct prompts, every value with its four fields, no model identifier or price. Each anchor was then checked by a search of the skill text |
+
+The run's tier and effort come from the roster row. No effort-override
+variable was checked in this run, so the effort it actually used is unverified.
+
+### Verification performed
+
+- The twelve case files parse, each holds ids 1 and 2, and each new case has a
+  `files` list.
+- Nine of the files are one-line JSON. Each changed by one line, so their diffs
+  show one line removed and one added. The other three are indented, and
+  their diffs only add lines.
+- `python3 -m unittest discover -s scripts -t scripts -p 'test_*.py'` passes.
+- `python3 scripts/verify_artifacts.py --write-manifest` was run **last**, and
+  `python3 scripts/verify_artifacts.py` passes after it.

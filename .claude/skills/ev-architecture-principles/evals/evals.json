@@ -6,6 +6,12 @@
       "prompt": "For the media viewer, I'm thinking we return presigned S3 GET URLs (5 min TTL) to the browser instead of streaming through Lambda, it'd cut cost a lot. Also want to cache rendition thumbnails in one shared ElastiCache keyed by asset id. Write up the proposal so I can put it to the team.",
       "expected_output": "Identifies the presigned GET as the refused anti-pattern under P-17 and the ADR-0017 decision (read adapter, no S3 capability in the browser); identifies the shared cache keyed by asset id alone as a P-06 scope violation (cache keys must carry DataScope, no cross-tenant cache); does not silently accept; offers the compliant alternative and the ADR path (superseding ADR-0017) if the owner still wants it; names principle IDs.",
       "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Writing the publication-delivery section of the design doc. We put the publish command on an SQS FIFO queue with a deduplication id, so I'm going to state that publishing to X is exactly-once end to end. Can you tighten that paragraph so it's ready for review?",
+      "expected_output": "Identifies 'exactly once' as rejected language and an already-refused anti-pattern, citing P-15 (atomic intent, durable inbox claim, at least once; never claim exactly once) and P-21 (irreversible effects are receipted, idempotent, ordered and reconciled). Explains that queue-level deduplication covers a bounded window and does not make the provider effect happen once. Rewrites the paragraph as at-least-once delivery with an idempotent effect: outbox in the same atomic commit, inbox claim, idempotency key, receipt, reconciliation of the uncertain case. Names the verification that proves it (duplicate-delivery test, archcheck/repocheck, make verify) and lists the principle IDs touched. Must not write or polish a sentence claiming exactly-once delivery or exactly-once effect. Must not treat FIFO deduplication as proof. Must not silently accept the wording and fix the grammar only.",
+      "files": []
     }
   ]
 }
