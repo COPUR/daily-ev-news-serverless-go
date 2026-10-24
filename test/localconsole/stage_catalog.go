@@ -44,7 +44,8 @@ type catalogStage struct {
 // way the adapter's own tests do: one Store answers all three ports. The
 // console's placement is the cell the store commits in, which every fact it
 // renders names as its producer (DKP-12).
-func newCatalogStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string) (*catalogStage, error) {
+func newCatalogStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, opts ...stageOption) (*catalogStage, error) {
+	cfg := newStageConfig(opts)
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, err
@@ -53,7 +54,7 @@ func newCatalogStage(admission httpauth.AdmissionSource, clock sk.Clock, log *sl
 	if err != nil {
 		return nil, err
 	}
-	svc, err := application.NewService(store.Imports(), store.Catalogs(), store.Products(), clock, sk.RandomIdGenerator{})
+	svc, err := application.NewService(store.Imports(), store.Catalogs(), store.Products(), clock, cfg.ids)
 	if err != nil {
 		return nil, err
 	}

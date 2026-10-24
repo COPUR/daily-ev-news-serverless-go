@@ -249,6 +249,7 @@ or workflow file was touched.
    because reader traffic and token spend are unbounded by nature.
 8. Reconcile the Media subdomain role across documents if Supporting was
    ever intended; §4.1 says Core and the skills now follow it.
+
 ## 2026-09-09 — Route-to-operation disposition for the current API inventory (WP-0.1)
 
 Input: the owner's `API_CATALOGUE_BY_BOUNDED_CONTEXT.md` (evidence date
@@ -321,6 +322,7 @@ inventory enters the repository byte-identical to the evidence it came from.
     cutover whose rollback depends on unproven MongoDB PITR has no rollback,
     and the current backlog ranks those items P0 while G0 is P2 on the same
     team.
+
 ## 2026-09-10 — API inventory rework: reconciling two parallel inventories
 
 Input: the owner's request to rework the current API inventory, assess it and
@@ -408,6 +410,7 @@ regenerated last.
 14. Raise the two missing requirement rows (page bounds and route coverage) in
     WP-0.3, or accept that the `repocheck` route-coverage rule enforces a rule
     no requirement states.
+
 ## 2026-09-10 — AWS Well-Architected and SaaS tenancy skills
 
 Input: the owner's request for a skillset covering the AWS Well-Architected
@@ -471,6 +474,7 @@ no Go, tool or workflow file was touched.
     ban, and the two positions cannot both survive into G1.
 14. Decide whether the landing-zone control set is a package document or
     stays skill material (N-20).
+
 ## 2026-09-13 — Content and Editorial vertical slice merged
 
 Input: a contributed Go module declaring this repository's module path (58
@@ -2607,6 +2611,7 @@ first and are listed below with the reason.
 `make verify` passes and the manifest was regenerated **last**.
 
 ---
+
 ## 2026-09-24 — The DynamoDB key design against ADR-0003
 
 A read-only data-architecture review compared the proposed key builders and
@@ -2641,6 +2646,7 @@ compared against, on `main` at `bf57f43`. `python3 scripts/verify_artifacts.py`
 passes and the manifest was regenerated **last**.
 
 ---
+
 ## 2026-09-24 — DKP-01: one key grammar, and a rule that refuses keys built by hand
 
 Slice DKP-01 of the [data key design plan](../architecture/DATA_KEY_DESIGN_IMPLEMENTATION_PLAN.md)
@@ -3258,7 +3264,6 @@ registering `article.reading.synthesize.v1` in the model task registry with
 its DLP, budget and quality fixtures — stays open with WP-5.4. Nothing else
 changed: no code, no route, no identifier.
 
-
 ## 2026-10-07 — Feed entries reach Content (ADR-0035)
 
 The owner asked for the known gap recorded in the entry above to be closed.
@@ -3378,50 +3383,6 @@ pass on this change.
 run against the unchanged adapter to confirm they fail there. `make verify`,
 and `python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
 
-## 2026-10-10 — The pull-request checks can run on a runner the owner owns
-
-Since 09:28 UTC today GitHub has refused every job in this private
-repository: "The job was not started because recent account payments have
-failed or your spending limit needs to be increased." The checks draw on the
-account's included Actions minutes, and one push costs about seven billable
-minutes (`go-quality` about five, `artifact-integrity` about sixteen seconds,
-each job rounded up to a whole minute). The owner declined to pay. Of four
-options (fewer runs, a public repository, a runner on the owner's own
-computer, local checks only) they chose a self-hosted runner on their Mac,
-run as a separate standard user that holds no credential.
-
-**The change.** Both jobs run on `${{ vars.CI_RUNNER || 'ubuntu-24.04' }}`.
-The default is unchanged. Setting the repository variable `CI_RUNNER` to
-`self-hosted` moves both jobs, and clearing it moves them back without a pull
-request. Every other line of both workflows is byte-identical, so the
-checks, `contents: read`, the pinned actions, `persist-credentials: false`
-and the diagram-freeze step are untouched. `docs/LOCAL_DEVELOPMENT.md` gains
-the setup and the reason the runner is its own user: it executes
-pull-request code, agent-written code included, before review. ADR-0008
-decision 1 (Proposed) already allows no static credential in a runner image.
-
-**The approval.** The agent's permission check refused the first attempt at
-this edit as a security weakening, because the instruction came from another
-agent, and it was not retried by another route. The owner then approved it
-on a decision card that named the risk ("Approve running every PR's checks,
-agent-written code included, on your Mac?"), choosing the separate-user
-option.
-
-**Not proven yet.** `make verify` has not run on macOS arm64 in CI, because
-no runner exists until the owner registers one. Nothing in the Makefile or
-`scripts/` uses a GNU-only flag, and `vermin` puts the scripts' minimum
-Python at 3.9, the version the Xcode command line tools ship, but the first
-run on the Mac is the evidence. Nor is it known whether GitHub dispatches
-self-hosted jobs while it refuses hosted ones for billing. GitHub announced
-a per-minute charge for self-hosted runners on private repositories in
-December 2025 and then postponed it, and its current documentation is
-outside this environment's network policy.
-
-### Verification performed
-
-`make verify`, and `python3 scripts/verify_artifacts.py --write-manifest` was
-run **last**.
-
 ## 2026-10-07 — N-67, step 2: Acquisition's raw item store fails in its own words
 
 The raw item store returned `fmt.Errorf` over filesystem errors. When the
@@ -3538,3 +3499,526 @@ future cause need not be constant.
 `client.go`, `dto.go` and `domain/errors.go` at `0c450fb`. No code
 changed. `python3 scripts/verify_artifacts.py --write-manifest` was run
 **last**.
+
+## 2026-10-07 — N-67, step 5a: the `KeyError` decision, and `httpjson.Coded`
+
+N-67's last item was what to do about `KeyError`. Six contexts (Acquisition,
+Catalog, Content, Dedup, Newsletter and Workflow Operations) each declare one
+in `adapters/outbound`, with a stable code in its `Error()` text (for example
+`acquisition_key_unscoped`) and a detail written as a literal at each of
+about 290 construction sites. No inbound adapter's `typedCause` names it, so
+a key refusal logs as `*outbound.KeyError`.
+
+A one-line case in each context's `typedCause` was considered first and is
+not possible. An inbound adapter may not import an outbound one
+(`architecture-boundaries.json`, `adapters/inbound`), so the hook cannot name
+the type. The same wall is what step 4 recorded for CPO Intelligence's
+`outbound.Error`.
+
+| # | Decision or action | Result |
+| --- | --- | --- |
+| KD-1 | **The owner chose a platform interface** | The options were the interface, moving each `KeyError` into its context's application layer (the step 2 and step 3 shape, about 290 sites over six pull requests), or accepting `*outbound.KeyError` and closing N-67. The interface was chosen: the smallest change that gives every such error its code and detail, and the one that also serves CPO Intelligence's client when it is wired |
+| KD-2 | **`httpjson.Coded`: `CauseCode()` and `CauseDetail()`** | `Cause` renders an error that implements it as `code: detail`, after a context's own hook and the concrete platform types, and renders its cause by the same rules. Implementing it is the promise a `Typed` hook makes: a stable code, and a detail written in this repository from constants. The method names avoid colliding with the `Code` and `Detail` fields the existing typed errors carry |
+| KD-3 | **The standard is written down first** | Development plan §7.4 now says that an error an inbound adapter's `typedCause` cannot name implements `httpjson.Coded` |
+| KD-4 | Tests | Three `Cause` cases: a coded error renders its code and detail and never its `Error()`; a coded error under a wrap renders its cause by type; a context's hook wins over `Coded` for the same error. The first two were run without the new `case Coded:` and failed, rendering `*httpjson.coded` |
+| KD-5 | **`keygrammar.Error` implements `Coded` too** | A probe of each context's key builders under Tenant A, Tenant B, the platform scope and no scope found that Acquisition's, Catalog's and Newsletter's builders refuse with `keygrammar.Error` itself (`key_scope_wrong`, `key_scope_missing`), not their `KeyError`. That type is no hook's to name either, so it would have stayed `*keygrammar.Error` after every context's `KeyError` was done. Its `Detail` is already documented as never containing the rejected input; every constructor builds it from constants and fixed labels. A fourth `Cause` case pins it, and the compile-time assertion lives in `httpjson`'s test so `keygrammar` imports nothing new |
+
+### What this does not change
+
+No `KeyError` implements the interface yet, so no log line changes in this
+pull request. Each context's `KeyError` gains the two methods in its own
+pull request, under the one-context-per-change rule, with a `causeFor` case
+proving its line. Step 1 (COPUR/daily-ev-news-serverless-go#72) reports through
+Content's own `application.Error`, which Content's `typedCause` hook already
+names, so it needs no `Coded` method.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| N-67 | Typed errors from outbound adapters | **Open.** Step 1 merged as COPUR/daily-ev-news-serverless-go#72, and steps 2 to 4 are in review as COPUR/daily-ev-news-serverless-go#76, #77 and #78. The `KeyError` decision is made (KD-1). Remaining: one pull request per context making its `KeyError` implement `httpjson.Coded`, for Acquisition, Catalog, Content, Dedup, Newsletter and Workflow Operations |
+
+### Verification performed
+
+`go test -race ./internal/platform/httpjson/`, with the new cases run without
+the `case Coded:` branch first. Then `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-67, step 5b (Acquisition): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-1 | **Acquisition's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `acquisition_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed. A key refusal now logs as `acquisition_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `key_scope_wrong` or `key_scope_missing` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-67, step 5b (Dedup): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-4 | **Dedup's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `dedup_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed; `keyError` appends `keygrammar`'s own detail, which is built from constants and fixed labels. A key refusal now logs as `dedup_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `dedup_key_unscoped` or `dedup_key_unscoped` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-67, step 5b (Catalog): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-2 | **Catalog's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `catalog_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed. A key refusal now logs as `catalog_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `key_scope_wrong` or `key_scope_missing` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-67, step 5b (Content): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-3 | **Content's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `editorial_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed. A key refusal now logs as `editorial_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `editorial_key_unscoped` or `editorial_key_unscoped` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-67, step 5b (Newsletter): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-5 | **Newsletter's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `newsletter_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed. A key refusal now logs as `newsletter_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `key_scope_wrong` or `key_scope_missing` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-67, step 5b (Workflow Operations): `KeyError` implements `httpjson.Coded`
+
+| # | Action | Result |
+| --- | --- | --- |
+| KE-6 | **Workflow Operations's `KeyError` gains `CauseCode()` and `CauseDetail()`** | The code is `workflow_key_unscoped`, the one its `Error()` leads with. The detail is written at each construction site from constants, which an AST scan of the package's non-test files confirmed. A key refusal now logs as `workflow_key_unscoped: <detail>` instead of `*outbound.KeyError`. `TestAKeyRefusalIsLoggedByCodeAndDetail` pins that line, and the compile-time assertion `var _ httpjson.Coded = (*outbound.KeyError)(nil)` sits in the test, so the adapter imports nothing new. `TestTenantIsolationKeyRefusalsAreLoggedByCodeAndNameNoTenant` covers the scopes: Tenant A and Tenant B each get their own key, and the platform scope and no scope are refused with a line that leads with `workflow_key_unscoped` or `workflow_key_unscoped` and names neither tenant |
+
+### Verification performed
+
+On COPUR/daily-ev-news-serverless-go#79's branch, which this builds on:
+`go test -race` on the package, `make verify-fast`, `python3
+scripts/verify_artifacts.py --write-manifest` **last**, and `make verify`.
+
+## 2026-10-07 — N-61 closed: section 4's pipeline run follows ADR-0027
+
+`DOMAIN_AND_INTEGRATION_ARCHITECTURE.md` section 4 still drew the pipeline
+run as `accepted → running(stage) → completed` with `needs_review`, `failed →
+recovering` and `cancelled`, under a note that ADR-0027 had superseded it.
+None of those states exists in the code. The section now carries ADR-0027's
+model: the ordered stage list `ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW →
+ASSEMBLE`, the seven run states as a transition table copied from
+`internal/workflowops/domain/state.go`, `STALLED` as the visible retry,
+`ABANDONED` apart from `FAILED`, and the `pipeline:recover` grant. The note
+that the section was stale is removed.
+
+The table was read against the transition map in `state.go` at `305ade9`,
+pair by pair. The code is unchanged, and the document now names that map as
+the specification, as ADR-0027 decision 5 does.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | The domain events' names | `internal/workflowops/domain/events.go` names its events `workflow.run.*.v1`, while section 7 and `contracts/events/envelope.go` name the integration events `pipeline.run.*.v1`. That may be the intended split between a domain event and its integration contract, or a drift. Deciding which is the Workflow operations owner's, and this change does not touch either name |
+
+### Verification performed
+
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**, then
+`python3 scripts/verify_artifacts.py`.
+
+## 2026-10-08 — The local console remembers across restarts
+
+The owner asked for the console's session output and data to be kept, so
+that `make run-local` comes back to them. The stores behind every stage are
+in memory, so a restart, or the two-hour limit of a background process, lost
+everything. Restoring a story meant typing it again.
+
+**What changed.** With a data directory (which `make run-local` sets), the
+console keeps a journal (`test/localconsole/journal.go`). It holds every
+command a page sent that a route accepted, and every relay press, and it is
+replayed before the first page is served:
+
+- **Through the routes.** A replay never writes into a store, so admission,
+  validation and refusals apply as the first time (ADR-0033).
+- **Under a fresh credential.** Each command is re-sent under a credential
+  minted for the subject who sent it. No credential is written down
+  (ADR-0029).
+- **At the recorded instant.** The clock is at the instant the command was
+  first sent, one nanosecond further per read, so the order the stores keep
+  at nanosecond precision survives.
+- **Under the same identities.** The use cases are handed the identities they
+  minted the first time.
+- **Without reaching outside.** What a collection read and what a speech
+  model rendered are kept beside the journal and handed back, so a replay
+  never reads a source or calls a model again.
+
+A journal this console cannot replay faithfully stops the start with the
+reason; a route's refusal during replay is logged and the replay goes on.
+`make run-local-reset` starts empty and deletes only a directory under
+`build/`. The stage constructors now share one option type (an id generator,
+the speech synthesizer, a connector wrapper), replacing the Review stage's own
+option and the Acquire stage's never-used HTTP client options.
+
+It is harness-only. No context, contract, route, store or identifier
+changed. The journal is not an event store or evidence, lives under `build/`
+and is never committed. ADR-0033 decision 4 stands: the console is a
+developer harness, not the dashboard.
+
+### Verification performed
+
+Tests in `test/localconsole/journal_test.go`:
+
+- **The story survives two restarts.** A console runs the business story, a
+  second console over the same directory replays it to the same articles,
+  issue, run memory and pending facts under the same identities, and a third
+  start replays a command sent after the second.
+- **Isolation.** `TestTenantIsolationAReplayRestoresEachTenantToItsOwn`
+  replays Tenant A's collection and platform subscription and Tenant B's
+  hand-drafted article each into its own tenant.
+- **Refusals.** A replay is refused for an unknown operator, a page path, a
+  source validation, a read, a relay press for the platform scope or a magic
+  tenant, an unknown kind, and instants out of order or ahead of the clock.
+- **Not remembered, not stopped.** A refused command is not remembered, and a
+  refusal during replay does not stop it.
+- **Torn and corrupt lines.** A torn last line is cut off; an unreadable line
+  stops the start.
+- **No outside calls.** The connector and the speech model are never called
+  on replay, and their refusals replay as the same refusals.
+
+The console suite passes three times under `-race`. `python3
+scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — The agent harness routes work by model tier
+
+The owner asked for the agent harness to be redesigned with specific models
+for each kind of work, and for work to be planned so that it costs less.
+
+**What was wrong.** Six of the eight agents in `.claude/agents/` said
+`model: inherit` and two said `opus`. Every delegation therefore ran at the
+calling session's model or at the deep tier. A reading-heavy inventory cost
+what a design decision costs, and nothing in the repository said which work
+belonged on which tier.
+
+**What changed.**
+
+- **Authority.** `docs/AGENT_HARNESS.md` is the authority for the three tiers,
+  each named by its Claude Code family alias: clerk `haiku`, builder `sonnet`,
+  deep `opus`. It carries the roster (every agent's tier and effort), the
+  routing of task classes to tiers with each class's acceptance check, the
+  batching rules and the brief order.
+- **Constitution.** `main-constitution-project` gains §13 (tiers and spend), a
+  re-test trigger for a tier or effort change, and a §10 note on the two
+  agents that own no question.
+- **Agents.** The data architect stays at the deep tier. The other seven
+  existing agents move to the builder tier. Three agents are added: the
+  project manager, which closes the gap `skillset-agent` §4.1 recorded; a Go
+  implementer; and a repository clerk at the clerk tier.
+- **Skills and pointers.** `pm-dispatch-and-serialize` routes each task by its
+  class, gathers tasks into sized batches and records spend. `skillset-agent`
+  §4.1 and `ev-multi-agent-ownership` point at the routing, and `AGENTS.md`
+  points at the harness document.
+- **Prices.** No price and no versioned model identifier is written into the
+  repository. Prices are re-derived from the `claude-api` skill when a batch
+  is planned.
+
+**Enforcement.** `validate_agent_roster` in `scripts/verify_artifacts.py`
+refuses an agent whose `model` or `effort` differs from its roster row, an
+agent that says `inherit` or names a versioned model, an agent with no row,
+and a row with no agent. It has eleven tests (`AgentRoster`). The break-it
+test was run on the real tree: `ev-ux-researcher` was set back to `inherit`,
+the verifier refused it, and the file was restored.
+
+**Facts confirmed from Claude Code's documentation** by an agent pinned to
+the clerk tier:
+
+- The frontmatter keys are `model` and `effort`.
+- An Agent call's own `model` and `effort` override the frontmatter.
+- `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` override
+  both.
+- A fork runs on the calling session's model and ignores the roster.
+- On Bedrock, Google Cloud and Foundry the aliases can resolve to models that
+  take no effort setting.
+
+That lookup is the first measured run under the new routing: 169,665 tokens,
+25 tool calls and 416 s. The second was the backlog inventory behind the plan
+that goes with this change, also on the clerk tier: 235,222 tokens, 49 tool
+calls and 467 s. Both returned every fact with the command behind it.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | **Re-test each re-tiered lane on its new tier** | Constitution §7 now requires the lane's known-bad eval case to run on the new tier before its result is trusted. Seven agents changed tier; none has been re-tested yet. This is the first batch of the plan that goes with this change. No N-number is allocated here; the project manager proposes one from `main` |
+| — | **Budgets per size class** | The owner records them (`docs/AGENT_HARNESS.md` §6). Until then S and M batches proceed and report their spend, and L batches wait |
+
+### Verification performed
+
+`python3 -m unittest discover -s scripts -t scripts -p 'test_*.py'` passes,
+including the eleven `AgentRoster` tests. `make verify` passes.
+`python3 scripts/verify_artifacts.py --write-manifest` was run **last**.
+
+## 2026-10-10 — Eleven open pull requests consolidated, and the owner's answers on batches and budgets
+
+The owner asked for the open branches to be consolidated into one pull request
+and answered the four decisions the harness plan put to them:
+
+1. Merge the other session's eleven open pull requests into this branch: **yes**.
+2. One pull request for this branch, carrying the console's memory, the
+   harness and the consolidation: **one PR**.
+3. Budgets per size class: **"All"**. This is the owner's go-ahead for S, M
+   and L batches. No numeric limit was given and none is recorded here.
+4. Batches 2 and 3 of the plan: **approved**.
+
+**What was merged.** Each pull request was merged with a merge commit, at the
+head it had when merged. Eight heads had moved since the plan, and each had
+moved by fast-forward only (`git merge-base --is-ancestor`), so no history was
+rewritten.
+
+| PR | Step | Head | Merge commit |
+| --- | --- | --- | --- |
+| COPUR/daily-ev-news-serverless-go#76 | N-67 step 2: Acquisition's raw item store | `037520bdc` | `462439f` |
+| COPUR/daily-ev-news-serverless-go#77 | N-67 step 3: Tenant Management's store refusals | `54c8b0a13` | `e19eb81` |
+| COPUR/daily-ev-news-serverless-go#78 | N-67 step 4: CPO Intelligence's `mappingErr`, confirmed | `83095904e` | `b6d7d1d` |
+| COPUR/daily-ev-news-serverless-go#79 | N-67 step 5a: `httpjson.Coded` | `f22d5a3a3` | `6ec4244` |
+| COPUR/daily-ev-news-serverless-go#81 | N-67 step 5b: Acquisition | `5e84b81ef` | `dfe9120` |
+| COPUR/daily-ev-news-serverless-go#82 | N-67 step 5b: Dedup | `6ee52ca19` | `ec818a1` |
+| COPUR/daily-ev-news-serverless-go#83 | N-67 step 5b: Catalog | `8ebba1464` | `4dd2001` |
+| COPUR/daily-ev-news-serverless-go#84 | N-67 step 5b: Content | `bc38af1a5` | `ef2bd6f` |
+| COPUR/daily-ev-news-serverless-go#85 | N-67 step 5b: Newsletter | `36f86ec2b` | `184746a` |
+| COPUR/daily-ev-news-serverless-go#86 | N-67 step 5b: Workflow Operations | `83244cd37` | `da96c2a` |
+| COPUR/daily-ev-news-serverless-go#87 | N-61: section 4 follows ADR-0027 | `acefdbaa2` | `d5e4328` |
+
+**How the conflicts were resolved.** Only `ARTIFACT_MANIFEST.sha256` and this
+log conflicted.
+- The manifest took this branch's side and was regenerated last, inside each
+  merge commit.
+- This log was merged entry by entry, from the base, ours and theirs versions
+  that git keeps during a merge:
+  - an entry only one side changed takes that side's text;
+  - an incoming entry goes after the last entry dated on or before it;
+  - nothing is dropped, and anything else stops for a person.
+- That rule exists because the merge for #72 once dropped two entries, which
+  #88 restored.
+- After the eleventh merge, no heading from `main` or from any merged branch
+  was missing, and the headings' dates never went backwards.
+
+**Not merged.** Four pull requests were opened after the plan was put to the
+owner, so they are outside the approved eleven.
+
+- **COPUR/daily-ev-news-serverless-go#90** sets `model` and `effort` on every
+  agent and adds the project-manager agent.
+  - The owner closed #89 in its favour at 15:25 on 2026-10-10; this branch's
+    harness was committed at 15:44.
+  - It collides with this branch: both add `.claude/agents/ev-project-manager.md`.
+  - They differ on two tiers. The application and technology architects run at
+    `opus` in #90 and at `sonnet` here.
+  - Merging it here went beyond the approved set, and this session's
+    permission check refused it. The merge was aborted and nothing was
+    changed. The owner decides.
+- **#91** (draft, ADR-0037 for N-62), **#92** (draft, CI on a self-hosted
+  runner) and **#93** (the pipeline worker's BOM comment) are left to their
+  author.
+
+**Budgets.** `docs/AGENT_HARNESS.md` §6 records a budget as a dated review-log
+entry naming the size class and the limit; this is that entry.
+- S, M and L batches have the owner's go-ahead.
+- No numeric limit is recorded. Until the owner records one, no batch is over
+  budget, and every batch still reports its spend here (§4 rule 8).
+
+**Batches run under the harness.**
+
+| Batch | Size | Run | Tier, effort | Tokens | Tool calls | Time | Check first time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2, superseded branches | S | `ev-repo-clerk` inventory | `haiku`, `low` | 89,871 | 17 | 190 s | Passed, with one gap: its reading list was missing (below) |
+| 3, N-items closed in practice | S | `ev-repo-clerk` inventory | `haiku`, `low` | 78,369 | 12 | 158 s | Passed. It found a flaw in the brief's class rule and reported it instead of choosing |
+| 2 and 3, drafts | (shared, §4 rule 1) | `ev-project-manager` proposals from both inventories | `sonnet`, `medium` by its roster row; the agent reported `low`, and no override variable is set, so the effort is unverified | 87,986 | 23 | 199 s | Passed. Every proposal cites a log line, a commit, a pull request or a command |
+
+**Lesson.** Batch 2's clerk ran with worktree isolation, which checked out
+`main` rather than this branch. `docs/AGENT_HARNESS.md` exists only on this
+branch, so the clerk could not read its own reading list. Batch 3's brief
+pinned a commit and read every source with `git show <sha>:<path>`, and it
+worked. `docs/AGENT_HARNESS.md` §5 now requires briefs to read at a pinned
+commit.
+
+**What the inventories found.** Every number below is re-derived by the
+command in the clerk's report.
+- **Branches (batch 2).** 48 refs: 15 belong to open pull requests, 29 to
+  closed ones (many are a local and a remote copy of one branch), 2 add
+  nothing to `main`, and 2 are local with no pull request. Nothing was
+  deleted. Each deletion needs the owner's approval, branch by branch.
+- **N-items (batch 3).** 67 numbers are used and N-29 is not.
+  - Read with "a row with no status word is open", 5 have a recorded
+    closure: N-40, N-46, N-48, N-49 and N-61. N-61's closure arrives with #87,
+    in this branch.
+  - 3 are candidates (N-14, N-52, N-67), and 59 are open.
+  - Collisions go beyond those N-65 records: N-47..N-50 and N-67 also have
+    more than one title.
+  - No identifier was allocated or renumbered, and nothing was closed.
+
+### Not done and why
+
+| # | Item | Reason |
+| --- | --- | --- |
+| — | **#90 against this branch's harness** | The owner's decision. The two disagree on the application and technology architects' tiers, and both add the project-manager agent; only one can merge as written |
+| — | **Branch deletions and N-item closures** | The project manager drafted them from the two inventories, and they went to the owner. They are 22 branch deletions and one branch held until #90 is decided, and closures for N-10 (Content only), N-11 (the development half), the second N-20 and the second N-52. N-67 is not closable yet. HJ-20's and HJ-26's assertions are unchanged, and the guardrail decision it asks for at closure is not recorded. The drafts also found "Closing" entries for N-37, N-39, N-47, N-50 and N-51, which the register does not count as closed (N-65). The owner approves each item, and nothing is recorded as closed here until accepted |
+| — | **Re-test each re-tiered lane** | Batch 5. The owner's go-ahead now covers it; it has not run |
+
+### Verification performed
+
+After each merge: `python3 scripts/verify_artifacts.py --write-manifest`, then
+the verifier without the flag, then `go build ./...`. After the eleventh, the
+heading and date checks described above. `make verify` was run once, on the
+final tree.
+
+## 2026-10-10 — The pull-request checks can run on a runner the owner owns
+
+Since 09:28 UTC today GitHub has refused every job in this private
+repository: "The job was not started because recent account payments have
+failed or your spending limit needs to be increased." The checks draw on the
+account's included Actions minutes, and one push costs about seven billable
+minutes (`go-quality` about five, `artifact-integrity` about sixteen seconds,
+each job rounded up to a whole minute). The owner declined to pay. Of four
+options (fewer runs, a public repository, a runner on the owner's own
+computer, local checks only) they chose a self-hosted runner on their Mac,
+run as a separate standard user that holds no credential.
+
+**The change.** Both jobs run on `${{ vars.CI_RUNNER || 'ubuntu-24.04' }}`.
+The default is unchanged. Setting the repository variable `CI_RUNNER` to
+`self-hosted` moves both jobs, and clearing it moves them back without a pull
+request. Every other line of both workflows is byte-identical, so the
+checks, `contents: read`, the pinned actions, `persist-credentials: false`
+and the diagram-freeze step are untouched. `docs/LOCAL_DEVELOPMENT.md` gains
+the setup and the reason the runner is its own user: it executes
+pull-request code, agent-written code included, before review. ADR-0008
+decision 1 (Proposed) already allows no static credential in a runner image.
+
+**The approval.** The agent's permission check refused the first attempt at
+this edit as a security weakening, because the instruction came from another
+agent, and it was not retried by another route. The owner then approved it
+on a decision card that named the risk ("Approve running every PR's checks,
+agent-written code included, on your Mac?"), choosing the separate-user
+option.
+
+**Not proven yet.** `make verify` has not run on macOS arm64 in CI, because
+no runner exists until the owner registers one. Nothing in the Makefile or
+`scripts/` uses a GNU-only flag, and `vermin` puts the scripts' minimum
+Python at 3.9, the version the Xcode command line tools ship, but the first
+run on the Mac is the evidence. Nor is it known whether GitHub dispatches
+self-hosted jobs while it refuses hosted ones for billing. GitHub announced
+a per-minute charge for self-hosted runners on private repositories in
+December 2025 and then postponed it, and its current documentation is
+outside this environment's network policy.
+
+### Verification performed
+
+`make verify`, and `python3 scripts/verify_artifacts.py --write-manifest` was
+run **last**.
+
+## 2026-10-11 — The pull-request checks run on the owner's runner, never on billed minutes
+
+The owner, on 2026-10-11: "I do not want you to use CI billing, solve it on
+local premise."
+
+**Why the checks stopped.** GitHub has refused every job in this private
+repository since 09:28 UTC on 2026-10-10; the last successful run was on
+2026-10-08. Its annotation on each refused job reads: "The job was not
+started because recent account payments have failed or your spending limit
+needs to be increased." A refused job ends in about two seconds, with
+`runner_id: 0` and no steps. Branch protection on `main` requires
+`artifact-integrity`, so no pull request can pass, including
+COPUR/daily-ev-news-serverless-go#94.
+
+**The change.** It is ported from COPUR/daily-ev-news-serverless-go#92 (a
+draft from another session), with one difference: the default.
+- Both jobs run on `${{ vars.CI_RUNNER || 'self-hosted' }}`.
+  - #92 kept `ubuntu-24.04` as the default, so a hosted runner was still
+    requested until someone set the variable.
+  - Here the default is the owner's runner. No job asks for billed minutes
+    unless the owner names a hosted runner in `CI_RUNNER`.
+- Every other line of both workflows is unchanged, including:
+  - the job names, so the required `artifact-integrity` check keeps its name;
+  - `contents: read`, the pinned actions and `persist-credentials: false`;
+  - the diagram-freeze step.
+- `docs/LOCAL_DEVELOPMENT.md` gains #92's setup for a runner on the owner's
+  Mac. The runner runs as its own standard user and holds no credential.
+  #92's last step, setting the variable, is dropped: the new default makes
+  it unnecessary.
+
+**Not proven yet.**
+- **No runner is registered.** Only the owner can register one, from the
+  repository's settings, and the registration token never passes through an
+  agent. Until then the checks wait in the queue instead of failing. A job
+  that no runner takes within 24 hours fails.
+- **macOS has not run the checks.** `make verify` has not yet run on macOS
+  arm64 in CI; the first run on the Mac is that evidence. #92 found no
+  GNU-only flag in the Makefile or `scripts/`, and the scripts need at least
+  Python 3.9.
+- **Dispatch under a billing lock.** Nothing read here says whether GitHub
+  dispatches self-hosted jobs while the account's payments are failing.
+- **The postponed charge.** Self-hosted runner minutes are free today. In
+  December 2025 GitHub announced a per-minute platform charge for
+  self-hosted runners on private repositories. It postponed the charge
+  without cancelling it. This comes from secondary sources read on
+  2026-10-11; GitHub's own changelog was not read.
+
+**#92.** It changed the same two lines with the other default, and it merged
+into `main` first, as `cc58e7f`. Merging `main` into this branch kept the
+self-hosted default and this setup section. `main` gets both when
+COPUR/daily-ev-news-serverless-go#94 merges.
+
+### Verification performed
+
+- `python3 scripts/verify_artifacts.py`. Its workflow rules check for
+  read-only `contents`, no `pull_request_target`, no OIDC or write
+  permission, and pinned actions.
+- The Python script tests, then `make verify`.
+- `python3 scripts/verify_artifacts.py --write-manifest`, run **last**.
+
+## 2026-10-11 — The first checks ran on the owner's runner
+
+The owner registered a self-hosted runner on their Mac. The checks queued on
+COPUR/daily-ev-news-serverless-go#94 at `3c6b38a` ran on it after waiting about
+37 minutes:
+
+| Check | Result | Ran (UTC) | Time |
+| --- | --- | --- | --- |
+| `artifact-integrity` | success | 02:21:01 to 02:21:21 | 20 s |
+| `go-quality` (`make verify`) | success | 02:21:24 to 02:27:03 | 5 min 39 s |
+
+This settles three of the four items the previous entry left unproven:
+
+- **A runner exists**, and it picked up jobs that had waited in the queue.
+- **GitHub dispatches self-hosted jobs** while it refuses hosted ones for the
+  account's billing.
+- **The checks pass on macOS arm64.** `make verify` passes there in full:
+  race tests, fuzz targets, the tenant-isolation gate and the `linux/arm64`
+  cross-compile. The PlantUML proposal syntax gate also ran, because
+  `scripts/verify_proposed_plantuml.sh` exits with an error when Java is
+  missing and the step succeeded.
+
+The fourth item is unchanged: GitHub's postponed platform charge for
+self-hosted minutes.
+
+### Verification performed
+
+The results above are GitHub's own, for every job and step on `3c6b38a`, from
+`gh api repos/COPUR/daily-ev-news-serverless-go/actions/runs?head_sha=3c6b38a34ffac65eaf0cdb8fa3bceb88d5bda968`
+and each run's `jobs`. `python3 scripts/verify_artifacts.py --write-manifest`
+was run **last**.

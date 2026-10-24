@@ -45,7 +45,8 @@ type runsStage struct {
 // ("workflowops"), the clock, a logger, and the console's placement, which is
 // the cell the run store commits in and every fact it renders names. cursors
 // signs runs.list's page cursors (DKP-17).
-func newRunsStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, cursors cursor.KeyRing) (*runsStage, error) {
+func newRunsStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.Logger, placement string, cursors cursor.KeyRing, opts ...stageOption) (*runsStage, error) {
+	cfg := newStageConfig(opts)
 	cell, err := keygrammar.ParseCellId(placement)
 	if err != nil {
 		return nil, err
@@ -54,8 +55,7 @@ func newRunsStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.
 	if err != nil {
 		return nil, err
 	}
-	ids := sk.RandomIdGenerator{}
-	svc, err := application.NewService(store, clock, ids)
+	svc, err := application.NewService(store, clock, cfg.ids)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,9 @@ func newRunsStage(admission httpauth.AdmissionSource, clock sk.Clock, log *slog.
 	if err != nil {
 		return nil, err
 	}
-	return &runsStage{handler: handler, ids: ids, log: log}, nil
+	// The idempotency key the start form proposes comes from the page's own
+	// generator: it is rendered on a read and travels in the command.
+	return &runsStage{handler: handler, ids: sk.RandomIdGenerator{}, log: log}, nil
 }
 
 func (s *runsStage) Slug() string      { return "runs" }

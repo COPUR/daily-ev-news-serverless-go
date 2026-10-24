@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +65,11 @@ type Console struct {
 	copy  map[string]map[string]string
 	log   *slog.Logger
 	clock func() time.Time
+	// journal remembers the commands the pages send, and restored is what
+	// replaying it did at start (journal.go). Both are nil when the console
+	// remembers nothing, which is what every test builds unless it asks.
+	journal  *journal
+	restored *journalSummary
 }
 
 // refusalCopier is the optional half of a Stage: the operator's words for the
@@ -163,24 +169,43 @@ func (r reply) Decode(into any) error {
 // call issues a request to a mounted route on the operator's behalf. The
 // operator's credential travels exactly as a browser's would — as the
 // Authorization header the verifier reads — so the route admits or refuses the
-// page the same way it would admit or refuse any client.
+// page the same way it would admit or refuse any client. A write the route
+// accepts is remembered when the console keeps a journal.
 func (c *Console) call(r *http.Request, method, path string, body any) reply {
-	var buf bytes.Buffer
+	var raw []byte
 	if body != nil {
-		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
 			return reply{Status: http.StatusInternalServerError, Code: "internal_error", Message: "the request could not be encoded"}
 		}
+		raw = encoded
 	}
-	req := httptest.NewRequestWithContext(r.Context(), method, path, &buf)
+	credential := c.operators.credential(r)
+	send := func() reply { return c.send(r.Context(), credential, method, path, raw) }
+	if !journalKeeps(method, path) {
+		return send()
+	}
+	return c.journaled(r, journalEntry{Kind: entryRoute, Tenant: c.operators.tenant(r), Method: method, Path: path, Body: raw}, send)
+}
+
+// send issues one request to a mounted route under a credential, which is
+// what both a page and a replay do.
+func (c *Console) send(ctx context.Context, credential, method, path string, body []byte) reply {
+	req := httptest.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if credential := c.operators.credential(r); credential != "" {
+	if credential != "" {
 		req.Header.Set("Authorization", credential)
 	}
 	rec := httptest.NewRecorder()
 	c.routes.ServeHTTP(rec, req)
+	return replyFrom(rec)
+}
 
+// replyFrom reads what a handler answered into a reply, taking a refusal's
+// stable code and fixed message from its {code, message} body.
+func replyFrom(rec *httptest.ResponseRecorder) reply {
 	out := reply{Status: rec.Code, Body: rec.Body.Bytes(), Header: rec.Header()}
 	if !out.OK() {
 		var problem struct {
@@ -297,7 +322,11 @@ func (c *Console) refused(w http.ResponseWriter, r *http.Request, stage Stage, r
 }
 
 func (c *Console) home(w http.ResponseWriter, r *http.Request) {
-	c.render(w, r, http.StatusOK, "home", page{Title: "Pipeline"})
+	p := page{Title: "Pipeline"}
+	if c.restored != nil {
+		p.Data = c.restored
+	}
+	c.render(w, r, http.StatusOK, "home", p)
 }
 
 // form reads a posted form, bounded. Pages post forms; routes receive JSON.

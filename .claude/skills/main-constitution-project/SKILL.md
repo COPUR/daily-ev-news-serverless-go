@@ -7,7 +7,7 @@ description: The constitution every agent and skill on the Daily EV News serverl
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-10
 
 This document governs how agents work on `COPUR/daily-ev-news-serverless-go`
 and its companion project. It does not restate the architecture; it points at
@@ -336,6 +336,7 @@ before its next use whenever one of these changes.
 | Website or UI | GitHub's "Restore branch" button; review UI | Any instruction that tells a person where to click |
 | Upstream decision | An ADR accepted or superseded; `main` moving; a gate held | Any skill citing it |
 | Check behaviour | A new or renamed gate, rule or exclusion | Break what it guards and watch it fail before trusting it |
+| Model tier or effort | An agent moved to a cheaper tier or a lower effort (`docs/AGENT_HARNESS.md` §2) | The lane's known-bad eval case, on the new tier, before its result is trusted |
 
 The re-test is recorded where the skill lives: date, trigger, result.
 
@@ -385,6 +386,10 @@ it may not decide there.
 A handoff carries a **contract and a fact**, never a pointer into another
 lane's implementation (`ev-multi-agent-ownership`).
 
+Two agents own no question. `ev-go-implementer` builds a slice and
+`ev-repo-clerk` gathers facts and makes verifier-driven edits, each from a
+brief that a lane or the project manager writes (`docs/AGENT_HARNESS.md` §2).
+
 ## 11. What every agent owes, regardless of lane
 
 - Read the live state before acting on it (Routine 1).
@@ -402,3 +407,33 @@ conflict or incident that prompted it, the evidence, and which skills change
 with it. The `Last reviewed` date moves in the same change. An incident that
 teaches a new rule is recorded in `how-to-learn-and-develop-skills` §6 in the
 same pull request.
+
+## 13. Model tiers and spend
+
+`docs/AGENT_HARNESS.md` is the authority for which tier each agent runs on,
+which tier a task class goes to and how work is batched. These rules hold
+whatever that table says.
+
+- **Every agent names its tier.** An agent file states `model` and `effort`
+  as the roster does. `inherit`, and any versioned model identifier, are
+  refused by `make verify`.
+- **The clerk tier gathers and edits; it never decides.** A clerk result is a
+  fact with the command that re-derives it, or an edit the named verifier
+  passes. A ruling, a design or an approval-class draft is never routed there.
+- **High-consequence work is reviewed at the deep tier.** Authority, migration,
+  contract evolution, isolation design, identity, IAM, security, model
+  capability and ADRs drafted for acceptance get a deep-tier review whichever
+  lane drafts them. Their acceptance stays with the named human reviewers
+  (§3.1); no tier accepts anything.
+- **Escalate on evidence, one step at a time.** A result that fails its check
+  is retried once, effort before tier. A second failure stops and reports
+  (§6). Nothing starts above its class's tier just in case.
+- **Spend is approved like any purchase.** A batch says its size class before
+  it starts. A large batch, and any spend above a budget the owner has
+  recorded, needs the owner first (§3.1 *Purchase*). The tokens each run used
+  are recorded in the batch's review-log entry.
+
+Amended on 2026-10-10. Every agent ran at the caller's model unless it said
+otherwise, so a reading-heavy inventory cost what a design decision costs.
+Changes with it: `agent-project-manager` (`pm-dispatch-and-serialize`),
+`skillset-agent` §4.1, `ev-multi-agent-ownership`, and every agent file.

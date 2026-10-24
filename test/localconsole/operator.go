@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -44,6 +45,39 @@ func (o *operators) credential(r *http.Request) string {
 		return ""
 	}
 	return inbound.LocalTokenScheme + " " + c.Value
+}
+
+// subject returns the subject the operator picked, as the banner shows it, or
+// "". The journal remembers a command under it; a replay mints a credential
+// for it.
+func (o *operators) subject(r *http.Request) string {
+	if o.credential(r) == "" {
+		return ""
+	}
+	c, err := r.Cookie(cookieName + "_subject")
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+// sign mints a local development credential for a subject the console was
+// started with: a signed token naming the subject and a fresh session.
+func (o *operators) sign(subject string) (string, error) {
+	if !contains(o.subjects, subject) {
+		return "", errors.New("localconsole: not a subject this console was started with")
+	}
+	return inbound.SignLocalDevelopmentToken(o.key, subject, newSessionId(), o.clock(), sessionLifetime)
+}
+
+// mint is sign as the Authorization header value a route reads, for a
+// replay, which has no cookie to carry one.
+func (o *operators) mint(subject string) (string, error) {
+	token, err := o.sign(subject)
+	if err != nil {
+		return "", err
+	}
+	return inbound.LocalTokenScheme + " " + token, nil
 }
 
 // tenant returns the tenant the operator chose to act in. It is a navigation
@@ -106,7 +140,7 @@ func (c *Console) selectOperator(w http.ResponseWriter, r *http.Request) {
 		c.render(w, r, http.StatusBadRequest, "operator", page{Title: "Operator", Data: "Pick a subject and a tenant the console was started with."})
 		return
 	}
-	token, err := inbound.SignLocalDevelopmentToken(c.operators.key, subject, newSessionId(), c.clock(), sessionLifetime)
+	token, err := c.operators.sign(subject)
 	if err != nil {
 		http.Error(w, "the credential could not be minted", http.StatusInternalServerError)
 		return

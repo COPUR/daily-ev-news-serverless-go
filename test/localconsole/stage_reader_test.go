@@ -65,7 +65,7 @@ func (m *fakeSpeechModel) serve(t *testing.T) *httptest.Server {
 func readerHarness(t *testing.T, model *fakeSpeechModel) *stageHarness {
 	t.Helper()
 	t.Setenv("CONSOLE_DATA_DIR", t.TempDir())
-	var opts []reviewOption
+	var opts []stageOption
 	if model != nil {
 		synthesizer, err := outbound.NewLocalSpeechSynthesizer(model.serve(t).URL+"/tts", outbound.LocalSpeechOptions{})
 		if err != nil {
@@ -346,7 +346,7 @@ func TestTheConsoleRefusesASpeechEndpointThatIsNotLoopback(t *testing.T) {
 		t.Fatalf("ttsEndpoint = %q", cfg.ttsEndpoint)
 	}
 	t.Setenv("CONSOLE_DATA_DIR", t.TempDir())
-	if _, err := wireStages(cfg, sk.SystemClock{}, slog.New(slog.NewTextHandler(io.Discard, nil))); !errors.Is(err, outbound.ErrSpeechEndpointNotLoopback) {
+	if _, err := wireStages(cfg, sk.SystemClock{}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil); !errors.Is(err, outbound.ErrSpeechEndpointNotLoopback) {
 		t.Fatalf("a public speech endpoint: %v", err)
 	}
 }

@@ -219,18 +219,38 @@ already approved evidence invisibly.
 
 ### Pipeline run
 
+A `PipelineRun` in Workflow operations carries two things: the state of the run
+and the stage it has reached (ADR-0027). The stages are an ordered list, and a
+run only moves forward through it:
+
 ```text
-accepted → running(stage) → completed
-                  ├───────→ needs_review
-                  ├───────→ failed → recovering → running(stage)
-                  └───────→ cancelled
+ACQUIRE → NORMALIZE → DEDUPLICATE → REVIEW → ASSEMBLE
 ```
 
-Retries are stage commands with stable identities; they do not reset history.
+The run's state, as every legal transition:
 
-This diagram predates and is superseded by ADR-0027, whose ordered stage list,
-`STALLED` state and abandonment-is-not-failure outcome this section does not yet
-carry; correcting it is a separate change.
+| From | To |
+| --- | --- |
+| `ACCEPTED` | `RUNNING`, `FAILED`, `ABANDONED` |
+| `RUNNING` | `AWAITING_REVIEW`, `STALLED`, `COMPLETED`, `FAILED`, `ABANDONED` |
+| `STALLED` | `RUNNING` (retry), `FAILED`, `ABANDONED` |
+| `AWAITING_REVIEW` | `RUNNING` (a person resumes), `FAILED`, `ABANDONED` |
+| `COMPLETED`, `FAILED`, `ABANDONED` | none |
+
+`COMPLETED`, `FAILED` and `ABANDONED` are terminal, and no state transitions to
+itself, so a repeated command is refused rather than absorbed. A run rests in
+`AWAITING_REVIEW` because the `REVIEW` stage declares that it needs a person,
+not because a caller stopped it. A stage failure moves the run to `STALLED`, so
+that a retry is a visible transition; a run whose retry budget is spent is
+failed, not left stalled. `ABANDONED` is a person deciding to stop, and is
+reported apart from `FAILED`. Retrying a stalled stage, resuming a run awaiting
+review and abandoning a run need the `pipeline:recover` grant, and a service
+principal can neither resume nor abandon.
+
+The transition table in `internal/workflowops/domain/state.go` is the
+specification, and the table above is a copy of it.
+`TestEveryRunCanReachATerminalState` checks that every non-terminal state can
+reach a terminal one.
 
 ### Daily publication approval
 

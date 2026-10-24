@@ -1,13 +1,13 @@
 ---
 name: skillset-agent
-description: Catalogue of the agent skillset for the Daily EV News serverless platform - every skill in the six role packs with its ID, owning lane, the G0 row or work package it serves and its trigger phrases; the six-section template every skill follows and how the seven routines for trust map into it; how the packs relate to the existing twelve skills and eight agents; and the known contradictions in existing agent and skill text, each assigned to a lane. Use it to find which skill answers a request, to check whether a procedure already exists before writing one, or to see which lane owns a discrepancy.
+description: Catalogue of the agent skillset for the Daily EV News serverless platform - every skill in the six role packs with its ID, owning lane, the G0 row or work package it serves and its trigger phrases; the six-section template every skill follows and how the seven routines for trust map into it; how the packs relate to the existing twelve skills and the eleven agents and their model tiers; and the known contradictions in existing agent and skill text, each assigned to a lane. Use it to find which skill answers a request, to check whether a procedure already exists before writing one, or to see which lane owns a discrepancy.
 ---
 
 # Agent skillset — catalogue
 
 Status: Proposed
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-10
 
 Nine skills make up this skillset, each at `.claude/skills/<name>/SKILL.md`:
 
@@ -101,16 +101,22 @@ pattern, so a skill ID can never be mistaken for a register identifier by
 
 ### 4.1 Agents in `.claude/agents/`
 
-| Existing agent | Pack it loads | Note |
-| --- | --- | --- |
-| `ev-business-architect` | `agent-business-architect` | The agent's refusals stand; the pack adds procedures |
-| `ev-data-architect` | `agent-data-architect` | Same |
-| `ev-application-architect` | `agent-application-architect` | Same |
-| `ev-technology-architect` | `agent-technology-architect` | Same |
-| `ev-sre-devsecops` | `agent-devsecops` | Same |
-| `ev-test-engineer` | — | Its text is already procedural; no pack needed |
-| `ev-ui-designer`, `ev-ux-researcher` | — | Outside these six roles |
-| *(none)* | `agent-project-manager` | No PM agent exists. Its nearest home is squad SQ-DEC |
+Each agent's model tier and effort come from the roster in
+`docs/AGENT_HARNESS.md` §2, which `make verify` holds the agent files to. The
+tier column here is a reading aid; the roster wins.
+
+| Agent | Pack it loads | Tier | Note |
+| --- | --- | --- | --- |
+| `ev-business-architect` | `agent-business-architect` | Builder | The agent's refusals stand; the pack adds procedures |
+| `ev-data-architect` | `agent-data-architect` | Deep | Same |
+| `ev-application-architect` | `agent-application-architect` | Builder | Same; a new context or seam escalates to the deep tier |
+| `ev-technology-architect` | `agent-technology-architect` | Builder | Same |
+| `ev-sre-devsecops` | `agent-devsecops` | Builder | Same |
+| `ev-project-manager` | `agent-project-manager` | Builder | Added 2026-10-10; plans, routes by tier, batches and reports |
+| `ev-test-engineer` | — | Builder | Its text is already procedural; no pack needed |
+| `ev-ui-designer`, `ev-ux-researcher` | — | Builder | Outside these six roles |
+| `ev-go-implementer` | — | Builder | Added 2026-10-10; one scoped slice of code from a brief; owns no question |
+| `ev-repo-clerk` | — | Clerk | Added 2026-10-10; inventories and verifier-driven edits; owns no question |
 
 `ev-gate-evidence-steward` was drafted on 2026-09-22 and never landed. Its scope
 overlaps `pm-gate-readiness`, `da-workload-manifest`,
