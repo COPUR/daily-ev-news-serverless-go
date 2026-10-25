@@ -13,14 +13,14 @@
 // stand for, because a process manager that imported the contexts it
 // coordinates would make their models part of its own (ADR-0027, DDD-004).
 //
-// TODO(Technology seat): this deployable has no bill-of-materials component.
-// Every directory under cmd/ must be named by a function row in the bill of
-// materials, and the traceability gate reports it until one exists. That
-// identifier is allocated from main by the seat that owns the register; it is
-// not invented here, and this deployable does not merge without it. The gate
-// record's pre-G0 exception admits a cmd/ deployable only once its component
-// id, infrastructure unit, execution role and requirement ids are recorded
-// with it, so the same row is what makes this directory admissible at all.
+// Its bill-of-materials component is FN-WRK-31 in
+// docs/aws-serverless/BILL_OF_MATERIALS.md. That row records the function,
+// its execution role (daily-ev-news-pipeline-worker-<env>) and its requirement
+// IDs, which is what the gate record's pre-G0 exception asks a cmd/
+// deployable to carry. tracecheck maps this directory to the row
+// (NFR-MNT-003). The exception's scope paragraph in docs/gates/G0.md still
+// lists only cmd/content-editorial-api; bringing that list up to date is the
+// gate record's change, not this file's.
 //
 // Nothing here reaches a cloud service: the stores are in memory, the relay
 // between contexts is a loop rather than a bus, and no AWS SDK is linked.
