@@ -49,7 +49,7 @@ browser receives):
   default 3), `sortCandidates` (the primary rule).
 - `internal/dedup/domain/errors.go` — the domain register (fifteen codes).
 - `internal/dedup/application/errors.go` — the application register (eight codes).
-- `internal/dedup/application/service.go` — grants, `scopeFor`, the six use cases, `translate`.
+- `internal/dedup/application/service.go` — grants, `scopeFor`, the seven use cases (`GetCluster` added), `translate`.
 - `internal/dedup/application/commands.go`, `ports.go` — command and result shapes.
 - `internal/dedup/adapters/outbound/memory.go`, `keys.go` — not-found and
   conflict behaviour, cursor shape, the member reservation row.
@@ -128,7 +128,7 @@ projection the session already holds, never from a refusal.
 
 | Actor | What the platform can prove | What they reach |
 | --- | --- | --- |
-| Pipeline reader | Membership carrying `pipeline:read` (`GrantRead`, `service.go`; register `TENANT_ACCESS_IMPLEMENTATION_PLAN.md`) | `dedup.runs.get`, `dedup.clusters.list`, `dedup.proposals.list`. No verbs: a read-only membership sees the record and nothing that would fail. |
+| Pipeline reader | Membership carrying `pipeline:read` (`GrantRead`, `service.go`; register `TENANT_ACCESS_IMPLEMENTATION_PLAN.md`) | `dedup.runs.get`, `dedup.clusters.list`, `dedup.proposals.list` on HTTP routes, plus `GetCluster` in `application`. No verbs: a read-only membership sees the record and nothing that would fail. |
 | Pipeline operator | Membership carrying `pipeline:run` (`GrantRun`, `service.go`: "machine work: neither decides anything a person has to stand behind") | `dedup.runs.start` (Start a pass), `dedup.proposals.propose` (the harness stand-in for the model gateway). Not the reads: a run-only membership is refused on `ListClusters` (`slice_test.go`), so the POST body is its only view of the pass it started. |
 | Editor | Membership carrying `editorial:review` (`GrantReview`, `service.go`: "a merge changes what readers see, so it is an editorial act"). The actor recorded is `tctx.Subject` (`commands.go`; ADR-0024 decision 5). | Confirm or reject a proposal in `OPEN`. To see one it also needs `pipeline:read` (`ListProposals`, `service.go`); whether one membership carries both is Tenant Management's register, not this code. |
 | Chief editor | Nothing distinguishes them in code. A narrower grant is a WP-0.3 proposal with a named owner; G0 evidence row 5 is `No` (`G0.md`). | Same as Editor. |
@@ -300,8 +300,11 @@ Gaps with no use case behind them (named, not drawn):
 
 - `dedup.runs.list` (G-09): `DedupRunRepository` has no `List` (`ports.go`);
   "latest run" is not answerable.
-- `dedup.clusters.get` (G-08): `ClusterRepository.Load` exists (`ports.go`)
-  with no use case; the cluster detail screen renders the list item it holds.
+- `dedup.clusters.get` (G-08): `GetCluster` exists in `application` (`service.go`)
+  returning `ClusterView` (id, forming `runId`, primary member, full member
+  revisions, `decidedAt`) under `pipeline:read`, with no HTTP route or `cmd/`
+  handler wired yet; the cluster detail screen still renders the list item it
+  holds (`ClusterSummary`).
 - No single-proposal read: same shape as G-08.
 - No state filter on `ListProposals`: every state is returned (`memory.go`).
 
@@ -461,16 +464,20 @@ operator; ask Tenant Management) and neither says which check failed.
 ### Cluster detail
 
 - **Purpose.** One decision, rendered from the list item the page already
-  holds: there is no single-cluster read (G-08). Shows the primary and states
-  the rule that chose it (oldest, then lowest id), the members, the size.
-  Member revisions, `decidedAt` and the forming run are on the aggregate but
-  not on `ClusterSummary`. No verbs: a cluster cannot be edited, split or
-  unmerged; if a correction is ever needed that is an ADR, not a button.
-- **Reads.** The `dedup.clusters.list` item held by the list page.
+  holds until a route is wired over `GetCluster` (G-08 has the application use
+  case returning `ClusterView` with primary, member revisions, `decidedAt`, and
+  forming `runId`, with no HTTP route yet). Shows the primary and states the
+  rule that chose it (oldest, then lowest id), the members, and the size;
+  `ClusterSummary` does not yet include member revisions, `decidedAt`, or
+  `runId`. No verbs: a cluster cannot be edited, split or unmerged; if a
+  correction is ever needed that is an ADR, not a button.
+- **Reads.** The `dedup.clusters.list` item held by the list page (no HTTP
+  route exposes `GetCluster` yet).
 - **Commands.** None.
 - **Verbs by state.** No states; no verbs.
-- **Empty state.** "This cluster is not in the page the list loaded. There is
-  no single-cluster read (gap G-08); go back to the list and reload it."
+- **Empty state.** "This cluster is not in the page the list loaded. No HTTP
+  route exposes `GetCluster` yet (G-08 route pending); go back to the list and
+  reload it."
 - **Conflict state.** Not a state of this screen.
 - **Refusal copy.** As the clusters list.
 
@@ -538,7 +545,8 @@ operator; ask Tenant Management) and neither says which check failed.
 ### What has no screen
 
 - A runs list: no use case (G-09).
-- A cluster or proposal fetched by id: no use case.
+- An HTTP route for a single cluster or single proposal: `GetCluster` exists in
+  `application` with no HTTP route yet; single-proposal read has no use case.
 - Unmerge, split, edit a cluster, resume a pass: no transition, no method.
 - Any reader, comment or community surface: no context owns it.
 - Accessibility: no NFR row exists (the families are AVL, CAP, CMP, CST, DAT,
@@ -600,9 +608,9 @@ taken by drawing a screen.
 - **Path family**: `/v1/tenants/{tenantId}/...` (ADR-0022 decision 3) versus
   the catalogue's `/v1/dedup-runs` and `/v1/clusters`. Reported for Content
   too; not picked here.
-- **G-08 and G-09**: a single-cluster read and a runs list are gaps in the
-  disposition with no use case. Adding them is application work with its own
-  review, not a route drawn over `ClusterRepository.Load`.
+- **G-08 and G-09**: `dedup.runs.list` (G-09) has no use case. `GetCluster` now
+  exists in `internal/dedup/application` (G-08 application read), while exposing
+  an HTTP route for it remains separate owner work.
 - **Wire shapes missing what the aggregate holds** (P-14, DDD-003):
   `RunResult` without `terminalReason`, timestamps or cluster ids;
   `ProposalSummary` without revisions or timestamps; no state filter on

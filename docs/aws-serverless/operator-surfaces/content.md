@@ -80,7 +80,7 @@ admission, so a caller cannot learn its own membership by comparing errors.
 | Reader (`news:read`) | Membership carrying the grant | The listing by state and the single article, body included. No verbs |
 | The person a command names | Nothing. Every command body carries an `actorId` (200 bytes at most, `ParseActorId`); the use case parses it and the aggregate records it, and neither compares it with the admitted subject | Whatever the admitted membership reaches. The console fills the field with the operator's subject; the route accepts any well-formed string. Recorded in section 9 |
 | Model | Not a principal. A draft or revision carrying `model{provider, model, mode}` records model provenance in place of the actor (`provenanceFor`); an enrichment must carry it | Authorship of a revision, and a proposal against a `DRAFT` or `UNDER_REVIEW` article. Never a decision: `ProposeEnrichment` changes no state, and an approved or published article takes no proposal at all (`model_may_not_decide`). P-23, AI-005 |
-| System service | `IsSystem`: no membership, so no grants. `scopeFor` skips the grant check and confines the context to the scope it names; the comment says narrowing it to one command family "is not yet implemented here" | Today every command and both reads in the scope it names, provided the body names a well-formed `actorId`. Wider than P-07 intends; reported, not drawn as narrowed |
+| System service | `IsSystem`: no membership, so no grants. `scopeFor` confines the context to the tenant scope it names and enforces the admitted `CommandFamily` against `CMD-CNT-001` (`application.CommandFamilyContent`) | Every command and both reads in the tenant scope it names only when admitted with `CMD-CNT-001`; missing or foreign command families are refused flat with `not_admitted` (legacy family-less callers such as the reconciler and pipeline text helper are still accepted on `GrantRead` reads alone) |
 | Platform operator | `PlatformScope` | Nothing: "editorial work is tenant-owned; a platform context cannot act here" (`scopeFor`) |
 | Tenant admin | `tenant:memberships:admin` (Tenant Management) | No editorial aggregate; refused flat `403` |
 | Local console operator (harness) | ADR-0029 local development credential: subject and session, no authority (`test/localconsole/operator.go`; `localtoken.go`). Admission is Tenant Management's real use case over the store the console seeds at start (`test/localconsole/admission.go`): every configured subject is a member of every configured tenant, carrying `tenanttest.FullGrants` or, for a subject whose name contains "reader", only the `:read` grants | Both grants for an ordinary subject; `news:read` alone for a reader, who sees the pages and receives `not_admitted` on every verb |
@@ -257,7 +257,7 @@ any other `*domain.Error` as `invalid_request`, and anything else as
 | Code | Status | Message | From |
 | --- | --- | --- | --- |
 | `unauthenticated` | 401 | the request carries no verified principal | `httpauth.TenantContextFor`: no principal attached by the verifier. The only refusal that means re-authenticate |
-| `not_admitted` | 403 | the principal is not admitted to act on this resource | `httpauth` admission or `NewTenantContext` failure (that path's own fixed text is "the principal is not admitted to this tenant", same code); `application.ErrNotAdmitted` from `scopeFor` (unusable scope, platform scope, asserted tenant mismatch, missing grant on a non-system membership); `sk.ErrScopeMismatch`. Flat by design |
+| `not_admitted` | 403 | the principal is not admitted to act on this resource | `httpauth` admission or `NewTenantContext` failure (that path's own fixed text is "the principal is not admitted to this tenant", same code); `application.ErrNotAdmitted` from `scopeFor` (unusable scope, platform scope, asserted tenant mismatch, missing grant on a non-system membership, missing or wrong command family on a system context); `sk.ErrScopeMismatch`. Flat by design |
 | `article_not_found` | 404 | no such article | `application.ErrNotFound` from the repository, and from the defence in `mutate` and `GetArticle` when a loaded article is not in the admitted scope. Another tenant's article is the same answer |
 | `article_already_exists` | 409 | an article with that identifier already exists | `application.ErrAlreadyExists` from `Create` when the body supplied an `articleId` that collides |
 | `version_conflict` | 409 | the article has changed since the version this request names | `application.ErrVersionConflict` from `mutate` (compared before the aggregate runs) and from `Save`; `domain.ErrVersionConflict` from the aggregate's `guard` and from rehydration |
@@ -415,8 +415,12 @@ not the §8.3 dashboard.
   this repository (ADR-0007).
 - **A narrower grant for approval and publication.** WP-0.3, with a named
   owner; G0 evidence row 5 is `No`.
-- **The system principal's breadth.** P-07 intends one command family;
-  `scopeFor` implements none. Reported as wider than intent.
+- **The system principal's legacy read compatibility.** `scopeFor` enforces
+  `CMD-CNT-001` on all Content commands and rejects foreign command families on
+  reads, while still allowing empty-family `NewSystemTenantContext` callers on
+  `GrantRead` reads (`TestTenantIsolationSystemContextIsConfinedToTheScopeItNames`,
+  the editorial grant check, and the worker text helper) until those callers move
+  to `NewSystemTenantContextWithFamily`.
 - **Copy for this context's own codes in the console.** The review stage
   adds no `RefusalCopy()`, so nine codes show the generic line. Adding the
   operator's words is a stage change under the repeated-failure rule, not a

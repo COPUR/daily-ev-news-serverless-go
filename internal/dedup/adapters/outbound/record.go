@@ -39,6 +39,7 @@ type clusterRecord struct {
 	SchemaVersion int
 	TenantId      string
 	ClusterId     string
+	RunId         string
 	PrimaryId     string
 	PrimaryRev    uint64
 	Members       []memberRecord
@@ -151,6 +152,7 @@ func toClusterRecord(scope sk.DataScope, c domain.DuplicateCluster) (clusterReco
 	}
 	return clusterRecord{
 		SchemaVersion: schemaVersion, TenantId: tenant, ClusterId: c.Id().String(),
+		RunId:     c.RunId().String(),
 		PrimaryId: c.Primary().Id(), PrimaryRev: c.Primary().Revision(),
 		Members: members, DecidedAt: c.DecidedAt(),
 	}, nil
@@ -180,7 +182,21 @@ func fromClusterRecord(scope sk.DataScope, r clusterRecord) (domain.DuplicateClu
 		}
 		members = append(members, ref)
 	}
-	return domain.RehydrateCluster(scope, id, primary, members, r.DecidedAt)
+	cluster, err := domain.RehydrateCluster(scope, id, primary, members, r.DecidedAt)
+	if err != nil {
+		return domain.DuplicateCluster{}, err
+	}
+	if r.RunId != "" {
+		runId, err := domain.ParseRunId(r.RunId)
+		if err != nil {
+			return domain.DuplicateCluster{}, err
+		}
+		cluster, err = cluster.WithRunId(runId)
+		if err != nil {
+			return domain.DuplicateCluster{}, err
+		}
+	}
+	return cluster, nil
 }
 
 func toProposalRecord(scope sk.DataScope, p *domain.MergeProposal) (proposalRecord, error) {

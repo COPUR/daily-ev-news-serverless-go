@@ -60,7 +60,7 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		{"a port failure wrapped as refused", wrapped(application.ErrRefused, errors.New("the table is on fire")), http.StatusInternalServerError, codeInternalError},
 		{"refused alone", application.ErrRefused, http.StatusInternalServerError, codeInternalError},
 		{"misconfigured", application.ErrMisconfigured, http.StatusInternalServerError, codeInternalError},
-		{"already exists", application.ErrAlreadyExists, http.StatusInternalServerError, codeInternalError},
+		{"already exists", application.ErrAlreadyExists, http.StatusConflict, codeDuplicate},
 		{"invalid actor: a wiring defect, not an operator mistake", domain.ErrInvalidActor, http.StatusInternalServerError, codeInternalError},
 		{"invalid stage from storage", domain.ErrInvalidStage, http.StatusInternalServerError, codeInternalError},
 		{"unknown state from storage", domain.ErrUnknownState, http.StatusInternalServerError, codeInternalError},
@@ -98,7 +98,7 @@ func TestStatusForCoversTheClosedRefusalSet(t *testing.T) {
 		produced = append(produced, code)
 	}
 	sort.Strings(produced)
-	want := []string{codeIdempotencyConflict, codeIllegalTransition, codeInternalError, codeInvalidRequest, codeNotAdmitted, codeReasonRequired, codeRetryExhausted, codeRunNotFound, codeVersionConflict}
+	want := []string{codeDuplicate, codeIdempotencyConflict, codeIllegalTransition, codeInternalError, codeInvalidRequest, codeNotAdmitted, codeReasonRequired, codeRetryExhausted, codeRunNotFound, codeVersionConflict}
 	sort.Strings(want)
 	if strings.Join(produced, ",") != strings.Join(want, ",") {
 		t.Errorf("statusFor produces %v, want %v", produced, want)

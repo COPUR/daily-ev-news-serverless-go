@@ -28,6 +28,7 @@ type problem struct {
 const (
 	codeNotAdmitted         = "not_admitted"
 	codeRunNotFound         = "run_not_found"
+	codeDuplicate           = "duplicate"
 	codeVersionConflict     = "version_conflict"
 	codeIdempotencyConflict = "idempotency_conflict"
 	codeIllegalTransition   = "illegal_transition"
@@ -39,6 +40,7 @@ const (
 
 	messageNotAdmitted         = "the principal is not admitted to act on this resource"
 	messageRunNotFound         = "no such run"
+	messageDuplicate           = "a run with that identifier already exists"
 	messageVersionConflict     = "the run has changed since the version this request names"
 	messageIdempotencyConflict = "this idempotency key was already used for a different run; a new run needs a new key"
 	messageIllegalTransition   = "the run's state does not allow this operation"
@@ -73,6 +75,9 @@ func statusFor(err error) (int, problem) {
 
 	case errors.Is(err, application.ErrNotFound):
 		return http.StatusNotFound, problem{codeRunNotFound, messageRunNotFound}
+
+	case errors.Is(err, application.ErrAlreadyExists):
+		return http.StatusConflict, problem{codeDuplicate, messageDuplicate}
 
 	case errors.Is(err, domain.ErrIllegalTransition), errors.Is(err, domain.ErrStageNotMonotonic):
 		return http.StatusConflict, problem{codeIllegalTransition, messageIllegalTransition}

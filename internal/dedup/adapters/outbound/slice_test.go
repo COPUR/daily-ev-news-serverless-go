@@ -181,15 +181,25 @@ func TestTenantIsolationOnePassNeverSeesAnotherTenantsArticles(t *testing.T) {
 		if len(page.Items) != 1 {
 			t.Fatalf("%s sees %d clusters, want 1", fixture.Name, len(page.Items))
 		}
+		view, err := svc.GetCluster(context.Background(), fixture.Context, fixture.Tenant.String(), page.Items[0].Id)
+		if err != nil {
+			t.Fatalf("%s: GetCluster: %v", fixture.Name, err)
+		}
+		if view.Primary.ArticleId != page.Items[0].PrimaryId || view.RunId == "" || len(view.Members) != 2 {
+			t.Fatalf("%s: GetCluster view mismatch: %+v", fixture.Name, view)
+		}
 	}
 
-	// Tenant A cannot assert tenant B, and cannot read B's run.
+	// Tenant A cannot assert tenant B, and cannot read B's run or cluster.
 	if _, err := svc.ListClusters(context.Background(), p.A.Context, p.B.Tenant.String(), application.PageRequest{}); !errors.Is(err, application.ErrNotAdmitted) {
 		t.Errorf("tenant A listed tenant B's clusters: %v", err)
 	}
 	bPage, err := svc.ListClusters(context.Background(), p.B.Context, p.B.Tenant.String(), application.PageRequest{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := svc.GetCluster(context.Background(), p.A.Context, "", bPage.Items[0].Id); !errors.Is(err, application.ErrNotFound) {
+		t.Errorf("tenant A read tenant B's cluster: %v", err)
 	}
 	aRuns, err := store.Runs().Load(context.Background(), p.A.Scope, mustRunId(t, bPage.Items[0].Id))
 	if err == nil {

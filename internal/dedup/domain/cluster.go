@@ -16,6 +16,7 @@ const MinimumClusterSize = 2
 type DuplicateCluster struct {
 	scope   sk.DataScope
 	id      ClusterId
+	runId   RunId
 	primary ArticleRef
 	members []ArticleRef
 	decided time.Time
@@ -93,8 +94,18 @@ func RehydrateCluster(scope sk.DataScope, id ClusterId, primary ArticleRef, memb
 
 func (c DuplicateCluster) Scope() sk.DataScope  { return c.scope }
 func (c DuplicateCluster) Id() ClusterId        { return c.id }
+func (c DuplicateCluster) RunId() RunId         { return c.runId }
 func (c DuplicateCluster) Primary() ArticleRef  { return c.primary }
 func (c DuplicateCluster) DecidedAt() time.Time { return c.decided }
+
+// WithRunId records the dedup pass that formed this cluster.
+func (c DuplicateCluster) WithRunId(runId RunId) (DuplicateCluster, error) {
+	if runId.IsZero() {
+		return DuplicateCluster{}, newError(CodeInvalidId, "a cluster needs a forming run id")
+	}
+	c.runId = runId
+	return c, nil
+}
 
 // Members returns a copy, so a caller cannot add to a recorded decision.
 func (c DuplicateCluster) Members() []ArticleRef {

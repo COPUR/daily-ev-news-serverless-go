@@ -143,6 +143,13 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 	if err != nil {
 		return s.abandon(ctx, scope, run, domain.FailureCompareFailed, now)
 	}
+	for i := range clusters {
+		withRun, err := clusters[i].WithRunId(run.Id())
+		if err != nil {
+			return s.abandon(ctx, scope, run, domain.FailureCompareFailed, now)
+		}
+		clusters[i] = withRun
+	}
 	if err := s.clusters.SaveAll(ctx, scope, clusters); err != nil {
 		return s.abandon(ctx, scope, run, domain.FailureStoreFailed, now)
 	}
@@ -211,6 +218,27 @@ func (s *Service) ListClusters(ctx context.Context, tctx sk.TenantContext, asser
 		return ClusterPage{}, s.translate(err, "the decisions could not be listed")
 	}
 	return out, nil
+}
+
+// GetCluster reads one recorded decision.
+func (s *Service) GetCluster(ctx context.Context, tctx sk.TenantContext, assertedTenant, clusterId string) (ClusterView, error) {
+	scope, err := s.scopeFor(tctx, assertedTenant, GrantRead)
+	if err != nil {
+		return ClusterView{}, err
+	}
+	id, err := domain.ParseClusterId(clusterId)
+	if err != nil {
+		return ClusterView{}, wrapError(CodeInvalidCommand, err, "the request names no valid cluster id")
+	}
+	cluster, err := s.clusters.Load(ctx, scope, id)
+	if err != nil {
+		return ClusterView{}, s.translate(err, "the cluster could not be read")
+	}
+	// Defence in depth: refuse an adapter that returned another tenant's cluster.
+	if !cluster.Scope().Equal(scope) {
+		return ClusterView{}, newError(CodeNotFound, "the loaded cluster does not belong to the admitted scope")
+	}
+	return viewOf(cluster), nil
 }
 
 // ListProposals pages the questions a model has left open.
@@ -339,6 +367,25 @@ func resultOf(run *domain.DedupRun) RunResult {
 		CandidateCount: run.CandidateCount(),
 		ClusterCount:   run.ClusterCount(),
 		DuplicateCount: run.DuplicateCount(),
+	}
+}
+
+func viewOf(c domain.DuplicateCluster) ClusterView {
+	rawMembers := c.Members()
+	members := make([]ClusterMember, 0, len(rawMembers))
+	memberIds := make([]string, 0, len(rawMembers))
+	for _, m := range rawMembers {
+		members = append(members, ClusterMember{ArticleId: m.Id(), Revision: m.Revision()})
+		memberIds = append(memberIds, m.Id())
+	}
+	return ClusterView{
+		Id:        c.Id().String(),
+		RunId:     c.RunId().String(),
+		Primary:   ClusterMember{ArticleId: c.Primary().Id(), Revision: c.Primary().Revision()},
+		Members:   members,
+		MemberIds: memberIds,
+		Size:      c.Size(),
+		DecidedAt: c.DecidedAt(),
 	}
 }
 

@@ -27,6 +27,10 @@ const (
 	GrantRead sk.Grant = "news:read"
 	// GrantEditorial is required for every editorial mutation.
 	GrantEditorial sk.Grant = "editorial:review"
+
+	// CommandFamilyContent is the command family Content admits for system
+	// principals (CMD-CNT-001, ADR-0007 / DIA).
+	CommandFamilyContent = "CMD-CNT-001"
 )
 
 // Service is the Content and editorial use-case layer. It orchestrates; the
@@ -77,11 +81,28 @@ func (s *Service) scopeFor(tctx sk.TenantContext, asserted string, required sk.G
 		}
 	}
 	// A system principal has no membership, so it has no grants. Its authority
-	// is its service allowlist and the one command family it may issue, not a
-	// grant it could never hold. It is still confined to the scope it names,
-	// which is what TestTenantIsolationSystemContextIsConfinedToTheScopeItNames
-	// proves; narrowing it to a command family is not yet implemented here.
-	if !tctx.IsSystem() && !tctx.HasGrant(required) {
+	// is its service allowlist and the admitted command family
+	// (CommandFamilyContent) within the tenant scope it names; commands
+	// require CommandFamilyContent explicitly, while existing family-less read
+	// callers remain confined to scope until migrated to
+	// NewSystemTenantContextWithFamily, and any foreign command family is
+	// refused flat.
+	if tctx.IsSystem() {
+		family := tctx.CommandFamily()
+		if required == GrantRead {
+			if family != "" && family != CommandFamilyContent {
+				return sk.DataScope{}, newError(CodeNotAdmitted,
+					"system principal is not admitted for this command family")
+			}
+			return scope, nil
+		}
+		if family != CommandFamilyContent {
+			return sk.DataScope{}, newError(CodeNotAdmitted,
+				"system principal is not admitted for this command family")
+		}
+		return scope, nil
+	}
+	if !tctx.HasGrant(required) {
 		return sk.DataScope{}, newError(CodeNotAdmitted,
 			"the admitted membership does not carry the %s grant", required)
 	}

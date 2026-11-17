@@ -141,9 +141,14 @@ func (s *Service) StartRun(ctx context.Context, tctx sk.TenantContext, cmd Start
 	if !errors.Is(err, ErrAlreadyExists) {
 		return RunResult{}, s.translate(err, "the run could not be recorded")
 	}
-	// Someone else won the race with the same key. Read theirs.
+	// Someone else won the race — either with the same key or with a different
+	// key that already owns the named run id. Re-read by key to tell them
+	// apart: no row under this key means the run id collided.
 	existing, loadErr := s.runs.LoadByKey(ctx, scope, key)
 	if loadErr != nil {
+		if IsNotFound(loadErr) {
+			return RunResult{}, newError(CodeAlreadyExists, "a run with that identifier already exists")
+		}
 		return RunResult{}, s.translate(loadErr, "the run could not be read")
 	}
 	return replayOf(existing, named)

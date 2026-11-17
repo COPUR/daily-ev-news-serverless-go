@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"time"
 
 	"github.com/COPUR/daily-ev-news-serverless-go/internal/dedup/domain"
 	sk "github.com/COPUR/daily-ev-news-serverless-go/internal/sharedkernel"
@@ -80,6 +81,23 @@ type ClusterSummary struct {
 	PrimaryId string
 	MemberIds []string
 	Size      int
+}
+
+// ClusterMember is one article revision inside a recorded duplicate cluster.
+type ClusterMember struct {
+	ArticleId string
+	Revision  uint64
+}
+
+// ClusterView is the single-cluster read model returned by GetCluster.
+type ClusterView struct {
+	Id        string
+	RunId     string
+	Primary   ClusterMember
+	Members   []ClusterMember
+	MemberIds []string
+	Size      int
+	DecidedAt time.Time
 }
 
 // ProposalPage is one page of open questions.

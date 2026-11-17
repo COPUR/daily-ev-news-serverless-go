@@ -246,6 +246,10 @@ func TestTenantIsolationAPlatformContextCannotActOnATenantRoute(t *testing.T) {
 			_, err := r.svc.ListClusters(ctx, platform, tenanttest.TenantARaw, application.PageRequest{})
 			return err
 		},
+		"GetCluster": func() error {
+			_, err := r.svc.GetCluster(ctx, platform, tenanttest.TenantARaw, namedProposal)
+			return err
+		},
 		"ListProposals": func() error {
 			_, err := r.svc.ListProposals(ctx, platform, tenanttest.TenantARaw, application.PageRequest{})
 			return err

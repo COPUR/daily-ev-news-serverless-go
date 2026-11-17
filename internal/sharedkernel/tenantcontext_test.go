@@ -266,6 +266,12 @@ func TestNewSystemTenantContextIsAllowlisted(t *testing.T) {
 	if ctx.Subject() != string(sk.ServiceOutboxRelay) {
 		t.Errorf("Subject() = %q", ctx.Subject())
 	}
+	if ctx.CommandFamily() != "" {
+		t.Errorf("NewSystemTenantContext CommandFamily() = %q, want empty", ctx.CommandFamily())
+	}
+	if (sk.TenantContext{}).CommandFamily() != "" {
+		t.Errorf("zero TenantContext CommandFamily() = %q, want empty", (sk.TenantContext{}).CommandFamily())
+	}
 }
 
 func TestNewSystemTenantContextRefusesUnknownServicesAndUnsetScope(t *testing.T) {
@@ -273,6 +279,46 @@ func TestNewSystemTenantContextRefusesUnknownServicesAndUnsetScope(t *testing.T)
 		t.Errorf("unknown service accepted: %v", err)
 	}
 	if _, err := sk.NewSystemTenantContext(sk.ServiceOutboxRelay, sk.DataScope{}); !errors.Is(err, sk.ErrScopeMissing) {
+		t.Errorf("unset scope accepted: %v", err)
+	}
+}
+
+func TestNewSystemTenantContextWithFamilyCarriesTrimmedFamilyAndRefusesEmpty(t *testing.T) {
+	tenantScope := sk.TenantScope(sk.MustParseTenantId("tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H"))
+	for _, tc := range []struct {
+		name   string
+		scope  sk.DataScope
+		isPlat bool
+	}{
+		{name: "tenant", scope: tenantScope, isPlat: false},
+		{name: "platform", scope: sk.PlatformScope(), isPlat: true},
+	} {
+		ctx, err := sk.NewSystemTenantContextWithFamily(sk.ServiceReconciler, tc.scope, "  CMD-CNT-001  ")
+		if err != nil {
+			t.Fatalf("%s: NewSystemTenantContextWithFamily: %v", tc.name, err)
+		}
+		if !ctx.IsSystem() || ctx.Scope().IsPlatform() != tc.isPlat || !ctx.Scope().Equal(tc.scope) {
+			t.Errorf("%s: context mismatch system=%v scope=%v", tc.name, ctx.IsSystem(), ctx.Scope())
+		}
+		if ctx.Subject() != string(sk.ServiceReconciler) {
+			t.Errorf("%s: Subject() = %q", tc.name, ctx.Subject())
+		}
+		if got := ctx.CommandFamily(); got != "CMD-CNT-001" {
+			t.Errorf("%s: CommandFamily() = %q, want %q", tc.name, got, "CMD-CNT-001")
+		}
+	}
+
+	for _, empty := range []string{"", "   ", "\t\n"} {
+		if ctx, err := sk.NewSystemTenantContextWithFamily(sk.ServiceReconciler, tenantScope, empty); !errors.Is(err, sk.ErrSystemActorForbidden) {
+			t.Errorf("empty family %q: err = %v, want %v", empty, err, sk.ErrSystemActorForbidden)
+		} else if !ctx.IsZero() {
+			t.Errorf("empty family %q returned usable context %+v", empty, ctx)
+		}
+	}
+	if _, err := sk.NewSystemTenantContextWithFamily(sk.SystemService("whatever"), tenantScope, "CMD-CNT-001"); !errors.Is(err, sk.ErrSystemActorForbidden) {
+		t.Errorf("unknown service accepted: %v", err)
+	}
+	if _, err := sk.NewSystemTenantContextWithFamily(sk.ServiceReconciler, sk.DataScope{}, "CMD-CNT-001"); !errors.Is(err, sk.ErrScopeMissing) {
 		t.Errorf("unset scope accepted: %v", err)
 	}
 }

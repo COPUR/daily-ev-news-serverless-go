@@ -447,3 +447,48 @@ func TestTenantIsolationACursorIsNotAKeyIntoAnotherTenant(t *testing.T) {
 		t.Errorf("the cursor reached the port as %q", got.Cursor)
 	}
 }
+
+func TestTenantIsolationADuplicateRunIdConflictIsScopedToTheCallersTenant(t *testing.T) {
+	r := newRig(t)
+	a, b := tenanttest.TenantARaw, tenanttest.TenantBRaw
+	const keyA = "idem_a_111111111111111111"
+	const keyB = "idem_b_222222222222222222"
+	const keyFresh = "idem_f_333333333333333333"
+
+	// Tenant A claims namedRun under keyA.
+	r.startRun(a, map[string]any{"idempotencyKey": keyA, "runId": namedRun})
+
+	// Tenant B using the same namedRun with keyB succeeds in B's own scope.
+	r.principals.set(r.pair.B.Principal, nil)
+	startedB := r.startRun(b, map[string]any{"idempotencyKey": keyB, "runId": namedRun})
+	if startedB.RunId != namedRun || startedB.Reused {
+		t.Fatalf("tenant B start with same runId = %+v, want new run %s", startedB, namedRun)
+	}
+
+	// Tenant A reusing namedRun under a fresh key is refused with 409 duplicate.
+	r.principals.set(r.pair.A.Principal, nil)
+	resp, raw := r.do(http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": keyFresh, "runId": namedRun})
+	expectRefusal(t, resp, raw, http.StatusConflict, "duplicate")
+	for _, leak := range []string{namedRun, keyA, keyFresh, a, b, "workflow_"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("duplicate refusal leaked %q: %s", leak, raw)
+		}
+	}
+
+	// Tenant B asserting Tenant A's path stops at admission before duplicate detection.
+	r.principals.set(r.pair.B.Principal, nil)
+	resp, raw = r.do(http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": keyFresh, "runId": namedRun})
+	expectRefusal(t, resp, raw, http.StatusForbidden, "not_admitted")
+
+	// Platform context naming Tenant A stops at admission as well.
+	r.principals.set(r.pair.A.Principal, nil)
+	unscoped := r.pair.A.Admission
+	unscoped.Tenant = sk.TenantId{}
+	r.admission.set(map[string]sk.AdmissionDecision{r.pair.A.Principal.Subject: unscoped}, nil)
+	resp, raw = r.do(http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": keyFresh, "runId": namedRun})
+	expectRefusal(t, resp, raw, http.StatusForbidden, "not_admitted")
+
+	if r.store.runsIn(r.pair.A.Scope) != 1 || r.store.runsIn(r.pair.B.Scope) != 1 {
+		t.Errorf("run counts = A:%d B:%d, want 1, 1", r.store.runsIn(r.pair.A.Scope), r.store.runsIn(r.pair.B.Scope))
+	}
+}

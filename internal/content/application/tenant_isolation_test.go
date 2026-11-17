@@ -165,6 +165,149 @@ func TestTenantIsolationSystemContextIsConfinedToTheScopeItNames(t *testing.T) {
 	}
 }
 
+func TestTenantIsolationSystemCommandFamilyIsEnforced(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.draft(f.pair.A, sharedIdRaw)
+
+	sp := tenanttest.PairedSystem(t, sk.ServiceReconciler, application.CommandFamilyContent)
+
+	// Allowed family succeeds for Tenant A and Tenant B separately and stays confined.
+	if _, err := f.svc.Draft(ctx, sp.B.Context, application.DraftCommand{
+		ArticleId: sharedIdRaw, Headline: "Tenant B", Body: "Body B", Locale: "en", ActorId: "reconciler",
+	}); err != nil {
+		t.Fatalf("Draft with CMD-CNT-001 for Tenant B: %v", err)
+	}
+	gotA, err := f.svc.GetArticle(ctx, sp.A.Context, "", sharedIdRaw)
+	if err != nil || gotA.Headline == "Tenant B" {
+		t.Fatalf("Tenant A read mismatch: got=%+v err=%v", gotA, err)
+	}
+	gotB, err := f.svc.GetArticle(ctx, sp.B.Context, "", sharedIdRaw)
+	if err != nil || gotB.Headline != "Tenant B" {
+		t.Fatalf("Tenant B read mismatch: got=%+v err=%v", gotB, err)
+	}
+
+	// Platform scope with CMD-CNT-001 is still refused with ErrNotAdmitted.
+	beforeCalls := len(f.repo.calls)
+	if _, err := f.svc.Draft(ctx, sp.Platform.Context, application.DraftCommand{
+		Headline: "Platform", Body: "Body", Locale: "en", ActorId: "reconciler",
+	}); !errors.Is(err, application.ErrNotAdmitted) {
+		t.Errorf("platform system context Draft = %v, want ErrNotAdmitted", err)
+	}
+	if _, err := f.svc.GetArticle(ctx, sp.Platform.Context, "", sharedIdRaw); !errors.Is(err, application.ErrNotAdmitted) {
+		t.Errorf("platform system context GetArticle = %v, want ErrNotAdmitted", err)
+	}
+
+	// Legacy system context with empty family and foreign-family system contexts
+	// must be refused with ErrNotAdmitted before any storage call.
+	noFamilyA, err := sk.NewSystemTenantContext(sk.ServiceReconciler, f.pair.A.Scope)
+	if err != nil {
+		t.Fatalf("NewSystemTenantContext: %v", err)
+	}
+	wrongFamilyA := f.pair.A.SystemContext(t, sk.ServiceScheduler, "CMD-ACQ-002")
+	wrongFamilyB := f.pair.B.SystemContext(t, sk.ServiceOutboxRelay, "CMD-DED-001")
+
+	refusedCommands := func(t *testing.T, label string, actor sk.TenantContext) {
+		t.Helper()
+		checks := []struct {
+			name string
+			run  func() error
+		}{
+			{"Draft", func() error {
+				_, err := f.svc.Draft(ctx, actor, application.DraftCommand{
+					Headline: "h", Body: "b", Locale: "en", ActorId: "sys",
+				})
+				return err
+			}},
+			{"NormalizeRawItem", func() error {
+				_, err := f.svc.NormalizeRawItem(ctx, actor, application.NormalizeRawItemCommand{
+					RawItemId: "raw_2m9q4x7k3b8vn5htgpr61z", SourcePolicyId: "pol_1", SourceHash: tenanttest.SharedContentHash,
+					Headline: "h", Body: "b", Locale: "en", ActorId: "sys",
+				})
+				return err
+			}},
+			{"Revise", func() error {
+				_, err := f.svc.Revise(ctx, actor, application.ReviseCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, Headline: "h", Body: "b", Locale: "en", ActorId: "sys",
+				})
+				return err
+			}},
+			{"SubmitForReview", func() error {
+				_, err := f.svc.SubmitForReview(ctx, actor, application.SubmitForReviewCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "sys",
+				})
+				return err
+			}},
+			{"Reject", func() error {
+				_, err := f.svc.Reject(ctx, actor, application.RejectCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "sys", Reason: "no",
+				})
+				return err
+			}},
+			{"Approve", func() error {
+				_, err := f.svc.Approve(ctx, actor, application.ApproveCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, Revision: 1, ContentHash: tenanttest.SharedContentHash,
+					CoverAsset: coverRaw, ActorId: "sys",
+				})
+				return err
+			}},
+			{"WithdrawApproval", func() error {
+				_, err := f.svc.WithdrawApproval(ctx, actor, application.WithdrawApprovalCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "sys",
+				})
+				return err
+			}},
+			{"Publish", func() error {
+				_, err := f.svc.Publish(ctx, actor, application.PublishCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, PublishAt: f.pair.Now, ActorId: "sys",
+				})
+				return err
+			}},
+			{"Archive", func() error {
+				_, err := f.svc.Archive(ctx, actor, application.ArchiveCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, ActorId: "sys",
+				})
+				return err
+			}},
+			{"ProposeEnrichment", func() error {
+				_, err := f.svc.ProposeEnrichment(ctx, actor, application.ProposeEnrichmentCommand{
+					ArticleId: sharedIdRaw, ExpectedVersion: 1, Proposal: "p",
+					Model: application.ModelAttribution{Provider: "openai", Model: "gpt-4o", Mode: "assist"},
+				})
+				return err
+			}},
+		}
+		for _, tc := range checks {
+			if err := tc.run(); !errors.Is(err, application.ErrNotAdmitted) {
+				t.Errorf("%s %s = %v, want ErrNotAdmitted", label, tc.name, err)
+			}
+		}
+	}
+
+	refusedCommands(t, "no-family", noFamilyA)
+	refusedCommands(t, "wrong-family-A", wrongFamilyA)
+	refusedCommands(t, "wrong-family-B", wrongFamilyB)
+
+	for _, tc := range []struct {
+		name  string
+		actor sk.TenantContext
+	}{
+		{"wrong-family-A", wrongFamilyA},
+		{"wrong-family-B", wrongFamilyB},
+	} {
+		if _, err := f.svc.GetArticle(ctx, tc.actor, "", sharedIdRaw); !errors.Is(err, application.ErrNotAdmitted) {
+			t.Errorf("%s GetArticle = %v, want ErrNotAdmitted", tc.name, err)
+		}
+		if _, err := f.svc.ListByState(ctx, tc.actor, "", string(domain.StateDraft), application.PageRequest{}); !errors.Is(err, application.ErrNotAdmitted) {
+			t.Errorf("%s ListByState = %v, want ErrNotAdmitted", tc.name, err)
+		}
+	}
+
+	if len(f.repo.calls) != beforeCalls {
+		t.Errorf("refused system contexts reached storage (%d new calls)", len(f.repo.calls)-beforeCalls)
+	}
+}
+
 // Every outbound port is asked in the caller's scope, not a shared one.
 func TestTenantIsolationEveryPortCallCarriesTheCallersScope(t *testing.T) {
 	f := newFixture(t)

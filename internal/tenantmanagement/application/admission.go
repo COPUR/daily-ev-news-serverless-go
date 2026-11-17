@@ -215,7 +215,7 @@ func (s *AdmissionService) AdmitService(ctx context.Context, request ServiceAdmi
 	// The kernel checks the service against its own allowlist as well. Both
 	// checks must pass: ours says this service may act for this tenant, the
 	// kernel's says it is a service at all.
-	systemContext, err := sk.NewSystemTenantContext(request.Service, scope)
+	systemContext, err := sk.NewSystemTenantContextWithFamily(request.Service, scope, request.CommandFamily)
 	if err != nil {
 		return sk.TenantContext{}, newError(CodeServiceNotAllowlised, "kernel refused the system actor: %v", err)
 	}

@@ -149,6 +149,37 @@ var FullGrants = []sk.Grant{
 	"catalog:read", "catalog:admin",
 }
 
+// SystemPair is the Tenant A / Tenant B / Platform set for an allowlisted
+// system service confined to one command family.
+type SystemPair struct {
+	A        Fixture
+	B        Fixture
+	Platform Fixture
+}
+
+// PairedSystem builds paired Tenant A, Tenant B and Platform system fixtures
+// for an allowlisted service and command family.
+func PairedSystem(t testing.TB, service sk.SystemService, commandFamily string) SystemPair {
+	t.Helper()
+	p := Paired(t)
+	return SystemPair{
+		A:        Fixture{Name: p.A.Name, Tenant: p.A.Tenant, Scope: p.A.Scope, Context: p.A.SystemContext(t, service, commandFamily)},
+		B:        Fixture{Name: p.B.Name, Tenant: p.B.Tenant, Scope: p.B.Scope, Context: p.B.SystemContext(t, service, commandFamily)},
+		Platform: Fixture{Name: p.Platform.Name, Scope: p.Platform.Scope, Context: p.Platform.SystemContext(t, service, commandFamily)},
+	}
+}
+
+// SystemContext builds a system context confined to this fixture's scope and
+// the given command family.
+func (f Fixture) SystemContext(t testing.TB, service sk.SystemService, commandFamily string) sk.TenantContext {
+	t.Helper()
+	ctx, err := sk.NewSystemTenantContextWithFamily(service, f.Scope, commandFamily)
+	if err != nil {
+		t.Fatalf("tenanttest: building system context for %s (%s): %v", f.Name, commandFamily, err)
+	}
+	return ctx
+}
+
 // WithGrants returns the fixture's context carrying exactly these grants, so a
 // test can prove that a capability the membership does not have is refused.
 // Everything else about the admission is unchanged, which is the point: the

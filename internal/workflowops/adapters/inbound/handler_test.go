@@ -665,6 +665,34 @@ func TestStartRunWithTheSameKeyAndAnotherRunIdIs409AndNamesNothing(t *testing.T)
 	}
 }
 
+func TestStartRunWithACollidingRunIdUnderAFreshKeyIs409DuplicateAndNamesNothing(t *testing.T) {
+	r := newRig(t)
+	a := tenanttest.TenantARaw
+	r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
+
+	const freshKey = "idem_9v8b7n6m5k4j3h2g1f0d"
+	resp, raw := r.do(http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": freshKey, "runId": namedRun})
+	expectRefusal(t, resp, raw, http.StatusConflict, "duplicate")
+
+	body, logs := string(raw), r.logs.String()
+	for _, leak := range []string{namedRun, nightlyKey, freshKey, "workflow_"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("the refusal names %q: %s", leak, body)
+		}
+	}
+	for _, leak := range []string{namedRun, nightlyKey, freshKey} {
+		if strings.Contains(logs, leak) {
+			t.Errorf("the log names %q: %s", leak, logs)
+		}
+	}
+	if !strings.Contains(logs, `"errorCode":"duplicate"`) || !strings.Contains(logs, `"status":409`) {
+		t.Errorf("the log lacks the refusal: %s", logs)
+	}
+	if r.store.runsIn(r.pair.A.Scope) != 1 {
+		t.Errorf("tenant A holds %d runs after the refusal, want 1", r.store.runsIn(r.pair.A.Scope))
+	}
+}
+
 // --- runs.get and runs.list -----------------------------------------------------
 
 func TestGetRunAnswers200WithTheRunState(t *testing.T) {
@@ -995,6 +1023,10 @@ func TestEveryRefusalCodeIsReachable(t *testing.T) {
 		{"idempotency_conflict: the key already names a different run", http.StatusConflict, "idempotency_conflict", func(t *testing.T, r *rig) request {
 			r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
 			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": nightlyKey, "runId": unknownRun}}
+		}},
+		{"duplicate: a fresh key naming an existing run id", http.StatusConflict, "duplicate", func(t *testing.T, r *rig) request {
+			r.startRun(a, map[string]any{"idempotencyKey": nightlyKey, "runId": namedRun})
+			return request{http.MethodPost, runsPath(a), map[string]any{"idempotencyKey": "idem_9v8b7n6m5k4j3h2g1f0d", "runId": namedRun}}
 		}},
 		{"reason_required: failing a stage without saying why", http.StatusUnprocessableEntity, "reason_required", func(t *testing.T, r *rig) request {
 			started := r.startRun(a, startBody(nightlyKey))

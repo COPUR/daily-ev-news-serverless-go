@@ -123,6 +123,28 @@ func TestAStoredClusterIsRecheckedWhenItIsReadBack(t *testing.T) {
 	if _, err := domain.RehydrateCluster(sk.PlatformScope(), clusterId(t), first, members, t0); !errors.Is(err, domain.ErrInvalidScope) {
 		t.Error("a stored cluster rebuilt under the platform scope")
 	}
+
+	built, err := domain.RehydrateCluster(p.A.Scope, clusterId(t), first, members, t0)
+	if err != nil {
+		t.Fatalf("RehydrateCluster: %v", err)
+	}
+	runId, err := domain.ParseRunId("drn_4k7m2q9x3b8vn5htgpr61z")
+	if err != nil {
+		t.Fatalf("ParseRunId: %v", err)
+	}
+	withRun, err := built.WithRunId(runId)
+	if err != nil {
+		t.Fatalf("WithRunId: %v", err)
+	}
+	if withRun.RunId().String() != runId.String() {
+		t.Errorf("RunId() = %q, want %q", withRun.RunId().String(), runId.String())
+	}
+	if !built.RunId().IsZero() {
+		t.Errorf("WithRunId mutated value copy: original RunId = %q", built.RunId().String())
+	}
+	if _, err := built.WithRunId(domain.RunId{}); !errors.Is(err, domain.ErrInvalidId) {
+		t.Errorf("zero RunId accepted: %v", err)
+	}
 }
 
 // A candidate is only as good as what it offers the decision: an article, a

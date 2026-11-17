@@ -85,3 +85,29 @@ func TestPairedHappyPathPassesTheEpochFence(t *testing.T) {
 		t.Errorf("B: %v", err)
 	}
 }
+
+func TestTenantIsolationPairedSystemFixturesPreserveScopeAndCommandFamily(t *testing.T) {
+	const family = "CMD-CNT-001"
+	sp := tenanttest.PairedSystem(t, sk.ServiceReconciler, family)
+
+	if sp.A.Scope.Equal(sp.B.Scope) {
+		t.Fatal("A and B share a scope")
+	}
+	for _, f := range []tenanttest.Fixture{sp.A, sp.B} {
+		if !f.Context.IsSystem() {
+			t.Errorf("%s: IsSystem() = false", f.Name)
+		}
+		if !f.Context.Scope().IsTenant() || !f.Context.Scope().Equal(f.Scope) {
+			t.Errorf("%s: scope = %v, want %v", f.Name, f.Context.Scope(), f.Scope)
+		}
+		if got := f.Context.CommandFamily(); got != family {
+			t.Errorf("%s: CommandFamily() = %q, want %q", f.Name, got, family)
+		}
+	}
+	if !sp.Platform.Context.IsSystem() || !sp.Platform.Context.Scope().IsPlatform() {
+		t.Errorf("platform: system=%v scope=%v", sp.Platform.Context.IsSystem(), sp.Platform.Context.Scope())
+	}
+	if got := sp.Platform.Context.CommandFamily(); got != family {
+		t.Errorf("platform: CommandFamily() = %q, want %q", got, family)
+	}
+}

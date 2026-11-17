@@ -132,8 +132,75 @@ func TestAReplayNamingAMalformedRunIdIsAnInvalidCommand(t *testing.T) {
 		if !errors.Is(err, application.ErrInvalidCommand) {
 			t.Errorf("missesBefore=%d: a malformed run id on a replay answered %v, want %v", missesBefore, err, application.ErrInvalidCommand)
 		}
+		if runs.lookups != 0 {
+			t.Errorf("missesBefore=%d: a malformed command reached LoadByKey (%d calls)", missesBefore, runs.lookups)
+		}
 		if runs.creates != 0 {
 			t.Errorf("missesBefore=%d: a malformed command reached the create", missesBefore)
 		}
+	}
+}
+
+type collisionRuns struct {
+	stubRuns
+	firstErr  error
+	rereadErr error
+	lookups   int
+	creates   int
+}
+
+func (c *collisionRuns) LoadByKey(context.Context, sk.DataScope, domain.IdempotencyKey) (*domain.PipelineRun, error) {
+	c.lookups++
+	if c.lookups == 1 {
+		return nil, c.firstErr
+	}
+	return nil, c.rereadErr
+}
+
+func (c *collisionRuns) Create(context.Context, sk.DataScope, *domain.PipelineRun, []domain.Event) error {
+	c.creates++
+	return application.ErrAlreadyExists
+}
+
+func TestAnExplicitRunIdCollisionUnderAFreshKeyReturnsAlreadyExists(t *testing.T) {
+	p := tenanttest.Paired(t)
+	runs := &collisionRuns{firstErr: application.ErrNotFound, rereadErr: application.ErrNotFound}
+	svc, err := application.NewService(runs, sk.NewFixedClock(time.Now()), sk.NewSequentialIdGenerator())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.StartRun(context.Background(), p.A.Context, application.StartRunCommand{
+		IdempotencyKey: tenanttest.SharedIdempotencyKey,
+		RunId:          winnerRun,
+	})
+	if !errors.Is(err, application.ErrAlreadyExists) {
+		t.Fatalf("StartRun = %+v, %v; want %v", got, err, application.ErrAlreadyExists)
+	}
+	var refusal *application.Error
+	if !errors.As(err, &refusal) || refusal.Code != application.CodeAlreadyExists {
+		t.Fatalf("refusal code = %v, want %s", refusal, application.CodeAlreadyExists)
+	}
+	if strings.Contains(err.Error(), winnerRun) || strings.Contains(err.Error(), tenanttest.SharedIdempotencyKey) {
+		t.Errorf("refusal leaks identifier: %v", err)
+	}
+	if runs.lookups != 2 || runs.creates != 1 {
+		t.Errorf("calls = lookups:%d creates:%d, want 2, 1", runs.lookups, runs.creates)
+	}
+
+	// A genuine port failure on the race re-read must still translate as ErrRefused.
+	broken := &collisionRuns{firstErr: application.ErrNotFound, rereadErr: errors.New("table unreachable")}
+	svcBroken, err := application.NewService(broken, sk.NewFixedClock(time.Now()), sk.NewSequentialIdGenerator())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svcBroken.StartRun(context.Background(), p.A.Context, application.StartRunCommand{
+		IdempotencyKey: tenanttest.SharedIdempotencyKey,
+		RunId:          winnerRun,
+	}); !errors.Is(err, application.ErrRefused) {
+		t.Fatalf("port failure on race re-read = %v, want %v", err, application.ErrRefused)
+	}
+	if broken.lookups != 2 || broken.creates != 1 {
+		t.Errorf("broken calls = lookups:%d creates:%d, want 2, 1", broken.lookups, broken.creates)
 	}
 }

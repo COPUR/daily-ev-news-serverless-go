@@ -358,12 +358,16 @@ func TestAdmitActorProducesAUsableDecision(t *testing.T) {
 	if !built.HasGrant("news:read") {
 		t.Fatal("and carries the membership's grants")
 	}
+	if built.CommandFamily() != "" {
+		t.Fatalf("membership context must carry empty command family, got %q", built.CommandFamily())
+	}
 }
 
 // The same for the system branch, which returns a context rather than a
 // decision. A service holds no membership and can hold no tenant grants, so
 // there is nothing for a decision's subject and membership version to say; the
-// context it gets back must carry the admitted scope and nothing more.
+// context it gets back must carry the admitted scope, service identity and
+// admitted command family.
 func TestAdmitServiceProducesAUsableSystemContext(t *testing.T) {
 	t.Parallel()
 	service, reg := newService(t)
@@ -383,8 +387,53 @@ func TestAdmitServiceProducesAUsableSystemContext(t *testing.T) {
 	if built.Subject() != string(serviceName) {
 		t.Fatalf("subject: got %q", built.Subject())
 	}
+	if built.CommandFamily() != family {
+		t.Fatalf("command family: got %q, want %q", built.CommandFamily(), family)
+	}
 	if built.MembershipVersion() != 0 || built.TenantGrants().Len() != 0 {
 		t.Fatal("a service carries no membership and no tenant grants")
+	}
+}
+
+func TestTenantIsolationAdmitServicePreservesScopeAndCommandFamily(t *testing.T) {
+	t.Parallel()
+	service, reg := newService(t)
+	scopeA := seed(t, reg, tt.TenantA(), tt.SubjectA)
+	scopeB := seed(t, reg, tt.TenantB(), tt.SubjectB)
+	const contentFamily = "CMD-CNT-001"
+	reg.allowed[scopeB.String()+"|"+string(serviceName)+"|"+contentFamily] = true
+
+	ctxA, err := service.AdmitService(context.Background(), serviceRequest(t, tt.TenantA()))
+	if err != nil {
+		t.Fatalf("tenant A admission: %v", err)
+	}
+	if !ctxA.Scope().Equal(scopeA) || ctxA.CommandFamily() != family {
+		t.Fatalf("tenant A context = (%v, %q), want (%v, %q)", ctxA.Scope(), ctxA.CommandFamily(), scopeA, family)
+	}
+
+	reqB := serviceRequest(t, tt.TenantB())
+	reqB.CommandFamily = contentFamily
+	ctxB, err := service.AdmitService(context.Background(), reqB)
+	if err != nil {
+		t.Fatalf("tenant B admission: %v", err)
+	}
+	if !ctxB.Scope().Equal(scopeB) || ctxB.CommandFamily() != contentFamily {
+		t.Fatalf("tenant B context = (%v, %q), want (%v, %q)", ctxB.Scope(), ctxB.CommandFamily(), scopeB, contentFamily)
+	}
+	if ctxB.AssertTenant(tt.TenantARaw) == nil {
+		t.Fatal("tenant B system context must not assert tenant A")
+	}
+
+	wrongForA := serviceRequest(t, tt.TenantA())
+	wrongForA.CommandFamily = contentFamily
+	if _, err := service.AdmitService(context.Background(), wrongForA); !errors.Is(err, ErrServiceNotAllowlisted) {
+		t.Fatalf("cross-tenant allowlisted family accepted for tenant A: %v", err)
+	}
+
+	blankFamily := serviceRequest(t, tt.TenantA())
+	blankFamily.CommandFamily = "   "
+	if _, err := service.AdmitService(context.Background(), blankFamily); !errors.Is(err, ErrUnverifiedPrincipal) {
+		t.Fatalf("blank command family: got %v, want %v", err, ErrUnverifiedPrincipal)
 	}
 }
 

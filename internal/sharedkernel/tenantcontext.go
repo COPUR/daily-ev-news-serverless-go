@@ -1,6 +1,9 @@
 package sharedkernel
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Lifecycle is a tenant account's state. A request for a tenant that is not
 // active stops before any business code runs.
@@ -87,6 +90,7 @@ type TenantContext struct {
 	placement          string
 	admittedAt         time.Time
 	system             bool
+	commandFamily      string
 	grants             GrantSet
 }
 
@@ -164,6 +168,23 @@ func NewSystemTenantContext(service SystemService, scope DataScope) (TenantConte
 	return TenantContext{scope: scope, subject: string(service), system: true}, nil
 }
 
+// NewSystemTenantContextWithFamily builds a system context for an allowlisted
+// service confined to one admitted command family. It fails closed on an empty
+// command family, leaving [NewSystemTenantContext] as the explicit legacy path
+// for family-less system callers.
+func NewSystemTenantContextWithFamily(service SystemService, scope DataScope, commandFamily string) (TenantContext, error) {
+	ctx, err := NewSystemTenantContext(service, scope)
+	if err != nil {
+		return TenantContext{}, err
+	}
+	family := strings.TrimSpace(commandFamily)
+	if family == "" {
+		return TenantContext{}, newError(CodeSystemActorForbidden, "system command family is required")
+	}
+	ctx.commandFamily = family
+	return ctx, nil
+}
+
 // Scope is the data scope every port call made under this context must carry.
 func (c TenantContext) Scope() DataScope { return c.scope }
 
@@ -195,6 +216,16 @@ func (c TenantContext) AdmittedAt() time.Time { return c.admittedAt }
 
 // IsSystem reports an allowlisted service rather than an actor.
 func (c TenantContext) IsSystem() bool { return c.system }
+
+// CommandFamily returns the command family the system context was admitted for,
+// or empty for membership contexts, zero contexts, and legacy family-less
+// system contexts.
+func (c TenantContext) CommandFamily() string {
+	if !c.system {
+		return ""
+	}
+	return c.commandFamily
+}
 
 // IsZero reports the unusable zero context.
 func (c TenantContext) IsZero() bool { return c.scope.Kind() == scopeUnset && c.subject == "" }

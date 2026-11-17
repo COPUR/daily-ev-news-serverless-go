@@ -18,7 +18,7 @@
 //
 // A [TenantContext] is constructed only by [NewTenantContext], from a verified
 // [Principal] together with Tenant Management's [AdmissionDecision], or by
-// [NewSystemTenantContext] for an allowlisted service. Nothing downstream
+// [NewSystemTenantContext] or [NewSystemTenantContextWithFamily] for an allowlisted service. Nothing downstream
 // reconstructs one. A tenant value arriving in a path, header, body, object key
 // or model output is at most a consistency assertion, checked with
 // [TenantContext.AssertTenant]; it is never a source of authority.
