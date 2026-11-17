@@ -73,15 +73,20 @@ func ToIntegrationEvent(scope sk.DataScope, origin Origin, eventId string, e dom
 		}
 	case domain.RunFailed:
 		// A failed pass decided nothing, so its cluster and duplicate counts
-		// are zero. The reason is one of the fixed strings the application
-		// records (never input or article text), which is why it may travel
-		// under the "internal" classification.
+		// are zero. The reason is validated against the closed domain enum
+		// (never input or article text), which is why it may travel under the
+		// "internal" classification.
+		if !fact.Reason.IsValid() {
+			return Publication{}, false, &KeyError{
+				detail: "a failed dedup fact carries a reason outside the closed failure vocabulary",
+			}
+		}
 		payload = events.DedupRunCompletedV1{
 			RunId:          fact.AggregateId(),
 			ThresholdBits:  fact.ThresholdBits,
 			CandidateCount: fact.CandidateCount,
 			Outcome:        domain.StateFailed.String(),
-			TerminalReason: fact.Reason,
+			TerminalReason: fact.Reason.String(),
 		}
 	default:
 		return Publication{}, false, nil

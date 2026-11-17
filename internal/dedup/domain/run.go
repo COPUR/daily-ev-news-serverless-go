@@ -65,6 +65,52 @@ func ParseRunState(raw string) (RunState, error) {
 
 func (s RunState) String() string { return string(s) }
 
+// FailureReason is why a dedup pass stopped without deciding. It is a closed
+// vocabulary so consumers can branch on it reliably and no free text can ever
+// travel on an internal integration fact.
+type FailureReason string
+
+const (
+	// FailureCandidatesUnreadable means reading candidates from the source port failed.
+	FailureCandidatesUnreadable FailureReason = "CANDIDATES_UNREADABLE"
+	// FailureCompareFailed means comparing or clustering the loaded candidates failed.
+	FailureCompareFailed FailureReason = "COMPARE_FAILED"
+	// FailureStoreFailed means persisting the decided clusters failed.
+	FailureStoreFailed FailureReason = "STORE_FAILED"
+)
+
+var failureReasons = map[FailureReason]struct{}{
+	FailureCandidatesUnreadable: {},
+	FailureCompareFailed:        {},
+	FailureStoreFailed:          {},
+}
+
+// AllFailureReasons returns every closed failure reason in canonical order.
+func AllFailureReasons() []FailureReason {
+	return []FailureReason{
+		FailureCandidatesUnreadable,
+		FailureCompareFailed,
+		FailureStoreFailed,
+	}
+}
+
+// ParseFailureReason validates a failure reason read back from storage or a boundary.
+func ParseFailureReason(raw string) (FailureReason, error) {
+	r := FailureReason(raw)
+	if _, ok := failureReasons[r]; !ok {
+		return "", newError(CodeInvalidFailureReason, "a dedup failure reason is not one of the closed reasons")
+	}
+	return r, nil
+}
+
+// IsValid reports whether the reason belongs to the closed vocabulary.
+func (r FailureReason) IsValid() bool {
+	_, ok := failureReasons[r]
+	return ok
+}
+
+func (r FailureReason) String() string { return string(r) }
+
 // RunId identifies one pass.
 type RunId struct{ value string }
 
@@ -93,7 +139,7 @@ type DedupRun struct {
 	candidateCount uint32
 	clusters       []ClusterId
 	duplicates     uint32
-	terminalReason string
+	terminalReason FailureReason
 	version        uint64
 	acceptedAt     time.Time
 	updatedAt      time.Time
@@ -124,7 +170,7 @@ func AcceptRun(scope sk.DataScope, id RunId, threshold Threshold, now time.Time)
 func RehydrateRun(
 	scope sk.DataScope, id RunId, state RunState, threshold Threshold,
 	candidateCount uint32, clusters []ClusterId, duplicates uint32,
-	terminalReason string, version uint64, acceptedAt, updatedAt time.Time,
+	terminalReason FailureReason, version uint64, acceptedAt, updatedAt time.Time,
 ) (*DedupRun, error) {
 	if err := requireTenantScope(scope); err != nil {
 		return nil, err
@@ -144,8 +190,11 @@ func RehydrateRun(
 	if candidateCount > MaxCandidatesPerRun {
 		return nil, newError(CodeClusterTooSmall, "a stored run considered more candidates than one pass allows")
 	}
-	if state == StateFailed && terminalReason == "" {
-		return nil, newError(CodeIllegalTransition, "a failed run records why")
+	if state == StateFailed && !terminalReason.IsValid() {
+		return nil, newError(CodeInvalidFailureReason, "a failed run records a closed failure reason")
+	}
+	if state != StateFailed && terminalReason != "" {
+		return nil, newError(CodeInvalidFailureReason, "only a failed run carries a failure reason")
 	}
 	if uint32(len(clusters)) > candidateCount {
 		return nil, newError(CodeInvalidMember, "a stored run holds more clusters than it had candidates")
@@ -158,17 +207,17 @@ func RehydrateRun(
 	}, nil
 }
 
-func (r *DedupRun) Scope() sk.DataScope    { return r.scope }
-func (r *DedupRun) Id() RunId              { return r.id }
-func (r *DedupRun) State() RunState        { return r.state }
-func (r *DedupRun) Threshold() Threshold   { return r.threshold }
-func (r *DedupRun) CandidateCount() uint32 { return r.candidateCount }
-func (r *DedupRun) ClusterCount() uint32   { return uint32(len(r.clusters)) }
-func (r *DedupRun) DuplicateCount() uint32 { return r.duplicates }
-func (r *DedupRun) TerminalReason() string { return r.terminalReason }
-func (r *DedupRun) Version() uint64        { return r.version }
-func (r *DedupRun) AcceptedAt() time.Time  { return r.acceptedAt }
-func (r *DedupRun) UpdatedAt() time.Time   { return r.updatedAt }
+func (r *DedupRun) Scope() sk.DataScope           { return r.scope }
+func (r *DedupRun) Id() RunId                     { return r.id }
+func (r *DedupRun) State() RunState               { return r.state }
+func (r *DedupRun) Threshold() Threshold          { return r.threshold }
+func (r *DedupRun) CandidateCount() uint32        { return r.candidateCount }
+func (r *DedupRun) ClusterCount() uint32          { return uint32(len(r.clusters)) }
+func (r *DedupRun) DuplicateCount() uint32        { return r.duplicates }
+func (r *DedupRun) TerminalReason() FailureReason { return r.terminalReason }
+func (r *DedupRun) Version() uint64               { return r.version }
+func (r *DedupRun) AcceptedAt() time.Time         { return r.acceptedAt }
+func (r *DedupRun) UpdatedAt() time.Time          { return r.updatedAt }
 
 // Clusters returns a copy of the decisions this pass produced.
 func (r *DedupRun) Clusters() []ClusterId { return append([]ClusterId{}, r.clusters...) }
@@ -238,13 +287,13 @@ func (r *DedupRun) Complete(clusters []DuplicateCluster, now time.Time) ([]Event
 	}), nil
 }
 
-// Fail stops a pass for a recorded reason, deciding nothing.
-func (r *DedupRun) Fail(reason string, now time.Time) ([]Event, error) {
+// Fail stops a pass for a closed reason, deciding nothing.
+func (r *DedupRun) Fail(reason FailureReason, now time.Time) ([]Event, error) {
 	if err := CheckRunTransition(r.state, StateFailed); err != nil {
 		return nil, err
 	}
-	if reason == "" {
-		return nil, newError(CodeIllegalTransition, "a failed run records why, so an operator is not left guessing")
+	if !reason.IsValid() {
+		return nil, newError(CodeInvalidFailureReason, "a failed run records a closed failure reason, so an operator is not left guessing")
 	}
 	r.terminalReason = reason
 	r.clusters = nil

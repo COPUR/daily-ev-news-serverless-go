@@ -145,6 +145,85 @@ func TestAListingIsBoundedByTheServiceNotTheCaller(t *testing.T) {
 	}
 }
 
+// Each abandon path records a closed FailureReason from the domain vocabulary
+// and returns ErrRefused with the run in StateFailed.
+func TestAbandonRecordsClosedFailureReasons(t *testing.T) {
+	p := tenanttest.Paired(t)
+	now := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+
+	cand := func(id string, url string) domain.Candidate {
+		ref, err := domain.NewArticleRef(id, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canon, err := domain.Canonicalize(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := domain.NewCandidate(ref, canon, domain.ComputeFingerprint("Corridor opens", "Body"), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	dup := cand("art_2m9q4x7k3b8vn5htgpr61z", "https://news.example/a")
+	pair := []domain.Candidate{
+		cand("art_2m9q4x7k3b8vn5htgpr61z", "https://news.example/a"),
+		cand("art_7h3k9m2q4x8vn5btgpr61z", "https://news.example/a?utm_source=x"),
+	}
+
+	for _, tc := range []struct {
+		name       string
+		candidates stubCandidates
+		clusters   stubClusters
+		wantReason domain.FailureReason
+	}{
+		{
+			name:       "candidates unreadable",
+			candidates: stubCandidates{err: errors.New("projection unavailable")},
+			wantReason: domain.FailureCandidatesUnreadable,
+		},
+		{
+			name:       "compare failed",
+			candidates: stubCandidates{items: []domain.Candidate{dup, dup}},
+			wantReason: domain.FailureCompareFailed,
+		},
+		{
+			name:       "store failed",
+			candidates: stubCandidates{items: pair},
+			clusters:   stubClusters{saveAllErr: errors.New("table unavailable")},
+			wantReason: domain.FailureStoreFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := &recordingRuns{}
+			svc, err := application.NewService(runs, tc.clusters, stubProposals{}, tc.candidates,
+				sk.NewFixedClock(now), sk.NewSequentialIdGenerator())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := svc.RunDedup(context.Background(), p.A.Context, application.RunDedupCommand{})
+			if !errors.Is(err, application.ErrRefused) {
+				t.Fatalf("RunDedup = %v, want ErrRefused", err)
+			}
+			if result.State != domain.StateFailed.String() {
+				t.Errorf("result.State = %q, want FAILED", result.State)
+			}
+			if runs.savedRun == nil || runs.savedRun.TerminalReason() != tc.wantReason {
+				t.Fatalf("saved run terminal reason = %q, want %q", runs.savedRun.TerminalReason(), tc.wantReason)
+			}
+			if len(runs.savedEvents) != 1 {
+				t.Fatalf("saved %d events on fail, want 1", len(runs.savedEvents))
+			}
+			failed, ok := runs.savedEvents[0].(domain.RunFailed)
+			if !ok || failed.Reason != tc.wantReason {
+				t.Errorf("saved event = %#v, want RunFailed with %q", runs.savedEvents[0], tc.wantReason)
+			}
+		})
+	}
+}
+
 // --- stubs ---------------------------------------------------------------------
 
 type stubRuns struct{ createErr error }
@@ -159,13 +238,25 @@ func (s stubRuns) Save(context.Context, sk.DataScope, *domain.DedupRun, uint64, 
 	return nil
 }
 
-type stubClusters struct{}
+type recordingRuns struct {
+	stubRuns
+	savedRun    *domain.DedupRun
+	savedEvents []domain.Event
+}
+
+func (r *recordingRuns) Save(_ context.Context, _ sk.DataScope, run *domain.DedupRun, _ uint64, events []domain.Event) error {
+	r.savedRun = run
+	r.savedEvents = events
+	return nil
+}
+
+type stubClusters struct{ saveAllErr error }
 
 func (stubClusters) Load(context.Context, sk.DataScope, domain.ClusterId) (domain.DuplicateCluster, error) {
 	return domain.DuplicateCluster{}, application.ErrNotFound
 }
-func (stubClusters) SaveAll(context.Context, sk.DataScope, []domain.DuplicateCluster) error {
-	return nil
+func (s stubClusters) SaveAll(context.Context, sk.DataScope, []domain.DuplicateCluster) error {
+	return s.saveAllErr
 }
 func (stubClusters) List(context.Context, sk.DataScope, application.PageRequest) (application.ClusterPage, error) {
 	return application.ClusterPage{}, nil
@@ -206,8 +297,11 @@ func (r *recordingProposals) List(ctx context.Context, scope sk.DataScope, page 
 	return application.ProposalPage{}, nil
 }
 
-type stubCandidates struct{}
+type stubCandidates struct {
+	items []domain.Candidate
+	err   error
+}
 
-func (stubCandidates) Candidates(context.Context, sk.DataScope, int) ([]domain.Candidate, error) {
-	return nil, nil
+func (c stubCandidates) Candidates(context.Context, sk.DataScope, int) ([]domain.Candidate, error) {
+	return c.items, c.err
 }

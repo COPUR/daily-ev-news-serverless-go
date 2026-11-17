@@ -22,7 +22,7 @@ import (
 // sharedRunId is the run id both tenants use, so only scope separates them.
 const sharedRunId = "drn_4k7m2q9x3b8vn5htgpr61z"
 
-const failureReason = "the candidates could not be compared"
+const failureReason = domain.FailureCompareFailed
 
 func failedOrigin() outbound.Origin {
 	return outbound.Origin{Placement: tenanttest.CellPrimary, AuthorityEpoch: 1, TenantEpoch: 1}
@@ -31,6 +31,10 @@ func failedOrigin() outbound.Origin {
 // failedRun admits a pass under threshold bits, optionally starts it over n
 // candidates, and fails it. It returns the run and its RunFailed fact.
 func failedRun(t *testing.T, scope sk.DataScope, bits int, start bool, n uint32) (*domain.DedupRun, domain.RunFailed) {
+	return failedRunWithReason(t, scope, bits, start, n, failureReason)
+}
+
+func failedRunWithReason(t *testing.T, scope sk.DataScope, bits int, start bool, n uint32, reason domain.FailureReason) (*domain.DedupRun, domain.RunFailed) {
 	t.Helper()
 	id, err := domain.ParseRunId(sharedRunId)
 	if err != nil {
@@ -49,7 +53,7 @@ func failedRun(t *testing.T, scope sk.DataScope, bits int, start bool, n uint32)
 			t.Fatalf("Start: %v", err)
 		}
 	}
-	facts, err := run.Fail(failureReason, at.Add(2*time.Minute))
+	facts, err := run.Fail(reason, at.Add(2*time.Minute))
 	if err != nil {
 		t.Fatalf("Fail: %v", err)
 	}
@@ -94,7 +98,7 @@ func TestAFailedPassIsAnnouncedOnEVTDED001(t *testing.T) {
 			want := events.DedupRunCompletedV1{
 				RunId: sharedRunId, ThresholdBits: 5, CandidateCount: tc.candidates,
 				ClusterCount: 0, DuplicateCount: 0,
-				Outcome: "FAILED", TerminalReason: failureReason,
+				Outcome: "FAILED", TerminalReason: failureReason.String(),
 			}
 			if got, ok := publication.Payload.(events.DedupRunCompletedV1); !ok || got != want {
 				t.Errorf("the payload is %+v, want %+v", publication.Payload, want)
@@ -160,7 +164,7 @@ func TestAPassThatCannotReadItsCandidatesIsAnnouncedAsFailed(t *testing.T) {
 	}
 	want := events.DedupRunCompletedV1{
 		RunId: result.RunId, ThresholdBits: domain.DefaultThresholdBits, CandidateCount: 0,
-		Outcome: "FAILED", TerminalReason: "the candidate source was unreadable",
+		Outcome: "FAILED", TerminalReason: "CANDIDATES_UNREADABLE",
 	}
 	if got, ok := crossed[0].Payload.(events.DedupRunCompletedV1); !ok || got != want {
 		t.Errorf("the payload is %+v, want %+v", crossed[0].Payload, want)
@@ -235,6 +239,8 @@ func TestTenantIsolationAFailedPassIsAnnouncedOnlyUnderItsOwnTenant(t *testing.T
 		var keyErr *outbound.KeyError
 		if !errors.As(err, &keyErr) {
 			t.Errorf("%s: error %v, want a KeyError", tc.name, err)
+		} else if keyErr == outbound.ErrUnscoped {
+			t.Errorf("%s: got ErrUnscoped (%v), want scope-mismatch KeyError", tc.name, err)
 		}
 		if ok || !reflect.DeepEqual(publication, outbound.Publication{}) {
 			t.Errorf("%s: something was published: %+v", tc.name, publication)
@@ -263,5 +269,74 @@ func TestTenantIsolationAFailedPassIsAnnouncedOnlyUnderItsOwnTenant(t *testing.T
 		if got, ok := publication.Payload.(events.DedupRunCompletedV1); !ok || got.Outcome != "FAILED" {
 			t.Errorf("%s: the payload is %+v", tc.fixture.Name, publication.Payload)
 		}
+	}
+}
+
+// AC-7.2: every closed FailureReason translates to its documented canonical
+// string on EVT-DED-001, and a synthetic fact outside the closed vocabulary is
+// refused at the boundary.
+func TestEveryFailureReasonTranslatesToItsDocumentedCanonicalString(t *testing.T) {
+	p := tenanttest.Paired(t)
+	documented := map[domain.FailureReason]string{
+		domain.FailureCandidatesUnreadable: "CANDIDATES_UNREADABLE",
+		domain.FailureCompareFailed:        "COMPARE_FAILED",
+		domain.FailureStoreFailed:          "STORE_FAILED",
+	}
+	all := domain.AllFailureReasons()
+	if len(all) != len(documented) {
+		t.Fatalf("AllFailureReasons has %d values, documented map has %d", len(all), len(documented))
+	}
+	for _, reason := range all {
+		wantReason, ok := documented[reason]
+		if !ok {
+			t.Fatalf("undocumented FailureReason %q", reason)
+		}
+		_, failed := failedRunWithReason(t, p.A.Scope, domain.DefaultThresholdBits, true, 2, reason)
+		pub, published, err := outbound.ToIntegrationEvent(p.A.Scope, failedOrigin(), "evt_1", failed)
+		if err != nil || !published {
+			t.Fatalf("%s: ToIntegrationEvent = published=%v err=%v", reason, published, err)
+		}
+		payload, ok := pub.Payload.(events.DedupRunCompletedV1)
+		if !ok {
+			t.Fatalf("%s: payload type = %T", reason, pub.Payload)
+		}
+		if payload.Outcome != "FAILED" || payload.TerminalReason != wantReason ||
+			payload.ClusterCount != 0 || payload.DuplicateCount != 0 {
+			t.Errorf("%s: payload = %+v, want TerminalReason %q", reason, payload, wantReason)
+		}
+	}
+
+	// Even if a caller builds a synthetic RunFailed bypassing DedupRun.Fail,
+	// the outbound translator refuses an unclosed reason.
+	_, legitimate := failedRun(t, p.A.Scope, domain.DefaultThresholdBits, true, 2)
+	legitimate.Reason = domain.FailureReason("free text from caller")
+	pub, published, err := outbound.ToIntegrationEvent(p.A.Scope, failedOrigin(), "evt_1", legitimate)
+	var keyErr *outbound.KeyError
+	if !errors.As(err, &keyErr) || published || !reflect.DeepEqual(pub, outbound.Publication{}) {
+		t.Errorf("unclosed RunFailed.Reason crossed boundary: pub=%+v published=%v err=%v", pub, published, err)
+	}
+}
+
+// A stored failed run round-trips its closed FailureReason through runRecord
+// without changing the stored record shape or key.
+func TestAStoredFailedRunRoundTripsItsFailureReason(t *testing.T) {
+	p := tenanttest.Paired(t)
+	store := outbound.NewStore()
+	svc := service(t, store, candidates{err: errors.New("projection unavailable")})
+
+	result, err := svc.RunDedup(context.Background(), p.A.Context, application.RunDedupCommand{})
+	if !errors.Is(err, application.ErrRefused) {
+		t.Fatalf("RunDedup = %v, want ErrRefused", err)
+	}
+	id, err := domain.ParseRunId(result.RunId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Runs().Load(context.Background(), p.A.Scope, id)
+	if err != nil {
+		t.Fatalf("Runs.Load: %v", err)
+	}
+	if stored.State() != domain.StateFailed || stored.TerminalReason() != domain.FailureCandidatesUnreadable {
+		t.Errorf("loaded run = state %s reason %q, want FAILED / CANDIDATES_UNREADABLE", stored.State(), stored.TerminalReason())
 	}
 }

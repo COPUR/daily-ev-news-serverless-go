@@ -85,7 +85,7 @@ type RunCompleted struct {
 // as a completion. It decided nothing, so it carries no cluster counts.
 type RunFailed struct {
 	eventBase
-	Reason         string
+	Reason         FailureReason
 	ThresholdBits  int
 	CandidateCount uint32
 }

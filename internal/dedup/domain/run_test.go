@@ -105,15 +105,22 @@ func TestAFailedPassDecidesNothing(t *testing.T) {
 	if _, err := run.Start(2, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run.Fail("", t0); !errors.Is(err, domain.ErrIllegalTransition) {
-		t.Error("a run failed for no recorded reason")
+	wantVersion := run.Version()
+	if _, err := run.Fail("", t0); !errors.Is(err, domain.ErrInvalidFailureReason) {
+		t.Errorf("a run failed for no recorded reason: %v", err)
 	}
-	events, err := run.Fail("the candidate source was unreadable", t0.Add(time.Minute))
+	if _, err := run.Fail(domain.FailureReason("arbitrary"), t0); !errors.Is(err, domain.ErrInvalidFailureReason) {
+		t.Errorf("a run failed for an unclosed reason: %v", err)
+	}
+	if run.State() != domain.StateClustering || run.Version() != wantVersion || run.TerminalReason() != "" {
+		t.Errorf("a refused failure mutated state/version/reason: %+v", run)
+	}
+	events, err := run.Fail(domain.FailureCandidatesUnreadable, t0.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("Fail: %v", err)
 	}
 	if run.State() != domain.StateFailed || run.ClusterCount() != 0 || run.DuplicateCount() != 0 ||
-		run.TerminalReason() == "" || len(events) != 1 || events[0].EventName() != domain.EventRunFailed {
+		run.TerminalReason() != domain.FailureCandidatesUnreadable || len(events) != 1 || events[0].EventName() != domain.EventRunFailed {
 		t.Errorf("a failed run is %+v with facts %v", run, names(events))
 	}
 
@@ -154,7 +161,7 @@ func TestAFailedPassRecordsTheThresholdAndCandidateCountItRanUnder(t *testing.T)
 					t.Fatalf("Start: %v", err)
 				}
 			}
-			events, err := run.Fail("the candidates could not be compared", t0.Add(time.Minute))
+			events, err := run.Fail(domain.FailureCompareFailed, t0.Add(time.Minute))
 			if err != nil {
 				t.Fatalf("Fail: %v", err)
 			}
@@ -166,7 +173,7 @@ func TestAFailedPassRecordsTheThresholdAndCandidateCountItRanUnder(t *testing.T)
 				t.Fatalf("the failure fact is %T", events[0])
 			}
 			if failed.ThresholdBits != 5 || failed.CandidateCount != tc.candidates ||
-				failed.Reason != "the candidates could not be compared" {
+				failed.Reason != domain.FailureCompareFailed {
 				t.Errorf("the failure fact is %+v, want threshold 5 and %d candidates", failed, tc.candidates)
 			}
 			if failed.AggregateId() != run.Id().String() || failed.AggregateVersion() != run.Version() ||
@@ -285,6 +292,14 @@ func TestAStoredPassIsRecheckedWhenItIsReadBack(t *testing.T) {
 		t.Errorf("a stored run did not rebuild: %+v", stored)
 	}
 
+	storedFailed, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateFailed, defaultThreshold(t), 4, nil, 0, domain.FailureStoreFailed, 3, t0, t0)
+	if err != nil {
+		t.Fatalf("RehydrateRun failed run: %v", err)
+	}
+	if storedFailed.State() != domain.StateFailed || storedFailed.TerminalReason() != domain.FailureStoreFailed {
+		t.Errorf("a stored failed run did not rebuild: %+v", storedFailed)
+	}
+
 	for name, call := range map[string]func() error{
 		"platform scope": func() error {
 			_, err := domain.RehydrateRun(sk.PlatformScope(), runId(t), domain.StateCompleted, defaultThreshold(t), 4, ids, 1, "", 3, t0, t0)
@@ -314,6 +329,14 @@ func TestAStoredPassIsRecheckedWhenItIsReadBack(t *testing.T) {
 			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateFailed, defaultThreshold(t), 4, nil, 0, "", 3, t0, t0)
 			return err
 		},
+		"failed with unknown reason": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateFailed, defaultThreshold(t), 4, nil, 0, domain.FailureReason("arbitrary"), 3, t0, t0)
+			return err
+		},
+		"completed with reason": func() error {
+			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, defaultThreshold(t), 4, ids, 1, domain.FailureCandidatesUnreadable, 3, t0, t0)
+			return err
+		},
 		"more clusters than candidates": func() error {
 			_, err := domain.RehydrateRun(p.A.Scope, runId(t), domain.StateCompleted, defaultThreshold(t), 0, ids, 1, "", 3, t0, t0)
 			return err
@@ -321,6 +344,60 @@ func TestAStoredPassIsRecheckedWhenItIsReadBack(t *testing.T) {
 	} {
 		if err := call(); err == nil {
 			t.Errorf("a stored run with %s was accepted", name)
+		}
+	}
+}
+
+// TestFailureReasonVocabularyIsClosed pins the closed enum of failure reasons
+// and refuses any value outside it without advancing the run.
+func TestFailureReasonVocabularyIsClosed(t *testing.T) {
+	p := tenanttest.Paired(t)
+	want := map[domain.FailureReason]string{
+		domain.FailureCandidatesUnreadable: "CANDIDATES_UNREADABLE",
+		domain.FailureCompareFailed:        "COMPARE_FAILED",
+		domain.FailureStoreFailed:          "STORE_FAILED",
+	}
+	reasons := domain.AllFailureReasons()
+	if len(reasons) != len(want) {
+		t.Fatalf("AllFailureReasons returned %d reasons, want %d", len(reasons), len(want))
+	}
+	for _, reason := range reasons {
+		canonical, ok := want[reason]
+		if !ok {
+			t.Fatalf("unexpected failure reason %q", reason)
+		}
+		if reason.String() != canonical || !reason.IsValid() {
+			t.Errorf("reason %q has String=%q IsValid=%v", reason, reason.String(), reason.IsValid())
+		}
+		parsed, err := domain.ParseFailureReason(canonical)
+		if err != nil || parsed != reason {
+			t.Errorf("ParseFailureReason(%q) = %q, %v", canonical, parsed, err)
+		}
+		run := acceptedRun(t, p.A.Scope)
+		events, err := run.Fail(reason, t0.Add(time.Minute))
+		if err != nil || len(events) != 1 {
+			t.Fatalf("Fail(%q) = %v, %v", reason, events, err)
+		}
+		failed := events[0].(domain.RunFailed)
+		if failed.Reason != reason || run.TerminalReason() != reason {
+			t.Errorf("recorded reason %q / %q, want %q", run.TerminalReason(), failed.Reason, reason)
+		}
+	}
+
+	for _, bad := range []string{"", "candidates_unreadable", "the candidate source was unreadable", "OTHER"} {
+		if _, err := domain.ParseFailureReason(bad); !errors.Is(err, domain.ErrInvalidFailureReason) {
+			t.Errorf("ParseFailureReason(%q) = %v, want ErrInvalidFailureReason", bad, err)
+		}
+		if domain.FailureReason(bad).IsValid() {
+			t.Errorf("FailureReason(%q).IsValid() = true, want false", bad)
+		}
+		run := acceptedRun(t, p.A.Scope)
+		versionBefore := run.Version()
+		if _, err := run.Fail(domain.FailureReason(bad), t0.Add(time.Minute)); !errors.Is(err, domain.ErrInvalidFailureReason) {
+			t.Errorf("Fail(%q) = %v, want ErrInvalidFailureReason", bad, err)
+		}
+		if run.State() != domain.StateAccepted || run.Version() != versionBefore || run.TerminalReason() != "" {
+			t.Errorf("Fail(%q) mutated run: state=%s version=%d reason=%q", bad, run.State(), run.Version(), run.TerminalReason())
 		}
 	}
 }

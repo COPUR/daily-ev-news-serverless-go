@@ -129,7 +129,7 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 	}
 	loaded, err := s.candidates.Candidates(ctx, scope, limit)
 	if err != nil {
-		return s.abandon(ctx, scope, run, "the candidate source was unreadable", now)
+		return s.abandon(ctx, scope, run, domain.FailureCandidatesUnreadable, now)
 	}
 	started, err := run.Start(uint32(len(loaded)), now)
 	if err != nil {
@@ -141,10 +141,10 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 
 	clusters, err := domain.Cluster(scope, loaded, threshold, s.clusterIds, now)
 	if err != nil {
-		return s.abandon(ctx, scope, run, "the candidates could not be compared", now)
+		return s.abandon(ctx, scope, run, domain.FailureCompareFailed, now)
 	}
 	if err := s.clusters.SaveAll(ctx, scope, clusters); err != nil {
-		return s.abandon(ctx, scope, run, "the decisions could not be stored", now)
+		return s.abandon(ctx, scope, run, domain.FailureStoreFailed, now)
 	}
 
 	completed, err := run.Complete(clusters, now)
@@ -160,7 +160,7 @@ func (s *Service) RunDedup(ctx context.Context, tctx sk.TenantContext, cmd RunDe
 // abandon closes a pass that decided nothing, recording why. A pass that simply
 // stopped, leaving no terminal record, would look indistinguishable from one
 // still running.
-func (s *Service) abandon(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, reason string, now time.Time) (RunResult, error) {
+func (s *Service) abandon(ctx context.Context, scope sk.DataScope, run *domain.DedupRun, reason domain.FailureReason, now time.Time) (RunResult, error) {
 	events, err := run.Fail(reason, now)
 	if err != nil {
 		return RunResult{}, s.translate(err, "the pass could not be closed")

@@ -326,7 +326,7 @@ attribute. Presentation is keyed on `code`, never on the message string.
 | `model_may_not_decide` | 422 | a model may propose a merge; only a named person may answer one, and a proposal names the model that made it | `application.ErrModelMayNotDecide` raised directly for a system principal or empty subject on the answer routes (`service.go`); `domain.ErrModelMayNotDecide` for an empty model on propose (`proposal.go`, translated `service.go`). Not an admission failure: no grant exists that lets a machine answer (ADR-0024 decision 4; application `errors.go`). Content uses 409 for its state-based cause; here nothing moved, so 422. |
 | `invalid_request` | 400 | the request is not a valid dedup command | `application.ErrInvalidCommand` for a malformed `drn_`/`dcl_` id (`service.go`); any unrecognised `*domain.Error` (Content precedent `problem.go`). |
 | `invalid_request_body` | 400 / 413 | the request body could not be read as this operation's contract | The adapter's bounded strict decoder (Content `handler.go`): malformed JSON, unknown field, second document; over `DefaultMaxBodyBytes` answers 413 with the same code. |
-| `refused` | 503 | the request could not be completed; nothing was decided | `application.ErrRefused` from `abandon` (`service.go`: candidate source unreadable, candidates could not be compared, decisions could not be stored — the pass is recorded `FAILED` with that reason); `translate`'s default for a port failure, an outbound `KeyError`, or an id outside the grammar (`service.go`); domain codes reachable only on rehydration of stored rows (`ErrClusterTooSmall`, `ErrDuplicateMember`, `ErrNoPrimary`, `ErrUnknownState`, `ErrInvalidId`). |
+| `refused` | 503 | the request could not be completed; nothing was decided | `application.ErrRefused` from `abandon` (`service.go`: `CANDIDATES_UNREADABLE`, `COMPARE_FAILED`, `STORE_FAILED` — the pass is recorded `FAILED` with that closed `domain.FailureReason`); `translate`'s default for a port failure, an outbound `KeyError`, or an id outside the grammar (`service.go`); domain codes reachable only on rehydration or invalid failure reasons (`ErrClusterTooSmall`, `ErrDuplicateMember`, `ErrNoPrimary`, `ErrUnknownState`, `ErrInvalidFailureReason`, `ErrInvalidId`). |
 | `internal_error` | 500 | the request could not be completed | `application.ErrMisconfigured` (`service.go`; unreachable once wired); anything no case recognises. |
 
 What is deliberately absent, and why:
@@ -343,9 +343,10 @@ What is deliberately absent, and why:
 - Domain codes with no route path: `CodeInvalidUrl`, `CodeInvalidFingerprint`
   (raised in the projector, not over HTTP), `CodeInvalidTitle` and
   `CodeRunImmutable` (declared, no raise site), `CodeUnknownState`,
-  `CodeClusterTooSmall`, `CodeDuplicateMember`, `CodeNoPrimary` (rehydration
-  of stored rows). They fall under `refused`; none gets a wire code of its own
-  because no caller can trigger one.
+  `CodeInvalidFailureReason`, `CodeClusterTooSmall`, `CodeDuplicateMember`,
+  `CodeNoPrimary` (rehydration of stored rows or invalid `FailureReason`).
+  They fall under `refused`; none gets a wire code of its own because no caller
+  can trigger one.
 - `refused` at 503 groups a recorded `FAILED` pass, a port failure and
   rehydration corruption under one code. The handler cannot separate them by
   `errors.Is` (one sentinel). Whether that should split is a P-14 contract
@@ -609,8 +610,10 @@ taken by drawing a screen.
 - **A `FAILED` pass is published on EVT-DED-001, but nothing relays or
   consumes it yet.** `ToIntegrationEvent` (`integration.go`) maps both
   `RunCompleted` and `RunFailed` to `dedup.run.completed.v1`. A failed pass
-  carries `outcome: FAILED`, the recorded `terminalReason` (one of the fixed
-  `abandon` strings in `service.go`), the threshold it was admitted under, its
+  carries `outcome: FAILED`, a closed `terminalReason` (`domain.FailureReason`
+  on `DedupRun.Fail`: `CANDIDATES_UNREADABLE`, `COMPARE_FAILED`, or
+  `STORE_FAILED`, passed by the three `abandon` paths in `service.go` and
+  checked by `ToIntegrationEvent`), the threshold it was admitted under, its
   candidate count, and zero cluster and duplicate counts; the run id is the
   idempotency key for either ending (`DedupRunCompletedV1`,
   `contracts/events/payloads.go`, unchanged). Still open: no relay reads this

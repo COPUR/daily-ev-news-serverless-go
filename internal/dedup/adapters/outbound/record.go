@@ -96,7 +96,7 @@ func toRunRecord(scope sk.DataScope, run *domain.DedupRun) (runRecord, error) {
 		SchemaVersion: schemaVersion, TenantId: tenant, RunId: run.Id().String(),
 		State: run.State().String(), ThresholdBits: run.Threshold().Bits(),
 		CandidateCount: run.CandidateCount(), ClusterIds: ids, DuplicateCount: run.DuplicateCount(),
-		TerminalReason: run.TerminalReason(), Version: run.Version(),
+		TerminalReason: run.TerminalReason().String(), Version: run.Version(),
 		AcceptedAt: run.AcceptedAt(), UpdatedAt: run.UpdatedAt(),
 	}, nil
 }
@@ -129,8 +129,15 @@ func fromRunRecord(scope sk.DataScope, r runRecord) (*domain.DedupRun, error) {
 		}
 		clusters = append(clusters, c)
 	}
+	var reason domain.FailureReason
+	if r.TerminalReason != "" {
+		reason, err = domain.ParseFailureReason(r.TerminalReason)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return domain.RehydrateRun(scope, id, state, threshold, r.CandidateCount, clusters,
-		r.DuplicateCount, r.TerminalReason, r.Version, r.AcceptedAt, r.UpdatedAt)
+		r.DuplicateCount, reason, r.Version, r.AcceptedAt, r.UpdatedAt)
 }
 
 func toClusterRecord(scope sk.DataScope, c domain.DuplicateCluster) (clusterRecord, error) {
