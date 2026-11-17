@@ -227,7 +227,7 @@ Ranking, daily-post lifecycle, approvals, X OAuth connection state and the exter
 | System | Protocol / endpoint | Configuration keys | Purpose | Adapter |
 | --- | --- | --- | --- | --- |
 | X API v2 (write) | POST https://api.x.com/2/tweets then GET /2/tweets/:id verify; managed OAuth2 user token (XDK) or OAuth 1.0a fallback | `TWITTER_USER_ACCESS_TOKEN, TWITTER_API_KEY/SECRET, TWITTER_ACCESS_TOKEN/SECRET, TWITTER_POST_HANDLE` | Per-news publication; ambiguous results become uncertain | `services/xPublisher.ts, services/xApiV2.ts` |
-| X OAuth 2.0 (PKCE) | Authorization URL, token exchange/refresh, GET /2/users/me through @xdevplatform/xdk (confined to infrastructure/x/) | `TWITTER_OAUTH2_CLIENT_ID (runtime secret)` | Managed @steerf0cus connection | `infrastructure/x/xdkOAuthProvider.ts, services/xOAuth/` |
+| X OAuth 2.0 (PKCE) | Authorization URL, token exchange/refresh, GET /2/users/me through @xdevplatform/xdk (confined to infrastructure/x/) | `TWITTER_OAUTH2_CLIENT_ID (runtime secret)` | Managed @managed-x-account connection | `infrastructure/x/xdkOAuthProvider.ts, services/xOAuth/` |
 | Model gateway | Post generation, Turkish rewrite for HITL drafts, shadow editorial harness | `AI_HARNESS_*` | Draft text; advisory only | `services/postGeneration.ts, services/newsPublishing/, services/editorialHarness/` |
 
 ### Boundary notes
