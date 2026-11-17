@@ -2,7 +2,10 @@ package outbound_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -338,5 +341,92 @@ func TestAStoredFailedRunRoundTripsItsFailureReason(t *testing.T) {
 	}
 	if stored.State() != domain.StateFailed || stored.TerminalReason() != domain.FailureCandidatesUnreadable {
 		t.Errorf("loaded run = state %s reason %q, want FAILED / CANDIDATES_UNREADABLE", stored.State(), stored.TerminalReason())
+	}
+}
+
+// AC-8.1: a COMPLETED and a FAILED EVT-DED-001 publication built by the real
+// translator from fixed inputs byte-match the pinned contract goldens.
+func TestGoldenTranslatorEVTDED001MatchesContractGoldens(t *testing.T) {
+	p := tenanttest.Paired(t)
+	startAt := time.Date(2026, 9, 7, 12, 0, 0, 0, time.UTC)
+	runId, err := domain.ParseRunId(sharedRunId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultTh, err := domain.NewThreshold(domain.DefaultThresholdBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fiveTh, err := domain.NewThreshold(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid, err := domain.ParseClusterId("dcl_2m9q4x7k3b8vn5htgpr61z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1 := candidate(t, 1, "https://news.example/a", "Corridor opens", "One.", startAt)
+	c2 := candidate(t, 2, "https://news.example/a?ref=x", "Corridor opens", "Two.", startAt.Add(time.Minute))
+	cluster, err := domain.NewCluster(p.A.Scope, cid, []domain.Candidate{c1, c2}, startAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	completedRun, _, err := domain.AcceptRun(p.A.Scope, runId, defaultTh, startAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := completedRun.Start(2, startAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	completedFacts, err := completedRun.Complete([]domain.DuplicateCluster{cluster}, startAt.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	completedEvent := completedFacts[len(completedFacts)-1]
+
+	failedRunObj, _, err := domain.AcceptRun(p.A.Scope, runId, fiveTh, startAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := failedRunObj.Start(3, startAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	failedFacts, err := failedRunObj.Fail(domain.FailureCompareFailed, startAt.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedEvent := failedFacts[0]
+
+	for _, tc := range []struct {
+		name  string
+		event domain.Event
+		file  string
+	}{
+		{name: "completed", event: completedEvent, file: "dedup.run.completed.v1.completed.golden.json"},
+		{name: "failed", event: failedEvent, file: "dedup.run.completed.v1.failed.golden.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pub, ok, err := outbound.ToIntegrationEvent(p.A.Scope, failedOrigin(), "evt_0000000000000001", tc.event)
+			if err != nil || !ok {
+				t.Fatalf("ToIntegrationEvent: ok=%v err=%v", ok, err)
+			}
+			encoded, err := events.Encode(pub.Envelope, pub.Payload)
+			if err != nil {
+				t.Fatalf("events.Encode: %v", err)
+			}
+			indented, err := json.MarshalIndent(json.RawMessage(encoded), "", "  ")
+			if err != nil {
+				t.Fatalf("json.MarshalIndent: %v", err)
+			}
+			got := append(indented, '\n')
+			want, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "events", "testdata", tc.file))
+			if err != nil {
+				t.Fatalf("read golden: %v", err)
+			}
+			if string(got) != string(want) {
+				t.Fatalf("translator output does not match %s:\n--- want ---\n%s--- got ---\n%s", tc.file, want, got)
+			}
+		})
 	}
 }

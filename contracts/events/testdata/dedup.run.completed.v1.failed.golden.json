@@ -1,0 +1,38 @@
+{
+  "eventId": "evt_0000000000000001",
+  "eventType": "dedup.run.completed.v1",
+  "schemaVersion": 1,
+  "scope": {
+    "kind": "tenant",
+    "tenantId": "tnt_01JBQZ3F7K29QD8M4XZ6B1VN5H",
+    "tenantEpoch": 1
+  },
+  "authority": {
+    "context": "dedup",
+    "epoch": 1
+  },
+  "routing": {
+    "producerCellId": "cell-01"
+  },
+  "aggregateType": "DedupRun",
+  "aggregateId": "drn_4k7m2q9x3b8vn5htgpr61z",
+  "aggregateVersion": 3,
+  "occurredAt": "2026-09-07T12:02:00Z",
+  "producer": "dedup",
+  "correlationId": "",
+  "causation": {
+    "kind": "",
+    "id": ""
+  },
+  "idempotencyKey": "drn_4k7m2q9x3b8vn5htgpr61z",
+  "dataClassification": "internal",
+  "payload": {
+    "runId": "drn_4k7m2q9x3b8vn5htgpr61z",
+    "thresholdBits": 5,
+    "candidateCount": 3,
+    "clusterCount": 0,
+    "duplicateCount": 0,
+    "outcome": "FAILED",
+    "terminalReason": "COMPARE_FAILED"
+  }
+}
