@@ -17,7 +17,7 @@ concurrency:
 jobs:
   go-quality:
     name: go-quality
-    runs-on: ${{ vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","copur-free"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Check out immutable revision
